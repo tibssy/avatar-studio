@@ -1,5 +1,4 @@
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
-import { Euler, Matrix4 } from 'three';
 
 export type FaceDelegate = 'GPU' | 'CPU';
 
@@ -8,23 +7,33 @@ export interface AvatarFaceEngine {
   delegate: FaceDelegate;
 }
 
-export interface AvatarFaceFrame {
-  /** MediaPipe blendshape scores keyed by ARKit category name. */
-  blendshapes: Record<string, number>;
-  /** Raw 4x4 facial transformation matrix from MediaPipe, if available. */
-  matrix: number[] | null;
+export interface FaceLandmark {
+  x: number;
+  y: number;
+  z?: number;
 }
 
-export interface HeadPose {
-  pitch: number;
-  yaw: number;
-  roll: number;
+export interface FaceTarget {
+  /** Horizontal face center in mirrored preview coordinates (0 = viewer's left, 1 = viewer's right). */
+  x: number;
+  /** Vertical face center (0 = top, 1 = bottom). */
+  y: number;
+  /** Approximate face size in normalized frame units (max of width/height). */
+  scale: number;
+}
+
+export interface AvatarFaceFrame {
+  /** Normalized MediaPipe face landmarks (x,y in 0..1 raw video space). */
+  landmarks: FaceLandmark[];
+  /** Mirrored face center and scale computed from the landmarks. */
+  target: FaceTarget;
 }
 
 /**
- * Loads the self-hosted MediaPipe face landmarker with blendshapes and the
- * facial transformation matrix enabled. Tries the GPU delegate first and
- * falls back to CPU.
+ * Loads the self-hosted MediaPipe face landmarker. The lab only needs face
+ * landmarks for position tracking, so blendshape and transformation-matrix
+ * outputs stay disabled to keep per-frame work small. Tries the GPU delegate
+ * first and falls back to CPU.
  */
 const basePath = import.meta.env.BASE_URL.endsWith('/')
   ? import.meta.env.BASE_URL
@@ -47,8 +56,8 @@ export async function createAvatarFaceEngine(): Promise<AvatarFaceEngine> {
         minFaceDetectionConfidence: 0.5,
         minFacePresenceConfidence: 0.5,
         minTrackingConfidence: 0.5,
-        outputFaceBlendshapes: true,
-        outputFacialTransformationMatrixes: true,
+        outputFaceBlendshapes: false,
+        outputFacialTransformationMatrixes: false,
       });
       return { landmarker, delegate };
     } catch (error) {
@@ -59,6 +68,41 @@ export async function createAvatarFaceEngine(): Promise<AvatarFaceEngine> {
   throw new Error(`The face landmarker could not be initialized. ${failures.join(' | ')}`);
 }
 
+/**
+ * Computes a stable face center from normalized landmarks.
+ *
+ * MediaPipe landmarks use the raw (unmirrored) camera frame: x grows to the
+ * right of the raw frame, y grows downward. The selfie preview is mirrored, so
+ * x is flipped here to make "viewer's right" positive when compared against a
+ * calibrated baseline.
+ */
+export function faceTargetFromLandmarks(landmarks: FaceLandmark[]): FaceTarget | null {
+  if (!landmarks || landmarks.length === 0) return null;
+  let minX = Infinity;
+  let maxX = -Infinity;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  let count = 0;
+  for (const point of landmarks) {
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) continue;
+    if (point.x < minX) minX = point.x;
+    if (point.x > maxX) maxX = point.x;
+    if (point.y < minY) minY = point.y;
+    if (point.y > maxY) maxY = point.y;
+    count += 1;
+  }
+  if (count === 0) return null;
+  const width = Math.max(0.001, maxX - minX);
+  const height = Math.max(0.001, maxY - minY);
+  const rawCenterX = (minX + maxX) / 2;
+  const rawCenterY = (minY + maxY) / 2;
+  return {
+    x: 1 - rawCenterX,
+    y: rawCenterY,
+    scale: Math.max(width, height),
+  };
+}
+
 /** Runs one synchronous detection on a video frame. Returns null when no face is visible. */
 export function detectAvatarFace(
   landmarker: FaceLandmarker,
@@ -66,37 +110,17 @@ export function detectAvatarFace(
   timestamp: number,
 ): AvatarFaceFrame | null {
   const result = landmarker.detectForVideo(video, timestamp);
-  const categories = result.faceBlendshapes?.[0]?.categories;
-  if (!categories || categories.length === 0) return null;
+  const rawLandmarks = result.faceLandmarks?.[0];
+  if (!rawLandmarks || rawLandmarks.length === 0) return null;
 
-  const blendshapes: Record<string, number> = {};
-  for (const category of categories) {
-    if (category.categoryName) blendshapes[category.categoryName] = category.score;
-  }
-
-  const rawMatrix = result.facialTransformationMatrixes?.[0]?.data;
-  return {
-    blendshapes,
-    matrix: rawMatrix ? Array.from(rawMatrix) : null,
-  };
-}
-
-const poseMatrix = new Matrix4();
-const poseEuler = new Euler();
-
-/**
- * Converts MediaPipe's facial transformation matrix into head pose angles
- * (radians, YXZ order). MediaPipe's JS matrix is column-major, matching
- * THREE.Matrix4.fromArray.
- */
-export function headPoseFromMatrix(data: number[] | null): HeadPose | null {
-  if (!data || data.length < 16) return null;
-  poseMatrix.fromArray(data);
-  poseEuler.setFromRotationMatrix(poseMatrix, 'YXZ');
-  if (!Number.isFinite(poseEuler.x) || !Number.isFinite(poseEuler.y) || !Number.isFinite(poseEuler.z)) {
-    return null;
-  }
-  return { pitch: poseEuler.x, yaw: poseEuler.y, roll: poseEuler.z };
+  const landmarks: FaceLandmark[] = rawLandmarks.map((point) => ({
+    x: point.x,
+    y: point.y,
+    z: point.z,
+  }));
+  const target = faceTargetFromLandmarks(landmarks);
+  if (!target) return null;
+  return { landmarks, target };
 }
 
 function describeError(error: unknown): string {

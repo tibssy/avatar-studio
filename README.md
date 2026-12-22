@@ -3,10 +3,11 @@
 **Live demo:** https://tibssy.github.io/avatar-studio/
 
 A lightweight, orbitable **3D Gaussian head avatar** rendered and animated entirely in a static web
-page. **20,018 splats**, a **~4 MB** avatar ZIP, 52 ARKit blendshapes, live MediaPipe face tracking,
-idle/smile/talk/blink controls, lighting (dynamic face relighting, X/Y/Z position), backgrounds
-(Studio, gradients, local image upload), orbit/zoom, mobile layout, and an always-visible
-"AI Generated" badge with non-commercial research disclosure.
+page. **20,018 splats**, a **~4 MB** avatar ZIP, 52 ARKit blendshapes, live camera **face-position
+following** (eyes + slight head movement, with Recenter), manual idle/smile/talk/blink controls,
+lighting (dynamic face relighting, X/Y/Z position), backgrounds (Studio, gradients, local image
+upload), orbit/zoom, mobile layout, and an always-visible "AI Generated" badge with non-commercial
+research disclosure.
 
 The browser runtime is fully static: no backend, no CDN, no uploads. Avatar creation happens
 offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
@@ -43,6 +44,21 @@ Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
 in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared ZIPs in
 `public/avatars/`.
 
+## Camera face following
+
+When the camera is on, MediaPipe tracks only **where your face is in the frame** (landmarks; no
+expression or head-rotation copying). During the first ~0.8 s the lab averages your neutral face
+position, then:
+
+- moving left/right/up/down makes the avatar's **eyes** look toward your position (renderer
+  camera-anchored gaze, up to ~±18° yaw / ±12° pitch);
+- the **head** follows with a slight turn (about ±6° yaw / ±4° pitch) across the neck/head bones;
+- **Recenter** sets your current face position as the new neutral center;
+- facial expressions stay manual (**Smile**, **Talk**, **Blink**, **Idle motion**), so the avatar
+  watches you instead of mirroring your movements;
+- if the face is lost, gaze/head ease back to center; stopping the camera returns the eyes to
+  camera contact.
+
 ### Adding more avatars later
 
 1. Build/refine the avatar ZIP and put it in `public/avatars/<id>.zip` (keep personal/source photos
@@ -73,8 +89,9 @@ pnpm stage:pages    # minimal Pages artifact in dist-pages/ (lab at index.html, 
 pnpm test           # lab smoke test + subpath Pages smoke test (headless Chromium)
 ```
 
-`pnpm test:lab` covers avatar load, manifest, notices/watermark, expressions, orbit, lighting,
-backgrounds, fake-camera tracking and mobile layout. `pnpm test:pages` builds with
+`pnpm test:lab` covers avatar load, manifest, notices/watermark, manual expressions, orbit, lighting,
+backgrounds, fake-camera face-position following (moving-face feed + direction signs + Recenter) and
+mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
 lab root, avatar/manifest, notices, watermark/disclosure and MediaPipe/model subpath requests.
 
@@ -134,9 +151,9 @@ public/
   mediapipe/wasm/              synced from @mediapipe/tasks-vision (gitignored)
   notices.html                 deployed licensing/disclosure page
 src/
-  gaussian-lab.ts              renderer, tracking, expressions, lighting, backgrounds, manifest
+  gaussian-lab.ts              renderer, face-follow tracking, expressions, lighting, backgrounds, manifest
   gaussian-lab.css
-  lib/avatarTracking.ts        lazy MediaPipe loader (base-path aware)
+  lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
   copy-mediapipe-assets.mjs    asset sync for dev/build
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard

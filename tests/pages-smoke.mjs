@@ -232,11 +232,16 @@ try {
   if (fakeCamera) {
     await page.click('#lab-camera-btn');
     await page.waitForFunction(
-      () => /Camera driving your avatar/.test(document.querySelector('#lab-status')?.textContent ?? ''),
+      () => /Camera following your face/.test(document.querySelector('#lab-status')?.textContent ?? ''),
       null,
       { timeout: 45000 },
     );
-    assert(await page.evaluate(() => window.__gaussianLab.isTracking()), 'Camera tracking did not start on Pages build.');
+    const pagesTracking = await page.evaluate(() => ({
+      tracking: window.__gaussianLab.isTracking(),
+      state: window.__gaussianLab.getTrackingState(),
+    }));
+    assert(pagesTracking.tracking && pagesTracking.state.tracking, 'Camera tracking did not start on Pages build.');
+    assert(pagesTracking.state.recenterEnabled, 'Recenter should be enabled while tracking on Pages build.');
     await page.click('#lab-camera-btn');
     await page.waitForFunction(
       () => document.querySelector('#lab-preview')?.hasAttribute('hidden') === true,
@@ -257,7 +262,7 @@ try {
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, MediaPipe subpath, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);

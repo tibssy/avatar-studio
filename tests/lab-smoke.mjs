@@ -51,11 +51,21 @@ function assert(condition, message) {
 function makeFakeCameraVideo() {
   const y4mPath = join(tmpdir(), 'avatar-lab-smoke-camera.y4m');
   try {
+    // Stable centered face for the first 5 s (MediaPipe load + neutral
+    // calibration), then move the face horizontally and vertically so the lab
+    // can be checked for position-following eyes + slight head movement.
+    const filter =
+      "[0:v]scale=500:375:force_original_aspect_ratio=increase,crop=500:375[fg];" +
+      "color=c=black:s=640x480:r=30:d=14[bg];" +
+      "[bg][fg]overlay=x='70+if(lt(t,5),0,70*sin(2*PI*(t-5)/4))':y='52+if(lt(t,5),0,45*sin(2*PI*(t-5)/3.1))'[out]";
     execFileSync(
       'ffmpeg',
       [
         '-y', '-loglevel', 'error',
+        '-stream_loop', '4', '-t', '14',
         '-i', resolve(root, 'tests/fixtures/face-clip-smile.mp4'),
+        '-filter_complex', filter,
+        '-map', '[out]',
         '-pix_fmt', 'yuv420p',
         '-f', 'yuv4mpegpipe',
         y4mPath,
@@ -336,34 +346,137 @@ try {
   await page.click('#lab-light-close');
   assert(await page.locator('#lab-light-panel').isHidden(), 'Lighting panel should close.');
 
-  // 7. Camera tracking with a fake webcam feed (MediaPipe blendshapes + head pose).
+  // 7. Camera face-position following (eyes + slight head); expressions stay manual.
   if (fakeCamera) {
     await page.click('#lab-camera-btn');
     await page.waitForFunction(
-      () => /Camera driving your avatar/.test(document.querySelector('#lab-status')?.textContent ?? ''),
+      () => /Camera following your face/.test(document.querySelector('#lab-status')?.textContent ?? ''),
       null,
       { timeout: 45000 },
     );
     assert(await page.locator('#lab-preview').isVisible(), 'Camera preview should be visible while tracking.');
     assert((await page.locator('#lab-preview-state').innerText()).trim() === 'Tracking', 'Preview should report Tracking.');
+    const trackingState = () => page.evaluate(() => window.__gaussianLab.getTrackingState());
     const tracking = await page.evaluate(() => {
       const lab = window.__gaussianLab;
       const weights = lab.getExpressionData();
       const maxSmile = Math.max(weights.mouthSmileLeft ?? 0, weights.mouthSmileRight ?? 0);
-      return { tracking: lab.isTracking(), maxSmile, pose: lab.getNeckPose() };
+      return {
+        tracking: lab.isTracking(),
+        state: lab.getTrackingState(),
+        maxSmile,
+        pose: lab.getNeckPose(),
+        recenterDisabled: document.getElementById('lab-recenter-btn')?.disabled,
+      };
     });
-    assert(tracking.tracking === true, 'Lab did not report active camera tracking.');
+    assert(tracking.tracking === true && tracking.state.tracking === true, 'Lab did not report active camera tracking.');
+    assert(tracking.state.faceDetected && tracking.state.faceSampleValid, `Face position not tracked: ${JSON.stringify(tracking.state)}`);
+    assert(tracking.state.recenterEnabled === true && tracking.recenterDisabled === false, 'Recenter should be enabled while tracking.');
+    assert(tracking.maxSmile < 0.05, `Camera should not copy facial expressions; maxSmile=${tracking.maxSmile}`);
     assert(tracking.pose && Array.isArray(tracking.pose.head), 'Neck pose was not driven while tracking.');
-    console.log(`[lab-smoke] camera tracking active; maxSmile=${tracking.maxSmile.toFixed(3)}`);
-    await page.waitForTimeout(700);
-    await page.screenshot({ path: join(artifactsDir, 'lab-camera.png') });
+    assert(
+      Math.abs(tracking.state.face.x - tracking.state.baseline.x) < 0.08 &&
+        Math.abs(tracking.state.face.y - tracking.state.baseline.y) < 0.08,
+      `Neutral face position drifted: ${JSON.stringify(tracking.state)}`,
+    );
+
+    // The fake feed starts centered, then moves the face around the frame.
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getTrackingState?.();
+        return state && Math.abs(state.offset.x) > 0.045 && Math.abs(state.gaze.yawDeg) > 1.5;
+      },
+      null,
+      { timeout: 15000 },
+    );
+    const yawState = await trackingState();
+    assert(
+      Math.sign(yawState.gaze.yawDeg) === Math.sign(yawState.offset.x) &&
+        Math.sign(yawState.head.yaw) === Math.sign(yawState.offset.x) &&
+        Math.abs(yawState.head.yaw) > 0.001,
+      `Horizontal follow direction mismatch: ${JSON.stringify(yawState)}`,
+    );
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getTrackingState?.();
+        return state && Math.abs(state.offset.y) > 0.03 && Math.abs(state.gaze.pitchDeg) > 0.6;
+      },
+      null,
+      { timeout: 15000 },
+    );
+    const pitchState = await trackingState();
+    assert(
+      Math.sign(pitchState.gaze.pitchDeg) === -Math.sign(pitchState.offset.y) &&
+        Math.sign(pitchState.head.pitch) === Math.sign(pitchState.offset.y),
+      `Vertical follow direction mismatch: ${JSON.stringify(pitchState)}`,
+    );
+    await page.screenshot({ path: join(artifactsDir, 'lab-follow.png') });
+
+    // Recenter sets the current face position as the new neutral center.
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getTrackingState?.();
+        return state && (Math.abs(state.offset.x) > 0.04 || Math.abs(state.offset.y) > 0.04);
+      },
+      null,
+      { timeout: 15000 },
+    );
+    const recenterResult = await page.evaluate(() => {
+      const lab = window.__gaussianLab;
+      const before = lab.getTrackingState();
+      document.getElementById('lab-recenter-btn').click();
+      const after = lab.getTrackingState();
+      return { before, after };
+    });
+    const { before: beforeRecenter, after: afterRecenter } = recenterResult;
+    assert(
+      Math.abs(afterRecenter.baseline.x - beforeRecenter.face.x) < 0.001 &&
+        Math.abs(afterRecenter.baseline.y - beforeRecenter.face.y) < 0.001 &&
+        Math.abs(afterRecenter.offset.x) < 0.001 &&
+        Math.abs(afterRecenter.offset.y) < 0.001,
+      `Recenter did not update the neutral position: before=${JSON.stringify(beforeRecenter)} after=${JSON.stringify(afterRecenter)}`,
+    );
+    assert(
+      Math.abs(afterRecenter.baseline.x - beforeRecenter.baseline.x) > 0.01 ||
+        Math.abs(afterRecenter.baseline.y - beforeRecenter.baseline.y) > 0.01,
+      `Recenter baseline did not move from the old neutral: ${JSON.stringify(recenterResult)}`,
+    );
+    await page.waitForFunction(
+      () => /recentered/.test(document.querySelector('#lab-status')?.textContent ?? ''),
+      null,
+      { timeout: 3000 },
+    );
+
+    // Manual expressions still work while the camera follows the face.
+    await page.click('#lab-smile-btn');
+    await page.waitForFunction(
+      () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 0) > 0.9,
+      null,
+      { timeout: 10000 },
+    );
+    await page.click('#lab-smile-btn');
+    await page.waitForFunction(
+      () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 1) < 0.12,
+      null,
+      { timeout: 8000 },
+    );
+
     await page.click('#lab-camera-btn');
     await page.waitForFunction(
       () => document.querySelector('#lab-preview')?.hasAttribute('hidden') === true,
       null,
       { timeout: 5000 },
     );
-    assert(!(await page.evaluate(() => window.__gaussianLab.isTracking())), 'Tracking should stop after Stop camera.');
+    const stopped = await page.evaluate(() => ({
+      tracking: window.__gaussianLab.isTracking(),
+      recenterDisabled: document.getElementById('lab-recenter-btn')?.disabled,
+      state: window.__gaussianLab.getTrackingState(),
+    }));
+    assert(!stopped.tracking && stopped.state.tracking === false, 'Tracking should stop after Stop camera.');
+    assert(stopped.recenterDisabled === true && stopped.state.recenterEnabled === false, 'Recenter should be disabled after Stop camera.');
+    console.log(
+      `[lab-smoke] face follow active; yaw=${yawState.gaze.yawDeg.toFixed(1)}° pitch=${pitchState.gaze.pitchDeg.toFixed(1)}°`,
+    );
   }
 
   // 8. Unknown ?avatar= ids fall back to the manifest default (only one avatar is published).
@@ -425,7 +538,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, backgrounds (gradient/image/studio), lighting controls, buttons, orbit, reset, camera tracking, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, backgrounds (gradient/image/studio), lighting controls, buttons, orbit, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {

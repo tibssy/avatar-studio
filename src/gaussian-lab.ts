@@ -15,7 +15,7 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { AvatarFaceEngine, HeadPose } from './lib/avatarTracking';
+import type { AvatarFaceEngine, FaceTarget } from './lib/avatarTracking';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -97,11 +97,15 @@ const HOME_TARGET = new Vector3(0, PORTRAIT_VIEW ? 1.68 : 1.67, 0);
 const CALIBRATION_MS = 800;
 const CALIBRATION_MIN_FRAMES = 4;
 const CALIBRATION_MAX_FRAMES = 40;
-const TRACK_GAIN = 1.25;
-const WEIGHT_DEADZONE = 0.05;
-const POSE_GAIN_YAW = 0.85;
-const POSE_GAIN_PITCH = 0.8;
-const POSE_GAIN_ROLL = 0.55;
+const FACE_TARGET_SMOOTHING = 0.3;
+const FACE_FOLLOW_DEADZONE = 0.012;
+const FACE_FOLLOW_FULL_X = 0.14;
+const FACE_FOLLOW_FULL_Y = 0.12;
+const GAZE_MAX_YAW_DEG = 18;
+const GAZE_MAX_PITCH_DEG = 12;
+const HEAD_FOLLOW_YAW = 0.11;
+const HEAD_FOLLOW_PITCH = 0.07;
+const FOLLOW_SMOOTHING = 8;
 
 /* ------------------------------------------------------------------- types */
 
@@ -128,10 +132,19 @@ interface ViewerLike {
   currentFPS?: number;
 }
 
+interface GazeOffset {
+  yawDeg: number;
+  pitchDeg: number;
+}
+
+interface LabRendererOptions extends GaussianSplatRendererOptions {
+  getGazeOffset?: () => GazeOffset | null;
+}
+
 type RendererCreate = (
   container: HTMLElement,
   assetPath: string,
-  options?: GaussianSplatRendererOptions,
+  options?: LabRendererOptions,
 ) => Promise<GaussianSplatRenderer>;
 
 interface Viseme {
@@ -181,6 +194,7 @@ const video = need<HTMLVideoElement>('lab-camera');
 const previewState = need<HTMLSpanElement>('lab-preview-state');
 const statusEl = need<HTMLDivElement>('lab-status');
 const cameraBtn = need<HTMLButtonElement>('lab-camera-btn');
+const recenterBtn = need<HTMLButtonElement>('lab-recenter-btn');
 const idleBtn = need<HTMLButtonElement>('lab-idle-btn');
 const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
 const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
@@ -279,14 +293,17 @@ let lastFaceAt = 0;
 let lastVideoTime = -1;
 let lastDetectAt = 0;
 
-const cameraSmoothWeights = zeroWeights();
-const baselineWeights = zeroWeights();
-const calibrationWeightSum = zeroWeights();
+let faceSampleValid = false;
 let calibrationCount = 0;
 let calibrationStartAt = 0;
-const poseSmooth: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
-const poseBaselineSum: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
-const poseBaseline: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+const faceCalibrationSum: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
+const faceBaseline: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
+const faceSmooth: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
+let followGazeYaw = 0;
+let followGazePitch = 0;
+let followHeadYaw = 0;
+let followHeadPitch = 0;
+let recenterNoticeUntil = 0;
 
 let animStart = performance.now();
 let lastFrameAt = animStart;
@@ -342,14 +359,48 @@ function resetCalibration(): void {
   calibrationStartAt = 0;
   trackingReady = false;
   trackingFace = false;
-  for (const name of ARKIT_NAMES) {
-    cameraSmoothWeights[name] = 0;
-    baselineWeights[name] = 0;
-    calibrationWeightSum[name] = 0;
+  faceSampleValid = false;
+  faceCalibrationSum.x = 0.5;
+  faceCalibrationSum.y = 0.5;
+  faceCalibrationSum.scale = 0.3;
+  faceBaseline.x = 0.5;
+  faceBaseline.y = 0.5;
+  faceBaseline.scale = 0.3;
+  faceSmooth.x = 0.5;
+  faceSmooth.y = 0.5;
+  faceSmooth.scale = 0.3;
+}
+
+function resetFollow(): void {
+  followGazeYaw = 0;
+  followGazePitch = 0;
+  followHeadYaw = 0;
+  followHeadPitch = 0;
+  recenterNoticeUntil = 0;
+}
+
+function followAxis(offset: number, deadzone: number, full: number): number {
+  const magnitude = Math.abs(offset) - deadzone;
+  if (magnitude <= 0) return 0;
+  const value = Math.min(1, magnitude / Math.max(0.001, full - deadzone));
+  return Math.sign(offset) * value;
+}
+
+function recenterTracking(): void {
+  if (!cameraOn) return;
+  if (trackingReady && trackingFace && faceSampleValid) {
+    faceBaseline.x = faceSmooth.x;
+    faceBaseline.y = faceSmooth.y;
+    faceBaseline.scale = faceSmooth.scale;
+    followGazeYaw = 0;
+    followGazePitch = 0;
+    followHeadYaw = 0;
+    followHeadPitch = 0;
+    recenterNoticeUntil = performance.now() + 1600;
+  } else {
+    resetCalibration();
   }
-  poseSmooth.pitch = poseSmooth.yaw = poseSmooth.roll = 0;
-  poseBaselineSum.pitch = poseBaselineSum.yaw = poseBaselineSum.roll = 0;
-  poseBaseline.pitch = poseBaseline.yaw = poseBaseline.roll = 0;
+  statusDirty = true;
 }
 
 function idleBlinkAt(t: number): number {
@@ -380,13 +431,6 @@ function applyProceduralTalk(t: number, out: Record<string, number>, level: numb
     if (value !== undefined) out[key] = Math.max(out[key], value * env * level);
   }
   out.mouthPucker = Math.max(out.mouthPucker, (0.07 + 0.05 * Math.sin(t * 8.7)) * level * env);
-}
-
-function adjustTrackedWeight(name: string): number {
-  const raw = cameraSmoothWeights[name] - baselineWeights[name];
-  const value = raw * TRACK_GAIN;
-  if (value <= WEIGHT_DEADZONE) return 0;
-  return Math.min(1, (value - WEIGHT_DEADZONE) / (1 - WEIGHT_DEADZONE));
 }
 
 /* ------------------------------------------------------------- face engine */
@@ -434,6 +478,8 @@ function stopCamera(): void {
   cameraBtn.disabled = false;
   updateToggle(cameraBtn, false);
   resetCalibration();
+  resetFollow();
+  recenterBtn.disabled = true;
   statusDirty = true;
 }
 
@@ -480,6 +526,8 @@ function startCameraLoop(): void {
     if (!frame) {
       if (trackingFace && now - lastFaceAt > 350) {
         trackingFace = false;
+        faceSampleValid = false;
+        if (!trackingReady) resetCalibration();
         statusDirty = true;
       }
       return;
@@ -487,49 +535,43 @@ function startCameraLoop(): void {
 
     trackingFace = true;
     lastFaceAt = now;
-    const pose = tracker.headPoseFromMatrix(frame.matrix);
+    const target = frame.target;
 
-    if (calibrationCount < CALIBRATION_MAX_FRAMES && !trackingReady) {
-      if (calibrationCount === 0) calibrationStartAt = now;
+    if (!trackingReady) {
+      if (calibrationCount === 0) {
+        calibrationStartAt = now;
+        faceCalibrationSum.x = 0;
+        faceCalibrationSum.y = 0;
+        faceCalibrationSum.scale = 0;
+      }
       calibrationCount += 1;
-      for (const name of ARKIT_NAMES) {
-        const value = clamp(frame.blendshapes[name] ?? 0, 0, 1);
-        calibrationWeightSum[name] += value;
-        cameraSmoothWeights[name] = value;
-      }
-      if (pose) {
-        poseBaselineSum.pitch += pose.pitch;
-        poseBaselineSum.yaw += pose.yaw;
-        poseBaselineSum.roll += pose.roll;
-        poseSmooth.pitch = pose.pitch;
-        poseSmooth.yaw = pose.yaw;
-        poseSmooth.roll = pose.roll;
-      }
+      faceCalibrationSum.x += target.x;
+      faceCalibrationSum.y += target.y;
+      faceCalibrationSum.scale += target.scale;
+      faceSmooth.x = target.x;
+      faceSmooth.y = target.y;
+      faceSmooth.scale = target.scale;
+      faceSampleValid = true;
       const elapsed = now - calibrationStartAt;
       if (calibrationCount >= CALIBRATION_MIN_FRAMES && (elapsed >= CALIBRATION_MS || calibrationCount >= CALIBRATION_MAX_FRAMES)) {
-        for (const name of ARKIT_NAMES) {
-          baselineWeights[name] = calibrationWeightSum[name] / calibrationCount;
-        }
-        if (pose) {
-          poseBaseline.pitch = poseBaselineSum.pitch / calibrationCount;
-          poseBaseline.yaw = poseBaselineSum.yaw / calibrationCount;
-          poseBaseline.roll = poseBaselineSum.roll / calibrationCount;
-        }
+        faceBaseline.x = faceCalibrationSum.x / calibrationCount;
+        faceBaseline.y = faceCalibrationSum.y / calibrationCount;
+        faceBaseline.scale = faceCalibrationSum.scale / calibrationCount;
         trackingReady = true;
         statusDirty = true;
       }
       return;
     }
 
-    const alpha = 0.36;
-    for (const name of ARKIT_NAMES) {
-      const target = clamp(frame.blendshapes[name] ?? 0, 0, 1);
-      cameraSmoothWeights[name] += (target - cameraSmoothWeights[name]) * alpha;
-    }
-    if (pose) {
-      poseSmooth.pitch += (pose.pitch - poseSmooth.pitch) * 0.24;
-      poseSmooth.yaw += (pose.yaw - poseSmooth.yaw) * 0.24;
-      poseSmooth.roll += (pose.roll - poseSmooth.roll) * 0.24;
+    if (!faceSampleValid) {
+      faceSmooth.x = target.x;
+      faceSmooth.y = target.y;
+      faceSmooth.scale = target.scale;
+      faceSampleValid = true;
+    } else {
+      faceSmooth.x += (target.x - faceSmooth.x) * FACE_TARGET_SMOOTHING;
+      faceSmooth.y += (target.y - faceSmooth.y) * FACE_TARGET_SMOOTHING;
+      faceSmooth.scale += (target.scale - faceSmooth.scale) * FACE_TARGET_SMOOTHING;
     }
   };
   cameraLoopHandle = requestAnimationFrame(step);
@@ -545,6 +587,8 @@ async function startCamera(): Promise<void> {
   cameraStarting = true;
   cameraError = null;
   resetCalibration();
+  resetFollow();
+  recenterBtn.disabled = true;
   cameraBtn.disabled = true;
   cameraBtn.textContent = 'Starting…';
   statusDirty = true;
@@ -584,6 +628,7 @@ async function startCamera(): Promise<void> {
     lastDetectAt = 0;
     lastFaceAt = performance.now();
     cameraBtn.disabled = false;
+    recenterBtn.disabled = false;
     cameraBtn.textContent = 'Stop camera';
     updateToggle(cameraBtn, true);
     statusDirty = true;
@@ -599,6 +644,7 @@ async function startCamera(): Promise<void> {
     video.srcObject = null;
     cameraError = describeCameraError(error);
     cameraBtn.disabled = false;
+    recenterBtn.disabled = true;
     cameraBtn.textContent = 'Start camera';
     updateToggle(cameraBtn, false);
     preview.hidden = true;
@@ -619,12 +665,10 @@ function updateAnimation(now: number): void {
 
   const target = zeroWeights();
 
-  // 1) Camera blendshapes, calibrated against the user's neutral face.
-  if (cameraOn && trackingFace && trackingReady) {
-    for (const name of ARKIT_NAMES) target[name] = adjustTrackedWeight(name);
-  }
+  // Camera tracking only drives eyes + slight head follow (step 5); facial
+  // expressions stay manual.
 
-  // 2) Idle / manual blink.
+  // 1) Idle / manual blink.
   let blink = 0;
   if (idleMotion) blink = idleBlinkAt(t);
   if (manualBlinkStart !== null) {
@@ -647,7 +691,7 @@ function updateAnimation(now: number): void {
     target.eyeSquintRight = Math.max(target.eyeSquintRight, blink * 0.18);
   }
 
-  // 3) Smile overlay.
+  // 2) Smile overlay.
   if (smileLevel > 0.001) {
     target.mouthSmileLeft = Math.max(target.mouthSmileLeft, 1.0 * smileLevel);
     target.mouthSmileRight = Math.max(target.mouthSmileRight, 1.0 * smileLevel);
@@ -663,18 +707,40 @@ function updateAnimation(now: number): void {
     target.mouthStretchRight = Math.max(target.mouthStretchRight, 0.2 * smileLevel);
   }
 
-  // 4) Procedural talking overlay.
+  // 3) Procedural talking overlay.
   if (talkLevel > 0.001) applyProceduralTalk(t, target, talkLevel);
 
-  // Smooth every channel so button toggles and tracker updates never pop.
+  // Smooth every channel so button toggles never pop.
   const blend = 1 - Math.exp(-dt * 18);
   for (const name of ARKIT_NAMES) {
     currentWeights[name] = clamp(currentWeights[name] + (target[name] - currentWeights[name]) * blend, 0, 1);
   }
 
+  // 4) Follow the user's face position with eyes + a slight head turn.
+  const followActive = cameraOn && trackingFace && trackingReady && faceSampleValid;
+  const followBlend = 1 - Math.exp(-dt * (followActive ? FOLLOW_SMOOTHING : 4));
+  let targetGazeYaw = 0;
+  let targetGazePitch = 0;
+  let targetHeadYaw = 0;
+  let targetHeadPitch = 0;
+  if (followActive) {
+    const dx = followAxis(faceSmooth.x - faceBaseline.x, FACE_FOLLOW_DEADZONE, FACE_FOLLOW_FULL_X);
+    const dy = followAxis(faceSmooth.y - faceBaseline.y, FACE_FOLLOW_DEADZONE, FACE_FOLLOW_FULL_Y);
+    targetGazeYaw = dx * GAZE_MAX_YAW_DEG;
+    targetGazePitch = -dy * GAZE_MAX_PITCH_DEG;
+    // Rig convention: +yaw turns the head toward the viewer's right, +pitch
+    // tilts it down. Face target dy is positive when the user sits lower.
+    targetHeadYaw = dx * HEAD_FOLLOW_YAW;
+    targetHeadPitch = dy * HEAD_FOLLOW_PITCH;
+  }
+  followGazeYaw += (targetGazeYaw - followGazeYaw) * followBlend;
+  followGazePitch += (targetGazePitch - followGazePitch) * followBlend;
+  followHeadYaw += (targetHeadYaw - followHeadYaw) * followBlend;
+  followHeadPitch += (targetHeadPitch - followHeadPitch) * followBlend;
+
   // 5) Neck / head pose.
-  let yaw = 0;
-  let pitch = 0;
+  let yaw = followHeadYaw;
+  let pitch = followHeadPitch;
   let roll = 0;
   if (idleMotion) {
     yaw += Math.sin(t * 0.55) * 0.03 + Math.sin(t * 1.27 + 1.1) * 0.01;
@@ -684,17 +750,6 @@ function updateAnimation(now: number): void {
   if (talkLevel > 0.001) {
     yaw += Math.sin(t * 3.1) * 0.022 * talkLevel;
     pitch += Math.sin(t * 4.3 + 1) * 0.02 * talkLevel;
-  }
-  if (cameraOn && trackingFace && trackingReady) {
-    const dYaw = poseSmooth.yaw - poseBaseline.yaw;
-    const dPitch = poseSmooth.pitch - poseBaseline.pitch;
-    const dRoll = poseSmooth.roll - poseBaseline.roll;
-    // Camera preview is mirrored, so mirror yaw/roll as well. Positive pitch on
-    // the rig tilts the head down; MediaPipe's pitch already has the same sign
-    // convention as the desired motion (looking up must tilt the avatar up).
-    yaw += clamp(-dYaw * POSE_GAIN_YAW, -0.55, 0.55);
-    pitch += clamp(dPitch * POSE_GAIN_PITCH, -0.36, 0.36);
-    roll += clamp(dRoll * POSE_GAIN_ROLL, -0.26, 0.26);
   }
   yaw = clamp(yaw, -0.62, 0.62);
   pitch = clamp(pitch, -0.42, 0.42);
@@ -707,6 +762,7 @@ function updateAnimation(now: number): void {
 
   // 6) Camera orbit damping.
   controls?.update();
+  recenterBtn.disabled = !cameraOn || !trackingReady;
 
   // 7) HUD.
   if (cameraOn) {
@@ -732,16 +788,17 @@ function updateAnimation(now: number): void {
       if (!trackingFace) {
         text = 'Searching for a face — center your face in the camera preview.';
       } else if (!trackingReady) {
-        text = 'Hold a neutral face for a moment — calibrating your neutral expression…';
+        text = 'Hold still — centering on your face…';
       } else {
         const delegate = faceEngine?.delegate ?? 'GPU';
-        text = `Camera driving your avatar · ${delegate} tracker · 52 blendshapes${talking ? ' · talking' : ''}${smiling ? ' · smiling' : ''}`;
+        const recentered = now < recenterNoticeUntil ? ' · recentered' : '';
+        text = `Camera following your face · ${delegate} tracker · eyes + slight head follow${recentered}${talking ? ' · talking' : ''}${smiling ? ' · smiling' : ''}`;
       }
     } else {
       const bits: string[] = ['Idle motion ' + (idleMotion ? 'on' : 'off')];
       if (smiling) bits.push('smiling');
       if (talking) bits.push('talking');
-      bits.push('drag to orbit · start camera to mirror your face');
+      bits.push('drag to orbit · start camera to follow your face');
       text = bits.join(' · ');
     }
     if (statusEl.textContent !== text) statusEl.textContent = text;
@@ -1240,6 +1297,8 @@ function bindControls(): void {
   cameraBtn.addEventListener('click', () => {
     void startCamera();
   });
+  recenterBtn.addEventListener('click', recenterTracking);
+  recenterBtn.disabled = true;
   updateToggle(idleBtn, idleMotion);
   updateToggle(cameraBtn, false);
 }
@@ -1284,6 +1343,7 @@ async function loadAvatar(): Promise<void> {
       getChatState: () => (talking ? 'Responding' : 'Idle'),
       getExpressionData: () => currentWeights,
       getNeckPose: () => neckPose,
+      getGazeOffset: () => ({ yawDeg: followGazeYaw, pitchDeg: followGazePitch }),
       backgroundColor: '0x070c14',
       downloadProgress: (value: number) => {
         download = value;
@@ -1343,6 +1403,23 @@ async function loadAvatar(): Promise<void> {
       getExpressionData: () => ({ ...currentWeights }),
       getNeckPose: () => neckPose,
       isTracking: () => cameraOn && trackingFace && trackingReady,
+      recenterTracking,
+      getTrackingState: () => ({
+        tracking: cameraOn && trackingFace && trackingReady,
+        calibrating: cameraOn && !trackingReady,
+        faceDetected: trackingFace,
+        faceSampleValid,
+        recenterEnabled: !recenterBtn.disabled,
+        face: { ...faceSmooth },
+        baseline: { ...faceBaseline },
+        offset: {
+          x: faceSmooth.x - faceBaseline.x,
+          y: faceSmooth.y - faceBaseline.y,
+        },
+        gaze: { yawDeg: followGazeYaw, pitchDeg: followGazePitch },
+        head: { yaw: followHeadYaw, pitch: followHeadPitch },
+        delegate: faceEngine?.delegate ?? null,
+      }),
       getBackground: () => ({
         mode: backgroundMode,
         tab: backgroundTab,
