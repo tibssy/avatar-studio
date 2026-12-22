@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070c14" />
+    <title>Notices — Gaussian Avatar Lab</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #070c14;
+        --panel: rgba(15, 23, 36, 0.86);
+        --border: rgba(148, 163, 184, 0.18);
+        --text: #e2e8f0;
+        --muted: #94a3b8;
+        --accent: #99f6e4;
+        --warn: #fdba74;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background:
+          radial-gradient(circle at 20% 0%, rgba(29, 78, 216, 0.22), transparent 45%),
+          radial-gradient(circle at 80% 100%, rgba(13, 148, 136, 0.16), transparent 45%),
+          var(--bg);
+        color: var(--text);
+        font: 15px/1.65 ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      }
+      main {
+        max-width: 820px;
+        margin: 0 auto;
+        padding: 40px 20px 64px;
+      }
+      header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 28px;
+      }
+      h1 { margin: 0; font-size: 1.55rem; letter-spacing: -0.02em; }
+      h2 {
+        margin: 30px 0 10px;
+        font-size: 1.05rem;
+        letter-spacing: -0.01em;
+      }
+      p, li { color: #cbd5e1; }
+      a { color: var(--accent); text-decoration: none; }
+      a:hover { text-decoration: underline; }
+      .back {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 7px 12px;
+        border: 1px solid rgba(94, 234, 212, 0.28);
+        border-radius: 999px;
+        background: rgba(7, 12, 21, 0.6);
+        font-size: 0.82rem;
+      }
+      .notice {
+        margin: 0 0 22px;
+        padding: 14px 16px;
+        border: 1px solid rgba(251, 146, 60, 0.35);
+        border-radius: 14px;
+        background: rgba(251, 146, 60, 0.08);
+        color: #fed7aa;
+      }
+      .card {
+        padding: 18px 20px;
+        border: 1px solid var(--border);
+        border-radius: 16px;
+        background: var(--panel);
+        backdrop-filter: blur(10px);
+      }
+      ul { margin: 8px 0 0; padding-left: 20px; }
+      li + li { margin-top: 7px; }
+      code {
+        padding: 1px 5px;
+        border-radius: 5px;
+        background: rgba(148, 163, 184, 0.14);
+        font-size: 0.88em;
+      }
+      footer {
+        margin-top: 28px;
+        color: var(--muted);
+        font-size: 0.82rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Notices &amp; licensing</h1>
+        <a class="back" href="./">← Back to Gaussian Avatar Lab</a>
+      </header>
+
+      <p class="notice">
+        <strong>Research demo · non-commercial use only.</strong>
+        The avatars shown here are AI-generated 3D Gaussian reconstructions. They are not real
+        photographs or videos of the person depicted. The demo is not affiliated with or endorsed
+        by NASA, Neil Armstrong, or any third-party model or asset author.
+      </p>
+
+      <section class="card">
+        <h2 style="margin-top: 0">What this site is</h2>
+        <p>
+          A static, browser-only experiment for viewing and animating lightweight 3D Gaussian head
+          avatars. Camera tracking and uploaded background images are processed locally in the
+          browser and are never sent to a server. There is no backend, no account system and no
+          in-browser avatar creation.
+        </p>
+      </section>
+
+      <h2>Avatar and derived assets</h2>
+      <p>
+        The default <strong>Elf me 01</strong> avatar (<code>elf-me-01-refined.zip</code>) was
+        generated offline from the project author's own transformed portrait using the LAM-20K
+        research model, then refined with the project's jaw/likeness refinement script. The source
+        portrait is not distributed with this site. The bundle contains:
+      </p>
+      <ul>
+        <li>20,018 Gaussian splat offsets generated with <strong>LAM-20K</strong> (jaw/likeness refinement applied to <code>offset.ply</code>);</li>
+        <li>a 20,018-vertex FLAME-compatible rig (<code>skin.glb</code>, <code>animation.glb</code>, <code>vertex_order.json</code>) from <strong>LAM_WebRender</strong>;</li>
+        <li>blink/eyeball occlusion metadata (<code>iris_occlusion.json</code>) generated from the rig mesh;</li>
+        <li>runtime dynamic lighting implemented in the project's own shader patch.</li>
+      </ul>
+      <p>
+        <strong>LAM-20K / LAM_WebRender:</strong> code is Apache-2.0; the LAM repository's
+        <code>LICENSE_WEIGHT</code> is <strong>CC BY-NC 4.0</strong> (the Hugging Face model-card
+        metadata lists CC BY 4.0; this project conservatively treats the weights and derived
+        avatars as non-commercial). FLAME is non-commercial research. Attribution:
+        <a href="https://github.com/aigc3d/LAM">aigc3d/LAM</a>,
+        <a href="https://huggingface.co/3DAIGC/LAM-20K">3DAIGC/LAM-20K</a>,
+        <a href="https://github.com/aigc3d/LAM_WebRender">aigc3d/LAM_WebRender</a>,
+        <a href="https://creativecommons.org/licenses/by-nc/4.0/">CC BY-NC 4.0</a>.
+      </p>
+
+      <h2>Third-party runtime components</h2>
+      <ul>
+        <li><strong>@myned-ai/gsplat-flame-avatar-renderer</strong> 1.4.0 — MIT (built on Three.js, @mkkellogg/gaussian-splats-3d and gaussian-splat-renderer-for-lam).</li>
+        <li><strong>Three.js</strong> — MIT.</li>
+        <li><strong>MediaPipe</strong> / <code>@mediapipe/tasks-vision</code> and the Face Landmarker model — Apache-2.0.</li>
+        <li><strong>Inter</strong> and <strong>JetBrains Mono</strong> fonts — SIL Open Font License 1.1.</li>
+        <li><strong>JSZip</strong> — MIT (dependency of the splat renderer).</li>
+      </ul>
+      <p>
+        OMG-Avatar, its preset and its watermark image are not included in this site.
+        ffmpeg.wasm is not included in this site.
+      </p>
+
+      <h2>Demo/test media</h2>
+      <p>
+        Test fixtures used by the local automated tests include a downscaled NASA portrait of Neil
+        Armstrong, a work of the U.S. federal government in the public domain (Wikimedia Commons).
+        Test fixtures are not loaded by the deployed application.
+      </p>
+
+      <h2>Project code</h2>
+      <p>
+        Project source code is released under the <a href="./LICENSE">MIT License</a>. That license
+        does not cover avatar bundles, LAM/FLAME-derived assets, or third-party components, which
+        remain under their own terms. See
+        <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> and
+        <a href="./LICENSE">LICENSE</a>.
+      </p>
+
+      <footer>
+        Do not use these non-commercial research weights, derived avatars or demo assets in a
+        commercial product without replacing them with appropriately licensed components. This
+        page is a good-faith notice summary, not legal advice.
+      </footer>
+    </main>
+  </body>
+</html>
