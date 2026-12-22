@@ -1,0 +1,7 @@
+# Test fixtures
+
+`source-portrait.jpg` is a downscaled copy of the NASA portrait **"Neil Armstrong pose"** by NASA, which is in the public domain. Source: [Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Neil_Armstrong_pose.jpg).
+
+`face-clip-smile.mp4` is a 3.6-second clip that starts neutral, blends into a locally image-warped smile, holds it, then returns to neutral. The lab smoke tests convert it to a raw camera feed to exercise MediaPipe tracking on a fake webcam; the background test also uses `source-portrait.jpg` as a local uploaded background image. The smile is a synthetic image warp of the portrait, not a recording of the person.
+
+All fixtures exist only for tests. The person depicted is not associated with this project in any way. The fixtures are not loaded by the deployed application.

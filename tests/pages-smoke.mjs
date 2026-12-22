@@ -1,0 +1,271 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, extname, join, resolve, sep } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { chromium } from 'playwright';
+import { build } from 'vite';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+process.chdir(root);
+
+const BASE = '/avatar-studio/';
+process.env.PAGES_BASE = BASE;
+const distPages = resolve(root, 'dist-pages');
+const artifactsDir = resolve(root, 'test-artifacts');
+mkdirSync(artifactsDir, { recursive: true });
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function findChromiumExecutable() {
+  if (process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE) return process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
+  const cacheRoots = [
+    process.env.PLAYWRIGHT_BROWSERS_PATH,
+    join(homedir(), '.cache', 'ms-playwright'),
+    join(homedir(), 'Library', 'Caches', 'ms-playwright'),
+    join(homedir(), 'AppData', 'Local', 'ms-playwright'),
+  ].filter(Boolean);
+  const relativeBinaries = [
+    'chrome-linux64/chrome',
+    'chrome-linux/chrome',
+    'chrome-mac/Chromium.app/Contents/MacOS/Chromium',
+    'chrome-win64/chrome.exe',
+    'chrome-win/chrome.exe',
+  ];
+  const candidates = [];
+  for (const cacheRoot of cacheRoots) {
+    if (!existsSync(cacheRoot)) continue;
+    for (const entry of readdirSync(cacheRoot)) {
+      const match = /^chromium-(\d+)$/.exec(entry);
+      if (!match) continue;
+      for (const binary of relativeBinaries) {
+        const candidate = join(cacheRoot, entry, binary);
+        if (existsSync(candidate)) candidates.push({ path: candidate, version: Number(match[1]) });
+      }
+    }
+  }
+  candidates.sort((a, b) => b.version - a.version);
+  return candidates[0]?.path;
+}
+
+function makeFakeCameraVideo() {
+  const y4mPath = join(tmpdir(), 'avatar-lab-pages-camera.y4m');
+  try {
+    execFileSync(
+      'ffmpeg',
+      [
+        '-y', '-loglevel', 'error',
+        '-i', resolve(root, 'tests/fixtures/face-clip-smile.mp4'),
+        '-pix_fmt', 'yuv420p',
+        '-f', 'yuv4mpegpipe',
+        y4mPath,
+      ],
+      { stdio: 'ignore' },
+    );
+    return y4mPath;
+  } catch {
+    return null;
+  }
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.wasm': 'application/wasm',
+  '.zip': 'application/zip',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
+  '.woff2': 'font/woff2',
+  '.task': 'application/octet-stream',
+  '.obj': 'text/plain; charset=utf-8',
+  '.md': 'text/markdown; charset=utf-8',
+  '': 'application/octet-stream',
+};
+
+function startPagesServer() {
+  return new Promise((resolveServer) => {
+    const server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+      if (url.pathname === BASE.slice(0, -1)) {
+        res.writeHead(301, { Location: BASE });
+        res.end();
+        return;
+      }
+      if (!url.pathname.startsWith(BASE)) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('outside Pages base path');
+        return;
+      }
+      let relative = decodeURIComponent(url.pathname.slice(BASE.length));
+      if (!relative || relative.endsWith('/')) relative += 'index.html';
+      const file = resolve(distPages, relative);
+      if (!file.startsWith(distPages + sep) || !existsSync(file) || !statSync(file).isFile()) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' });
+        res.end('not found');
+        return;
+      }
+      const data = readFileSync(file);
+      res.writeHead(200, {
+        'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+        'Cache-Control': 'no-cache',
+      });
+      res.end(data);
+    });
+    server.listen(0, '127.0.0.1', () => {
+      const address = server.address();
+      const port = address && typeof address === 'object' ? address.port : 0;
+      resolveServer({ server, port });
+    });
+  });
+}
+
+let browser;
+let server;
+const pageErrors = [];
+const consoleErrors = [];
+const failedRequests = [];
+const badResponses = [];
+
+try {
+  await build({ root, logLevel: 'warn' });
+  execFileSync(process.execPath, ['scripts/stage-pages.mjs'], { cwd: root, stdio: 'inherit' });
+
+  // Staging invariants.
+  const stagedFiles = readdirSync(join(distPages, 'avatars')).sort();
+  assert(
+    stagedFiles.join(',') === 'elf-me-01-refined.zip,manifest.json',
+    `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
+  );
+  assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
+  for (const file of ['index.html', 'gaussian-lab.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+    assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
+  }
+  const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
+  assert(builtHtml.includes(`${BASE}assets/`), `Built HTML does not use the Pages base path ${BASE}.`);
+
+  const started = await startPagesServer();
+  server = started.server;
+  const origin = `http://127.0.0.1:${started.port}`;
+
+  const fakeCamera = makeFakeCameraVideo();
+  if (!fakeCamera) console.warn('[pages-smoke] ffmpeg not found; camera feed assertions will be skipped.');
+
+  const executablePath = findChromiumExecutable();
+  browser = await chromium.launch({
+    headless: true,
+    args: [
+      '--enable-unsafe-swiftshader',
+      '--ignore-gpu-blocklist',
+      '--use-gl=angle',
+      '--use-angle=swiftshader',
+      '--use-fake-device-for-media-stream',
+      '--use-fake-ui-for-media-stream',
+      ...(fakeCamera ? [`--use-file-for-fake-video-capture=${fakeCamera}`] : []),
+    ],
+    ...(executablePath ? { executablePath } : {}),
+  });
+  const context = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    permissions: ['camera'],
+  });
+  const page = await context.newPage();
+  const requests = [];
+  page.on('request', (request) => {
+    if (request.url().startsWith(origin)) requests.push(new URL(request.url()).pathname);
+  });
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+  page.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    const text = message.text();
+    if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+    consoleErrors.push(text);
+  });
+  page.on('requestfailed', (request) => failedRequests.push(`${request.url()} — ${request.failure()?.errorText ?? 'failed'}`));
+  page.on('response', (response) => {
+    if (response.status() >= 400) badResponses.push(`${response.status()} ${response.url()}`);
+  });
+
+  // Root of the Pages base path must serve the lab.
+  await page.goto(`${origin}${BASE}`, { waitUntil: 'domcontentloaded' });
+  await page.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  const info = await page.evaluate(() => {
+    const lab = window.__gaussianLab;
+    const watermark = document.getElementById('lab-watermark');
+    const disclosure = document.querySelector('.lab-disclosure');
+    return {
+      avatar: lab?.avatar,
+      avatars: lab?.avatars,
+      splats: lab?.renderer?.viewer?.gaussianSplatCount,
+      watermark: watermark?.textContent?.trim() ?? '',
+      watermarkVisible: Boolean(watermark && !watermark.hidden && watermark.getBoundingClientRect().width > 0),
+      disclosureVisible: Boolean(disclosure && disclosure.getBoundingClientRect().width > 0),
+      subtitle: document.getElementById('lab-subtitle')?.textContent ?? '',
+    };
+  });
+  assert(info.avatar === 'elf-me-01-refined' && info.splats === 20018, `Pages avatar failed to load: ${JSON.stringify(info)}`);
+  assert(info.subtitle.includes('LAM-20K'), `Unexpected subtitle: ${info.subtitle}`);
+  assert(Array.isArray(info.avatars) && info.avatars.length === 1, `Unexpected manifest avatars: ${JSON.stringify(info.avatars)}`);
+  assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
+  assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
+  await page.screenshot({ path: join(artifactsDir, 'lab-pages.png') });
+
+  const notices = await page.request.get(`${origin}${BASE}notices.html`);
+  assert(notices.ok(), `notices.html HTTP ${notices.status()}`);
+  const noticesHtml = await notices.text();
+  assert(noticesHtml.includes('CC BY-NC 4.0'), 'Notices page missing LAM licence notice.');
+  for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
+    const response = await page.request.get(`${origin}${BASE}${file}`);
+    assert(response.ok(), `${file} HTTP ${response.status()}`);
+  }
+
+  // MediaPipe must load from the subpath too.
+  if (fakeCamera) {
+    await page.click('#lab-camera-btn');
+    await page.waitForFunction(
+      () => /Camera driving your avatar/.test(document.querySelector('#lab-status')?.textContent ?? ''),
+      null,
+      { timeout: 45000 },
+    );
+    assert(await page.evaluate(() => window.__gaussianLab.isTracking()), 'Camera tracking did not start on Pages build.');
+    await page.click('#lab-camera-btn');
+    await page.waitForFunction(
+      () => document.querySelector('#lab-preview')?.hasAttribute('hidden') === true,
+      null,
+      { timeout: 5000 },
+    );
+  }
+
+  const wrongBase = requests.filter((path) => !path.startsWith(BASE));
+  assert(wrongBase.length === 0, `Requests escaped the Pages base path: ${wrongBase.join(', ')}`);
+  assert(requests.some((path) => path === `${BASE}mediapipe/wasm/vision_wasm_internal.wasm`), 'MediaPipe WASM was not requested from the subpath.');
+  assert(requests.some((path) => path === `${BASE}models/face_landmarker.task`), 'Face landmarker model was not requested from the subpath.');
+  assert(requests.some((path) => path === `${BASE}avatars/manifest.json`), 'Avatar manifest was not requested from the subpath.');
+  assert(requests.some((path) => path === `${BASE}avatars/elf-me-01-refined.zip`), 'Default avatar ZIP was not requested from the subpath.');
+
+  assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
+  assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
+  assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
+  assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
+
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, MediaPipe subpath, watermark/disclosure.');
+} catch (error) {
+  console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
+  if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);
+  if (consoleErrors.length) console.error('[pages-smoke] console errors:', consoleErrors);
+  if (failedRequests.length) console.error('[pages-smoke] failed requests:', failedRequests);
+  if (badResponses.length) console.error('[pages-smoke] HTTP errors:', badResponses);
+  process.exitCode = 1;
+} finally {
+  await browser?.close().catch(() => {});
+  await new Promise((resolveClose) => (server ? server.close(resolveClose) : resolveClose()));
+}
