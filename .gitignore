@@ -1,0 +1,17 @@
+node_modules
+dist
+dist-pages
+.vite
+*.local
+.DS_Store
+my_avatars
+public/mediapipe/wasm
+public/ffmpeg
+test-artifacts
+
+# Python tooling and generated artifacts stay local-only
+*.py
+*.pyc
+*.pyo
+__pycache__/
+.venv*/
