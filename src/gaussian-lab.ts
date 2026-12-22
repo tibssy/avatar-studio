@@ -1,0 +1,1387 @@
+import '@fontsource-variable/inter';
+import {
+  GaussianSplatRenderer,
+  SceneRevealMode,
+  type GaussianSplatRendererOptions,
+} from '@myned-ai/gsplat-flame-avatar-renderer';
+import {
+  CanvasTexture,
+  Group,
+  LinearFilter,
+  SRGBColorSpace,
+  PerspectiveCamera,
+  Vector3,
+  type Scene,
+  type WebGLRenderer,
+} from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { AvatarFaceEngine, HeadPose } from './lib/avatarTracking';
+import './gaussian-lab.css';
+
+type TrackingModule = typeof import('./lib/avatarTracking');
+
+/* ------------------------------------------------------------------ assets */
+
+interface AvatarManifestEntry {
+  id: string;
+  label?: string;
+  url: string;
+  subtitle: string;
+}
+
+interface AvatarManifest {
+  default: string;
+  avatars: AvatarManifestEntry[];
+}
+
+const FALLBACK_MANIFEST: AvatarManifest = {
+  default: 'elf-me-01-refined',
+  avatars: [
+    {
+      id: 'elf-me-01-refined',
+      label: 'Elf me 01',
+      url: 'avatars/elf-me-01-refined.zip',
+      subtitle: 'LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP',
+    },
+  ],
+};
+
+const BASE_URL = new URL(import.meta.env.BASE_URL, window.location.href);
+const resolvePublicUrl = (path: string): string =>
+  /^https?:\/\//i.test(path) ? path : new URL(path.replace(/^\//, ''), BASE_URL).href;
+
+async function loadAvatarManifest(): Promise<AvatarManifest> {
+  try {
+    const response = await fetch(resolvePublicUrl('avatars/manifest.json'), { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = (await response.json()) as Partial<AvatarManifest>;
+    const avatars = Array.isArray(data.avatars)
+      ? data.avatars.filter(
+          (entry): entry is AvatarManifestEntry =>
+            Boolean(
+              entry &&
+                typeof entry.id === 'string' &&
+                typeof entry.url === 'string' &&
+                typeof entry.subtitle === 'string',
+            ),
+        )
+      : [];
+    if (avatars.length === 0) throw new Error('Manifest has no avatars');
+    const defaultId = avatars.some((entry) => entry.id === data.default) ? data.default! : avatars[0].id;
+    return { default: defaultId, avatars };
+  } catch (error) {
+    console.warn('[lab] Could not load avatars/manifest.json; using the built-in default.', error);
+    return FALLBACK_MANIFEST;
+  }
+}
+
+const ARKIT_NAMES = [
+  'browDownLeft', 'browDownRight', 'browInnerUp', 'browOuterUpLeft', 'browOuterUpRight',
+  'cheekPuff', 'cheekSquintLeft', 'cheekSquintRight', 'eyeBlinkLeft', 'eyeBlinkRight',
+  'eyeLookDownLeft', 'eyeLookDownRight', 'eyeLookInLeft', 'eyeLookInRight',
+  'eyeLookOutLeft', 'eyeLookOutRight', 'eyeLookUpLeft', 'eyeLookUpRight',
+  'eyeSquintLeft', 'eyeSquintRight', 'eyeWideLeft', 'eyeWideRight',
+  'jawForward', 'jawLeft', 'jawOpen', 'jawRight', 'mouthClose',
+  'mouthDimpleLeft', 'mouthDimpleRight', 'mouthFrownLeft', 'mouthFrownRight',
+  'mouthFunnel', 'mouthLeft', 'mouthLowerDownLeft', 'mouthLowerDownRight',
+  'mouthPressLeft', 'mouthPressRight', 'mouthPucker', 'mouthRight',
+  'mouthRollLower', 'mouthRollUpper', 'mouthShrugLower', 'mouthShrugUpper',
+  'mouthSmileLeft', 'mouthSmileRight', 'mouthStretchLeft', 'mouthStretchRight',
+  'mouthUpperUpLeft', 'mouthUpperUpRight', 'noseSneerLeft', 'noseSneerRight', 'tongueOut',
+] as const;
+
+const PORTRAIT_VIEW = window.innerWidth / window.innerHeight < 0.8;
+const HOME_POSITION = new Vector3(0, PORTRAIT_VIEW ? 1.72 : 1.70, PORTRAIT_VIEW ? 0.95 : 0.62);
+const HOME_TARGET = new Vector3(0, PORTRAIT_VIEW ? 1.68 : 1.67, 0);
+
+const CALIBRATION_MS = 800;
+const CALIBRATION_MIN_FRAMES = 4;
+const CALIBRATION_MAX_FRAMES = 40;
+const TRACK_GAIN = 1.25;
+const WEIGHT_DEADZONE = 0.05;
+const POSE_GAIN_YAW = 0.85;
+const POSE_GAIN_PITCH = 0.8;
+const POSE_GAIN_ROLL = 0.55;
+
+/* ------------------------------------------------------------------- types */
+
+interface SplatUniform {
+  value: Vector3 | number;
+}
+
+interface SplatMaterialLike {
+  uniforms: Record<string, SplatUniform>;
+  vertexShader: string;
+  needsUpdate: boolean;
+}
+
+interface ViewerLike {
+  camera: PerspectiveCamera;
+  renderer: WebGLRenderer;
+  threeScene: Scene;
+  sceneRevealMode: SceneRevealMode;
+  splatMesh?: {
+    updateVisibleRegionFadeDistance?: (mode: SceneRevealMode) => void;
+    material?: SplatMaterialLike;
+  };
+  gaussianSplatCount?: number;
+  currentFPS?: number;
+}
+
+type RendererCreate = (
+  container: HTMLElement,
+  assetPath: string,
+  options?: GaussianSplatRendererOptions,
+) => Promise<GaussianSplatRenderer>;
+
+interface Viseme {
+  jawOpen: number;
+  mouthFunnel?: number;
+  mouthPucker?: number;
+  mouthClose?: number;
+  mouthSmileLeft?: number;
+  mouthSmileRight?: number;
+  mouthStretchLeft?: number;
+  mouthStretchRight?: number;
+  mouthUpperUpLeft?: number;
+  mouthUpperUpRight?: number;
+  mouthLowerDownLeft?: number;
+  mouthLowerDownRight?: number;
+  mouthPressLeft?: number;
+  mouthPressRight?: number;
+}
+
+const VISEMES: Viseme[] = [
+  { jawOpen: 0.4, mouthFunnel: 0.1, mouthUpperUpLeft: 0.08, mouthUpperUpRight: 0.08 },
+  { jawOpen: 0.72, mouthLowerDownLeft: 0.24, mouthLowerDownRight: 0.24, mouthStretchLeft: 0.1, mouthStretchRight: 0.1 },
+  { jawOpen: 0.28, mouthPucker: 0.34, mouthFunnel: 0.24 },
+  { jawOpen: 0.56, mouthSmileLeft: 0.18, mouthSmileRight: 0.18, mouthUpperUpLeft: 0.1, mouthUpperUpRight: 0.1 },
+  { jawOpen: 0.18, mouthClose: 0.26, mouthPressLeft: 0.08, mouthPressRight: 0.08 },
+  { jawOpen: 0.66, mouthFunnel: 0.28, mouthLowerDownLeft: 0.2, mouthLowerDownRight: 0.2 },
+  { jawOpen: 0.46, mouthStretchLeft: 0.16, mouthStretchRight: 0.16, mouthUpperUpLeft: 0.12, mouthUpperUpRight: 0.12 },
+];
+
+/* ---------------------------------------------------------------------- dom */
+
+function need<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing #${id}`);
+  return el as T;
+}
+
+const stage = need<HTMLDivElement>('avatar-stage');
+const subtitle = need<HTMLSpanElement>('lab-subtitle');
+const progressPill = need<HTMLSpanElement>('lab-progress');
+const splatsPill = need<HTMLSpanElement>('lab-splats');
+const loader = need<HTMLDivElement>('lab-loader');
+const loaderText = need<HTMLSpanElement>('lab-loader-text');
+const errorBox = need<HTMLDivElement>('lab-error');
+const preview = need<HTMLDivElement>('lab-preview');
+const video = need<HTMLVideoElement>('lab-camera');
+const previewState = need<HTMLSpanElement>('lab-preview-state');
+const statusEl = need<HTMLDivElement>('lab-status');
+const cameraBtn = need<HTMLButtonElement>('lab-camera-btn');
+const idleBtn = need<HTMLButtonElement>('lab-idle-btn');
+const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
+const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
+const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
+const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
+const watermark = need<HTMLDivElement>('lab-watermark');
+const root = need<HTMLDivElement>('lab-root');
+const bgBtn = need<HTMLButtonElement>('lab-bg-btn');
+const bgPanel = need<HTMLDivElement>('lab-bg-panel');
+const bgClose = need<HTMLButtonElement>('lab-bg-close');
+const bgTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#lab-bg-panel .lab-bg-tab'));
+const bgGradientSection = need<HTMLDivElement>('lab-bg-gradient');
+const bgImageSection = need<HTMLDivElement>('lab-bg-image');
+const bgFrom = need<HTMLInputElement>('lab-bg-from');
+const bgTo = need<HTMLInputElement>('lab-bg-to');
+const bgSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.lab-swatch'));
+const bgFile = need<HTMLInputElement>('lab-bg-file');
+const bgFileName = need<HTMLSpanElement>('lab-bg-file-name');
+const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
+const lightOverlayShadow = need<HTMLDivElement>('lab-light-shadow');
+const lightBtn = need<HTMLButtonElement>('lab-light-btn');
+const lightPanel = need<HTMLDivElement>('lab-light-panel');
+const lightClose = need<HTMLButtonElement>('lab-light-close');
+const lightSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.lab-light-swatch'));
+const lightColorInput = need<HTMLInputElement>('lab-light-color');
+const lightBrightnessInput = need<HTMLInputElement>('lab-light-brightness');
+const lightIntensityInput = need<HTMLInputElement>('lab-light-intensity');
+const lightXInput = need<HTMLInputElement>('lab-light-x');
+const lightYInput = need<HTMLInputElement>('lab-light-y');
+const lightZInput = need<HTMLInputElement>('lab-light-z');
+const lightBrightnessOut = need<HTMLOutputElement>('lab-light-brightness-val');
+const lightIntensityOut = need<HTMLOutputElement>('lab-light-intensity-val');
+const lightXOut = need<HTMLOutputElement>('lab-light-x-val');
+const lightYOut = need<HTMLOutputElement>('lab-light-y-val');
+const lightZOut = need<HTMLOutputElement>('lab-light-z-val');
+const lightResetBtn = need<HTMLButtonElement>('lab-light-reset');
+
+const params = new URLSearchParams(window.location.search);
+let avatarManifest: AvatarManifest = FALLBACK_MANIFEST;
+let avatarId = FALLBACK_MANIFEST.default;
+let avatar: AvatarManifestEntry = {
+  ...FALLBACK_MANIFEST.avatars[0],
+  url: resolvePublicUrl(FALLBACK_MANIFEST.avatars[0].url),
+};
+watermark.hidden = false;
+
+async function resolveAvatar(): Promise<void> {
+  const manifest = await loadAvatarManifest();
+  avatarManifest = manifest;
+  const requestedId = params.get('avatar');
+  const entry =
+    manifest.avatars.find((item) => item.id === requestedId) ??
+    manifest.avatars.find((item) => item.id === manifest.default) ??
+    manifest.avatars[0];
+  avatarId = entry.id;
+  avatar = { ...entry, url: resolvePublicUrl(entry.url) };
+  subtitle.textContent = avatar.subtitle;
+  document.title = avatar.label ? `Gaussian Avatar Lab — ${avatar.label}` : 'Gaussian Avatar Lab — 3DGS';
+}
+
+/* -------------------------------------------------------------------- state */
+
+const zeroWeights = (): Record<string, number> => {
+  const w: Record<string, number> = {};
+  for (const name of ARKIT_NAMES) w[name] = 0;
+  return w;
+};
+
+let renderer: GaussianSplatRenderer | null = null;
+let viewer: ViewerLike | null = null;
+let controls: OrbitControls | null = null;
+
+const currentWeights = zeroWeights();
+let neckPose: Record<string, [number, number, number]> | null = null;
+
+let idleMotion = true;
+let smiling = false;
+let talking = false;
+let smileLevel = 0;
+let talkLevel = 0;
+let manualBlinkStart: number | null = null;
+let manualBlinkFrames = 0;
+
+let cameraOn = false;
+let cameraStarting = false;
+let cameraLoopHandle = 0;
+let cameraStream: MediaStream | null = null;
+let faceEngine: AvatarFaceEngine | null = null;
+let faceEnginePromise: Promise<AvatarFaceEngine> | null = null;
+let trackingModule: TrackingModule | null = null;
+let cameraError: string | null = null;
+
+let trackingFace = false;
+let trackingReady = false;
+let lastFaceAt = 0;
+let lastVideoTime = -1;
+let lastDetectAt = 0;
+
+const cameraSmoothWeights = zeroWeights();
+const baselineWeights = zeroWeights();
+const calibrationWeightSum = zeroWeights();
+let calibrationCount = 0;
+let calibrationStartAt = 0;
+const poseSmooth: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+const poseBaselineSum: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+const poseBaseline: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+
+let animStart = performance.now();
+let lastFrameAt = animStart;
+let lastStatusAt = 0;
+let statusDirty = true;
+
+type BackgroundMode = 'studio' | 'gradient' | 'image';
+let backgroundMode: BackgroundMode = 'studio';
+let backgroundTab: BackgroundMode = 'studio';
+let gradientFrom = '#0b1220';
+let gradientTo = '#1d4ed8';
+let uploadedImage: HTMLImageElement | null = null;
+let backgroundTexture: CanvasTexture | null = null;
+let backgroundRenderToken = 0;
+let backgroundRaf = 0;
+
+const HEAD_CENTER = new Vector3(0, 1.67, 0);
+const LIGHT_DEFAULTS = { color: '#fff4e6', intensity: 0.28, brightness: 1.0, x: 32, y: 22, z: 68 };
+let lightColor = LIGHT_DEFAULTS.color;
+let lightIntensity = LIGHT_DEFAULTS.intensity;
+let lightBrightness = LIGHT_DEFAULTS.brightness;
+let lightX = LIGHT_DEFAULTS.x;
+let lightY = LIGHT_DEFAULTS.y;
+let lightZ = LIGHT_DEFAULTS.z;
+
+/* ------------------------------------------------------------------ helpers */
+
+const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, value));
+function setError(message: string): void {
+  errorBox.textContent = message;
+  errorBox.hidden = false;
+}
+
+function clearError(): void {
+  errorBox.hidden = true;
+  errorBox.textContent = '';
+}
+
+function setStatus(text: string, immediate = false): void {
+  if (!immediate && !statusDirty && statusEl.textContent === text) return;
+  if (statusEl.textContent !== text) statusEl.textContent = text;
+  statusDirty = false;
+  lastStatusAt = performance.now();
+}
+
+function updateToggle(button: HTMLButtonElement, on: boolean): void {
+  button.classList.toggle('is-on', on);
+  button.setAttribute('aria-pressed', on ? 'true' : 'false');
+}
+
+function resetCalibration(): void {
+  calibrationCount = 0;
+  calibrationStartAt = 0;
+  trackingReady = false;
+  trackingFace = false;
+  for (const name of ARKIT_NAMES) {
+    cameraSmoothWeights[name] = 0;
+    baselineWeights[name] = 0;
+    calibrationWeightSum[name] = 0;
+  }
+  poseSmooth.pitch = poseSmooth.yaw = poseSmooth.roll = 0;
+  poseBaselineSum.pitch = poseBaselineSum.yaw = poseBaselineSum.roll = 0;
+  poseBaseline.pitch = poseBaseline.yaw = poseBaseline.roll = 0;
+}
+
+function idleBlinkAt(t: number): number {
+  const period = 4.7;
+  const phase = ((t + 0.8) % period + period) % period;
+  const pulse = (start: number, duration: number): number => {
+    const x = (phase - start) / duration;
+    if (x <= 0 || x >= 1) return 0;
+    return Math.pow(Math.sin(Math.PI * x), 0.65);
+  };
+  let value = pulse(2.55, 0.2);
+  const cycle = Math.floor((t + 0.8) / period);
+  if (cycle % 3 === 0) value = Math.max(value, pulse(2.86, 0.16) * 0.8);
+  return value;
+}
+
+function applyProceduralTalk(t: number, out: Record<string, number>, level: number): void {
+  const rate = 6.1;
+  const pos = t * rate;
+  const index = Math.floor(pos);
+  const frac = pos - index;
+  const env = Math.pow(Math.sin(Math.PI * clamp(frac * 1.12, 0, 1)), 0.75);
+  const viseme = VISEMES[(index * 5 + 2) % VISEMES.length];
+  out.jawOpen = Math.max(out.jawOpen, viseme.jawOpen * env * level + 0.035 * level * (0.5 + 0.5 * Math.sin(t * 15.3)));
+  for (const key of Object.keys(viseme) as Array<keyof Viseme>) {
+    if (key === 'jawOpen') continue;
+    const value = viseme[key];
+    if (value !== undefined) out[key] = Math.max(out[key], value * env * level);
+  }
+  out.mouthPucker = Math.max(out.mouthPucker, (0.07 + 0.05 * Math.sin(t * 8.7)) * level * env);
+}
+
+function adjustTrackedWeight(name: string): number {
+  const raw = cameraSmoothWeights[name] - baselineWeights[name];
+  const value = raw * TRACK_GAIN;
+  if (value <= WEIGHT_DEADZONE) return 0;
+  return Math.min(1, (value - WEIGHT_DEADZONE) / (1 - WEIGHT_DEADZONE));
+}
+
+/* ------------------------------------------------------------- face engine */
+
+async function ensureFaceEngine(): Promise<AvatarFaceEngine> {
+  if (faceEngine) return faceEngine;
+  if (!faceEnginePromise) {
+    // Load MediaPipe + its WASM/model only when the camera is first started.
+    faceEnginePromise = import('./lib/avatarTracking')
+      .then(async (module) => {
+        trackingModule = module;
+        const engine = await module.createAvatarFaceEngine();
+        faceEngine = engine;
+        return engine;
+      })
+      .catch((error: unknown) => {
+        faceEnginePromise = null;
+        throw error;
+      });
+  }
+  return faceEnginePromise;
+}
+
+function stopCameraLoop(): void {
+  if (cameraLoopHandle) {
+    cancelAnimationFrame(cameraLoopHandle);
+    cameraLoopHandle = 0;
+  }
+}
+
+function stopCamera(): void {
+  cameraOn = false;
+  cameraStarting = false;
+  cameraError = null;
+  stopCameraLoop();
+  if (cameraStream) {
+    for (const track of cameraStream.getTracks()) track.stop();
+    cameraStream = null;
+  }
+  video.pause();
+  video.srcObject = null;
+  preview.hidden = true;
+  preview.classList.remove('is-tracking');
+  cameraBtn.textContent = 'Start camera';
+  cameraBtn.disabled = false;
+  updateToggle(cameraBtn, false);
+  resetCalibration();
+  statusDirty = true;
+}
+
+function describeCameraError(error: unknown): string {
+  if (error instanceof DOMException || error instanceof Error) {
+    switch (error.name) {
+      case 'NotAllowedError':
+      case 'PermissionDeniedError':
+        return 'Camera permission was denied. Allow camera access in the address bar and try again.';
+      case 'NotFoundError':
+      case 'DevicesNotFoundError':
+        return 'No camera was found on this device.';
+      case 'NotReadableError':
+      case 'TrackStartError':
+        return 'The camera is busy or unavailable. Close other apps using it and try again.';
+      case 'SecurityError':
+        return 'Camera access is blocked here. Use localhost or HTTPS.';
+      default:
+        return error.message || 'Could not start the camera.';
+    }
+  }
+  return 'Could not start the camera.';
+}
+
+function startCameraLoop(): void {
+  const step = (now: number): void => {
+    if (!cameraOn) return;
+    cameraLoopHandle = requestAnimationFrame(step);
+    const engine = faceEngine;
+    const tracker = trackingModule;
+    if (!engine || !tracker || video.readyState < 2 || video.videoWidth === 0) return;
+    if (now - lastDetectAt < 30 || video.currentTime === lastVideoTime) return;
+    lastDetectAt = now;
+    lastVideoTime = video.currentTime;
+
+    let frame = null;
+    try {
+      frame = tracker.detectAvatarFace(engine.landmarker, video, now);
+    } catch (error) {
+      console.warn('[lab] Face detection failed on a frame.', error);
+      return;
+    }
+
+    if (!frame) {
+      if (trackingFace && now - lastFaceAt > 350) {
+        trackingFace = false;
+        statusDirty = true;
+      }
+      return;
+    }
+
+    trackingFace = true;
+    lastFaceAt = now;
+    const pose = tracker.headPoseFromMatrix(frame.matrix);
+
+    if (calibrationCount < CALIBRATION_MAX_FRAMES && !trackingReady) {
+      if (calibrationCount === 0) calibrationStartAt = now;
+      calibrationCount += 1;
+      for (const name of ARKIT_NAMES) {
+        const value = clamp(frame.blendshapes[name] ?? 0, 0, 1);
+        calibrationWeightSum[name] += value;
+        cameraSmoothWeights[name] = value;
+      }
+      if (pose) {
+        poseBaselineSum.pitch += pose.pitch;
+        poseBaselineSum.yaw += pose.yaw;
+        poseBaselineSum.roll += pose.roll;
+        poseSmooth.pitch = pose.pitch;
+        poseSmooth.yaw = pose.yaw;
+        poseSmooth.roll = pose.roll;
+      }
+      const elapsed = now - calibrationStartAt;
+      if (calibrationCount >= CALIBRATION_MIN_FRAMES && (elapsed >= CALIBRATION_MS || calibrationCount >= CALIBRATION_MAX_FRAMES)) {
+        for (const name of ARKIT_NAMES) {
+          baselineWeights[name] = calibrationWeightSum[name] / calibrationCount;
+        }
+        if (pose) {
+          poseBaseline.pitch = poseBaselineSum.pitch / calibrationCount;
+          poseBaseline.yaw = poseBaselineSum.yaw / calibrationCount;
+          poseBaseline.roll = poseBaselineSum.roll / calibrationCount;
+        }
+        trackingReady = true;
+        statusDirty = true;
+      }
+      return;
+    }
+
+    const alpha = 0.36;
+    for (const name of ARKIT_NAMES) {
+      const target = clamp(frame.blendshapes[name] ?? 0, 0, 1);
+      cameraSmoothWeights[name] += (target - cameraSmoothWeights[name]) * alpha;
+    }
+    if (pose) {
+      poseSmooth.pitch += (pose.pitch - poseSmooth.pitch) * 0.24;
+      poseSmooth.yaw += (pose.yaw - poseSmooth.yaw) * 0.24;
+      poseSmooth.roll += (pose.roll - poseSmooth.roll) * 0.24;
+    }
+  };
+  cameraLoopHandle = requestAnimationFrame(step);
+}
+
+async function startCamera(): Promise<void> {
+  if (cameraStarting) return;
+  if (cameraOn) {
+    stopCamera();
+    return;
+  }
+  clearError();
+  cameraStarting = true;
+  cameraError = null;
+  resetCalibration();
+  cameraBtn.disabled = true;
+  cameraBtn.textContent = 'Starting…';
+  statusDirty = true;
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera access is not available in this browser.');
+    }
+    const streamPromise = navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: 'user',
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30, max: 30 },
+      },
+    });
+
+    cameraBtn.textContent = 'Loading tracker…';
+    const [streamResult, engineResult] = await Promise.allSettled([streamPromise, ensureFaceEngine()]);
+    if (streamResult.status === 'rejected') throw streamResult.reason;
+    const stream = streamResult.value;
+    if (engineResult.status === 'rejected') {
+      for (const track of stream.getTracks()) track.stop();
+      throw engineResult.reason;
+    }
+    const engine = engineResult.value;
+
+    cameraStream = stream;
+    video.srcObject = stream;
+    await video.play();
+    faceEngine = engine;
+    preview.hidden = false;
+    cameraOn = true;
+    cameraStarting = false;
+    lastVideoTime = -1;
+    lastDetectAt = 0;
+    lastFaceAt = performance.now();
+    cameraBtn.disabled = false;
+    cameraBtn.textContent = 'Stop camera';
+    updateToggle(cameraBtn, true);
+    statusDirty = true;
+    startCameraLoop();
+  } catch (error) {
+    cameraStarting = false;
+    cameraOn = false;
+    if (cameraStream) {
+      for (const track of cameraStream.getTracks()) track.stop();
+      cameraStream = null;
+    }
+    video.pause();
+    video.srcObject = null;
+    cameraError = describeCameraError(error);
+    cameraBtn.disabled = false;
+    cameraBtn.textContent = 'Start camera';
+    updateToggle(cameraBtn, false);
+    preview.hidden = true;
+    statusDirty = true;
+    console.warn('[lab] Camera tracking could not start.', error);
+  }
+}
+
+/* -------------------------------------------------------------- frame loop */
+
+function updateAnimation(now: number): void {
+  const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameAt) / 1000));
+  lastFrameAt = now;
+  const t = (now - animStart) / 1000;
+
+  smileLevel += ((smiling ? 1 : 0) - smileLevel) * (1 - Math.exp(-dt * 8));
+  talkLevel += ((talking ? 1 : 0) - talkLevel) * (1 - Math.exp(-dt * 8));
+
+  const target = zeroWeights();
+
+  // 1) Camera blendshapes, calibrated against the user's neutral face.
+  if (cameraOn && trackingFace && trackingReady) {
+    for (const name of ARKIT_NAMES) target[name] = adjustTrackedWeight(name);
+  }
+
+  // 2) Idle / manual blink.
+  let blink = 0;
+  if (idleMotion) blink = idleBlinkAt(t);
+  if (manualBlinkStart !== null) {
+    manualBlinkFrames += 1;
+    const x = (now - manualBlinkStart) / 1000 / 0.36;
+    if (x >= 1 && manualBlinkFrames >= 3) {
+      manualBlinkStart = null;
+    } else if (x > 0) {
+      // Short ramp, brief hold, short release. If the device is running at a
+      // very low frame rate, hold for at least 3 rendered frames so the blink
+      // is never skipped between frames.
+      const env = x >= 1 ? 1 : Math.min(1, x / 0.2, (1 - x) / 0.2);
+      blink = Math.max(blink, Math.max(0, env));
+    }
+  }
+  if (blink > 0.001) {
+    target.eyeBlinkLeft = Math.max(target.eyeBlinkLeft, blink);
+    target.eyeBlinkRight = Math.max(target.eyeBlinkRight, blink);
+    target.eyeSquintLeft = Math.max(target.eyeSquintLeft, blink * 0.18);
+    target.eyeSquintRight = Math.max(target.eyeSquintRight, blink * 0.18);
+  }
+
+  // 3) Smile overlay.
+  if (smileLevel > 0.001) {
+    target.mouthSmileLeft = Math.max(target.mouthSmileLeft, 1.0 * smileLevel);
+    target.mouthSmileRight = Math.max(target.mouthSmileRight, 1.0 * smileLevel);
+    target.cheekSquintLeft = Math.max(target.cheekSquintLeft, 0.75 * smileLevel);
+    target.cheekSquintRight = Math.max(target.cheekSquintRight, 0.75 * smileLevel);
+    target.eyeSquintLeft = Math.max(target.eyeSquintLeft, 0.45 * smileLevel);
+    target.eyeSquintRight = Math.max(target.eyeSquintRight, 0.45 * smileLevel);
+    target.mouthDimpleLeft = Math.max(target.mouthDimpleLeft, 0.4 * smileLevel);
+    target.mouthDimpleRight = Math.max(target.mouthDimpleRight, 0.4 * smileLevel);
+    target.mouthUpperUpLeft = Math.max(target.mouthUpperUpLeft, 0.3 * smileLevel);
+    target.mouthUpperUpRight = Math.max(target.mouthUpperUpRight, 0.3 * smileLevel);
+    target.mouthStretchLeft = Math.max(target.mouthStretchLeft, 0.2 * smileLevel);
+    target.mouthStretchRight = Math.max(target.mouthStretchRight, 0.2 * smileLevel);
+  }
+
+  // 4) Procedural talking overlay.
+  if (talkLevel > 0.001) applyProceduralTalk(t, target, talkLevel);
+
+  // Smooth every channel so button toggles and tracker updates never pop.
+  const blend = 1 - Math.exp(-dt * 18);
+  for (const name of ARKIT_NAMES) {
+    currentWeights[name] = clamp(currentWeights[name] + (target[name] - currentWeights[name]) * blend, 0, 1);
+  }
+
+  // 5) Neck / head pose.
+  let yaw = 0;
+  let pitch = 0;
+  let roll = 0;
+  if (idleMotion) {
+    yaw += Math.sin(t * 0.55) * 0.03 + Math.sin(t * 1.27 + 1.1) * 0.01;
+    pitch += Math.sin(t * 0.73 + 0.4) * 0.016;
+    roll += Math.sin(t * 0.41 + 0.7) * 0.01;
+  }
+  if (talkLevel > 0.001) {
+    yaw += Math.sin(t * 3.1) * 0.022 * talkLevel;
+    pitch += Math.sin(t * 4.3 + 1) * 0.02 * talkLevel;
+  }
+  if (cameraOn && trackingFace && trackingReady) {
+    const dYaw = poseSmooth.yaw - poseBaseline.yaw;
+    const dPitch = poseSmooth.pitch - poseBaseline.pitch;
+    const dRoll = poseSmooth.roll - poseBaseline.roll;
+    // Camera preview is mirrored, so mirror yaw/roll as well. Positive pitch on
+    // the rig tilts the head down; MediaPipe's pitch already has the same sign
+    // convention as the desired motion (looking up must tilt the avatar up).
+    yaw += clamp(-dYaw * POSE_GAIN_YAW, -0.55, 0.55);
+    pitch += clamp(dPitch * POSE_GAIN_PITCH, -0.36, 0.36);
+    roll += clamp(dRoll * POSE_GAIN_ROLL, -0.26, 0.26);
+  }
+  yaw = clamp(yaw, -0.62, 0.62);
+  pitch = clamp(pitch, -0.42, 0.42);
+  roll = clamp(roll, -0.3, 0.3);
+  neckPose = {
+    neckLower: [pitch * 0.34, yaw * 0.34, roll * 0.3],
+    neckUpper: [pitch * 0.34, yaw * 0.34, roll * 0.3],
+    head: [pitch * 0.32, yaw * 0.32, roll * 0.4],
+  };
+
+  // 6) Camera orbit damping.
+  controls?.update();
+
+  // 7) HUD.
+  if (cameraOn) {
+    const tracking = trackingFace && trackingReady;
+    preview.classList.toggle('is-tracking', tracking);
+    if (!trackingFace) {
+      previewState.textContent = 'No face';
+    } else if (!trackingReady) {
+      previewState.textContent = 'Calibrating';
+    } else {
+      previewState.textContent = 'Tracking';
+    }
+  }
+  if (statusDirty || now - lastStatusAt > 350) {
+    statusDirty = false;
+    lastStatusAt = now;
+    let text: string;
+    if (cameraError) {
+      text = cameraError;
+    } else if (cameraStarting) {
+      text = 'Requesting camera + loading on-device face tracker…';
+    } else if (cameraOn) {
+      if (!trackingFace) {
+        text = 'Searching for a face — center your face in the camera preview.';
+      } else if (!trackingReady) {
+        text = 'Hold a neutral face for a moment — calibrating your neutral expression…';
+      } else {
+        const delegate = faceEngine?.delegate ?? 'GPU';
+        text = `Camera driving your avatar · ${delegate} tracker · 52 blendshapes${talking ? ' · talking' : ''}${smiling ? ' · smiling' : ''}`;
+      }
+    } else {
+      const bits: string[] = ['Idle motion ' + (idleMotion ? 'on' : 'off')];
+      if (smiling) bits.push('smiling');
+      if (talking) bits.push('talking');
+      bits.push('drag to orbit · start camera to mirror your face');
+      text = bits.join(' · ');
+    }
+    if (statusEl.textContent !== text) statusEl.textContent = text;
+    statusEl.classList.toggle('is-error', Boolean(cameraError));
+  }
+}
+
+function frame(now: number): void {
+  updateAnimation(now);
+  requestAnimationFrame(frame);
+}
+
+/* ------------------------------------------------------------------ setup */
+
+/* -------------------------------------------------------------- background */
+
+function loadImageElement(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('Image could not be loaded.'));
+    img.src = src;
+  });
+}
+
+function disposeBackgroundTexture(): void {
+  if (backgroundTexture) {
+    backgroundTexture.dispose();
+    backgroundTexture = null;
+  }
+}
+
+function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, width: number, height: number): void {
+  const iw = img.naturalWidth || img.width;
+  const ih = img.naturalHeight || img.height;
+  if (!iw || !ih) return;
+  const scale = Math.max(width / iw, height / ih);
+  const dw = iw * scale;
+  const dh = ih * scale;
+  ctx.drawImage(img, (width - dw) / 2, (height - dh) / 2, dw, dh);
+}
+
+function updateBackgroundUI(): void {
+  bgTabs.forEach((tab) => {
+    const active = tab.dataset.bg === backgroundTab;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  bgGradientSection.hidden = backgroundTab !== 'gradient';
+  bgImageSection.hidden = backgroundTab !== 'image';
+  bgSwatches.forEach((swatch) => {
+    const match = swatch.dataset.from?.toLowerCase() === gradientFrom.toLowerCase()
+      && swatch.dataset.to?.toLowerCase() === gradientTo.toLowerCase();
+    swatch.classList.toggle('is-active', match);
+  });
+  if (document.activeElement !== bgFrom) bgFrom.value = gradientFrom;
+  if (document.activeElement !== bgTo) bgTo.value = gradientTo;
+  updateToggle(bgBtn, backgroundMode !== 'studio');
+  bgBtn.setAttribute('aria-expanded', bgPanel.hidden ? 'false' : 'true');
+  root.classList.toggle('has-scene-bg', backgroundMode !== 'studio' && Boolean(backgroundTexture));
+}
+
+function scheduleBackgroundRender(): void {
+  if (backgroundRaf) cancelAnimationFrame(backgroundRaf);
+  backgroundRaf = requestAnimationFrame(() => {
+    backgroundRaf = 0;
+    void renderBackground();
+  });
+}
+
+async function renderBackground(): Promise<void> {
+  if (!viewer) return;
+  const token = ++backgroundRenderToken;
+
+  if (backgroundMode === 'studio') {
+    disposeBackgroundTexture();
+    viewer.threeScene.background = null;
+    root.classList.remove('has-scene-bg');
+    updateBackgroundUI();
+    return;
+  }
+
+  let image: HTMLImageElement | null = null;
+  if (backgroundMode === 'image') {
+    image = uploadedImage;
+    if (!image) {
+      updateBackgroundUI();
+      return;
+    }
+  }
+  if (token !== backgroundRenderToken) return;
+
+  const aspect = Math.max(0.35, Math.min(2.8, window.innerWidth / Math.max(1, window.innerHeight)));
+  const height = 900;
+  const width = Math.max(480, Math.min(1920, Math.round(height * aspect)));
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+
+  if (backgroundMode === 'gradient') {
+    const base = ctx.createLinearGradient(0, 0, width, height);
+    base.addColorStop(0, gradientFrom);
+    base.addColorStop(1, gradientTo);
+    ctx.fillStyle = base;
+    ctx.fillRect(0, 0, width, height);
+    const light = ctx.createRadialGradient(
+      width * 0.5, height * 0.3, 0,
+      width * 0.5, height * 0.38, Math.max(width, height) * 0.62,
+    );
+    light.addColorStop(0, 'rgba(255, 255, 255, 0.16)');
+    light.addColorStop(0.45, 'rgba(255, 255, 255, 0.04)');
+    light.addColorStop(1, 'rgba(0, 0, 0, 0.24)');
+    ctx.fillStyle = light;
+    ctx.fillRect(0, 0, width, height);
+  } else if (image) {
+    drawCover(ctx, image, width, height);
+    // Dim and vignette so the avatar and glass UI stay readable on any photo.
+    ctx.fillStyle = 'rgba(4, 8, 16, 0.24)';
+    ctx.fillRect(0, 0, width, height);
+    const vignette = ctx.createRadialGradient(
+      width * 0.5, height * 0.44, Math.min(width, height) * 0.14,
+      width * 0.5, height * 0.5, Math.max(width, height) * 0.72,
+    );
+    vignette.addColorStop(0, 'rgba(4, 8, 16, 0)');
+    vignette.addColorStop(0.62, 'rgba(4, 8, 16, 0.14)');
+    vignette.addColorStop(1, 'rgba(4, 8, 16, 0.62)');
+    ctx.fillStyle = vignette;
+    ctx.fillRect(0, 0, width, height);
+    const bottom = ctx.createLinearGradient(0, height * 0.62, 0, height);
+    bottom.addColorStop(0, 'rgba(4, 8, 16, 0)');
+    bottom.addColorStop(1, 'rgba(4, 8, 16, 0.55)');
+    ctx.fillStyle = bottom;
+    ctx.fillRect(0, 0, width, height);
+  }
+
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.minFilter = LinearFilter;
+  texture.magFilter = LinearFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  const previous = backgroundTexture;
+  backgroundTexture = texture;
+  viewer.threeScene.background = texture;
+  previous?.dispose();
+  root.classList.add('has-scene-bg');
+  updateBackgroundUI();
+}
+
+function selectBackgroundTab(tab: BackgroundMode): void {
+  backgroundTab = tab;
+  if (tab === 'image') {
+    updateBackgroundUI();
+    if (uploadedImage) {
+      backgroundMode = 'image';
+      void renderBackground();
+    }
+    return;
+  }
+  backgroundMode = tab;
+  void renderBackground();
+}
+
+function closeBackgroundPanel(): void {
+  bgPanel.hidden = true;
+  updateBackgroundUI();
+}
+
+function bindBackgroundControls(): void {
+  bgBtn.addEventListener('click', () => {
+    bgPanel.hidden = !bgPanel.hidden;
+    if (!bgPanel.hidden) {
+      if (!lightPanel.hidden) {
+        lightPanel.hidden = true;
+        updateLightingUI();
+      }
+      backgroundTab = backgroundMode === 'image' && !uploadedImage ? 'image' : backgroundMode;
+    }
+    updateBackgroundUI();
+  });
+  bgClose.addEventListener('click', closeBackgroundPanel);
+  bgTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      selectBackgroundTab((tab.dataset.bg ?? 'studio') as BackgroundMode);
+    });
+  });
+  bgSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      gradientFrom = swatch.dataset.from ?? '#0b1220';
+      gradientTo = swatch.dataset.to ?? '#1d4ed8';
+      backgroundTab = 'gradient';
+      backgroundMode = 'gradient';
+      updateBackgroundUI();
+      scheduleBackgroundRender();
+    });
+  });
+  bgFrom.addEventListener('input', () => {
+    gradientFrom = bgFrom.value;
+    backgroundTab = 'gradient';
+    backgroundMode = 'gradient';
+    updateBackgroundUI();
+    scheduleBackgroundRender();
+  });
+  bgTo.addEventListener('input', () => {
+    gradientTo = bgTo.value;
+    backgroundTab = 'gradient';
+    backgroundMode = 'gradient';
+    updateBackgroundUI();
+    scheduleBackgroundRender();
+  });
+  bgFile.addEventListener('change', () => {
+    const file = bgFile.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      bgFileName.textContent = 'Please choose an image file (PNG, JPG or WebP).';
+      return;
+    }
+    const objectUrl = URL.createObjectURL(file);
+    void loadImageElement(objectUrl)
+      .then((img) => {
+        uploadedImage = img;
+        URL.revokeObjectURL(objectUrl);
+        bgFileName.textContent = file.name;
+        backgroundTab = 'image';
+        backgroundMode = 'image';
+        void renderBackground();
+      })
+      .catch((error: unknown) => {
+        URL.revokeObjectURL(objectUrl);
+        console.warn('[lab] Background image could not be loaded.', error);
+        bgFileName.textContent = 'That image could not be loaded. Try PNG, JPG or WebP.';
+      });
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (bgPanel.hidden) return;
+    const target = event.target as Node | null;
+    if (target && !bgPanel.contains(target) && !bgBtn.contains(target)) closeBackgroundPanel();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!bgPanel.hidden) closeBackgroundPanel();
+    if (!lightPanel.hidden) closeLightPanel();
+  });
+  window.addEventListener('resize', () => {
+    if (backgroundMode !== 'studio') scheduleBackgroundRender();
+  });
+  updateBackgroundUI();
+}
+
+/* --------------------------------------------------------------- lighting */
+
+function hexToRgb(hex: string): [number, number, number] {
+  const value = hex.replace('#', '');
+  if (value.length !== 6) return [255, 255, 255];
+  const num = Number.parseInt(value, 16);
+  if (!Number.isFinite(num)) return [255, 255, 255];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function lightingModified(): boolean {
+  return lightColor.toLowerCase() !== LIGHT_DEFAULTS.color
+    || Math.abs(lightIntensity - LIGHT_DEFAULTS.intensity) > 0.004
+    || Math.abs(lightBrightness - LIGHT_DEFAULTS.brightness) > 0.004
+    || Math.round(lightX) !== LIGHT_DEFAULTS.x
+    || Math.round(lightY) !== LIGHT_DEFAULTS.y
+    || Math.round(lightZ) !== LIGHT_DEFAULTS.z;
+}
+
+function updateLightingUI(): void {
+  lightBrightnessOut.textContent = `${Math.round(lightBrightness * 100)}%`;
+  lightIntensityOut.textContent = `${Math.round(lightIntensity * 100)}%`;
+  lightXOut.textContent = `${Math.round(lightX)}%`;
+  lightYOut.textContent = `${Math.round(lightY)}%`;
+  lightZOut.textContent = `${Math.round(lightZ)}%`;
+  if (document.activeElement !== lightBrightnessInput) lightBrightnessInput.value = String(lightBrightness);
+  if (document.activeElement !== lightIntensityInput) lightIntensityInput.value = String(lightIntensity);
+  if (document.activeElement !== lightXInput) lightXInput.value = String(lightX);
+  if (document.activeElement !== lightYInput) lightYInput.value = String(lightY);
+  if (document.activeElement !== lightZInput) lightZInput.value = String(lightZ);
+  if (document.activeElement !== lightColorInput) lightColorInput.value = lightColor;
+  lightSwatches.forEach((swatch) => {
+    swatch.classList.toggle('is-active', swatch.dataset.color?.toLowerCase() === lightColor.toLowerCase());
+  });
+  updateToggle(lightBtn, lightingModified());
+  lightBtn.setAttribute('aria-expanded', lightPanel.hidden ? 'false' : 'true');
+}
+
+function installDynamicLighting(): void {
+  const material = viewer?.splatMesh?.material;
+  if (!material || material.vertexShader.includes('uLightIntensity')) return;
+
+  material.vertexShader = material.vertexShader.replace(
+    'varying vec4 vColor;',
+    `varying vec4 vColor;
+uniform vec3 uHeadCenter;
+uniform vec3 uLightPos;
+uniform vec3 uLightColor;
+uniform float uLightIntensity;`,
+  );
+
+  const lightingCode = `
+            if (uLightIntensity > 0.001) {
+                // Pseudo-normal on the head surface: radial from the head centre.
+                vec3 lightNormal = normalize(splatCenter - uHeadCenter + vec3(0.0, 0.0, 0.0001));
+                vec3 lightVec = uLightPos - splatCenter;
+                float lightDist = length(lightVec);
+                vec3 lightDir = lightVec / max(lightDist, 0.0001);
+                float ndl = max(dot(lightNormal, lightDir), 0.0);
+                float atten = 1.0 / (1.0 + 0.28 * lightDist * lightDist);
+                float ambient = 0.64 + 0.36 * (1.0 - uLightIntensity);
+                float direct = ndl * atten * uLightIntensity * 1.35;
+                vec3 relit = vColor.rgb * (ambient + direct * uLightColor);
+                vColor.rgb = clamp(relit, 0.0, 1.0);
+            }
+  `;
+  material.vertexShader = material.vertexShader.replace(
+    'vColor = uintToRGBAVec(sampledCenterColor.r);',
+    `vColor = uintToRGBAVec(sampledCenterColor.r);${lightingCode}`,
+  );
+  material.uniforms.uHeadCenter = { value: HEAD_CENTER.clone() };
+  material.uniforms.uLightPos = { value: new Vector3(-0.3, 2.15, 0.4) };
+  material.uniforms.uLightColor = { value: new Vector3(1, 0.96, 0.9) };
+  material.uniforms.uLightIntensity = { value: lightIntensity };
+  material.needsUpdate = true;
+}
+
+function applyLighting(): void {
+  const strength = clamp(lightIntensity, 0, 1);
+  if (viewer) {
+    const canvas = viewer.renderer.domElement;
+    canvas.style.filter = Math.abs(lightBrightness - 1) > 0.004
+      ? `brightness(${lightBrightness.toFixed(2)})`
+      : '';
+    const uniforms = viewer.splatMesh?.material?.uniforms;
+    if (uniforms?.uLightPos && uniforms.uLightColor && uniforms.uLightIntensity) {
+      const lx = (lightX / 100 - 0.5) * 1.7;
+      const ly = HEAD_CENTER.y + (0.5 - lightY / 100) * 1.7;
+      const lz = (lightZ / 100 - 0.5) * 2.2;
+      (uniforms.uLightPos.value as Vector3).set(lx, ly, lz);
+      const [cr, cg, cb] = hexToRgb(lightColor);
+      (uniforms.uLightColor.value as Vector3).set(cr / 255, cg / 255, cb / 255);
+      uniforms.uLightIntensity.value = strength;
+    }
+  }
+  const zNorm = clamp(lightZ / 100, 0, 1);
+  if (strength <= 0.001) {
+    lightOverlayHighlight.style.background = 'none';
+    lightOverlayShadow.style.background = 'none';
+  } else {
+    const [r, g, b] = hexToRgb(lightColor);
+    const hi = 0.55 * strength * (0.45 + 0.55 * zNorm);
+    const lo = 0.42 * strength * (1.05 - 0.25 * zNorm);
+    const reach = 42 + (1 - zNorm) * 30;
+    lightOverlayHighlight.style.background =
+      `radial-gradient(circle at ${lightX.toFixed(1)}% ${lightY.toFixed(1)}%, ` +
+      `rgba(${r}, ${g}, ${b}, ${hi.toFixed(3)}) 0%, ` +
+      `rgba(${r}, ${g}, ${b}, ${(hi * 0.42).toFixed(3)}) ${(reach * 0.45).toFixed(1)}%, ` +
+      `rgba(${r}, ${g}, ${b}, 0) ${reach.toFixed(1)}%)`;
+    lightOverlayShadow.style.background =
+      `radial-gradient(ellipse 95% 95% at ${lightX.toFixed(1)}% ${lightY.toFixed(1)}%, ` +
+      `rgba(0, 0, 0, 0) 24%, rgba(0, 0, 0, ${lo.toFixed(3)}) 100%)`;
+  }
+  updateLightingUI();
+}
+
+function closeLightPanel(): void {
+  lightPanel.hidden = true;
+  updateLightingUI();
+}
+
+function bindLightingControls(): void {
+  lightBtn.addEventListener('click', () => {
+    lightPanel.hidden = !lightPanel.hidden;
+    if (!lightPanel.hidden) {
+      if (!bgPanel.hidden) {
+        bgPanel.hidden = true;
+        updateBackgroundUI();
+      }
+    }
+    updateLightingUI();
+  });
+  lightClose.addEventListener('click', closeLightPanel);
+  lightSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      lightColor = swatch.dataset.color ?? LIGHT_DEFAULTS.color;
+      applyLighting();
+    });
+  });
+  lightColorInput.addEventListener('input', () => {
+    lightColor = lightColorInput.value;
+    applyLighting();
+  });
+  lightBrightnessInput.addEventListener('input', () => {
+    lightBrightness = clamp(Number(lightBrightnessInput.value), 0.55, 1.6);
+    applyLighting();
+  });
+  lightIntensityInput.addEventListener('input', () => {
+    lightIntensity = clamp(Number(lightIntensityInput.value), 0, 1);
+    applyLighting();
+  });
+  lightXInput.addEventListener('input', () => {
+    lightX = clamp(Number(lightXInput.value), 0, 100);
+    applyLighting();
+  });
+  lightYInput.addEventListener('input', () => {
+    lightY = clamp(Number(lightYInput.value), 0, 100);
+    applyLighting();
+  });
+  lightZInput.addEventListener('input', () => {
+    lightZ = clamp(Number(lightZInput.value), 0, 100);
+    applyLighting();
+  });
+  lightResetBtn.addEventListener('click', () => {
+    lightColor = LIGHT_DEFAULTS.color;
+    lightIntensity = LIGHT_DEFAULTS.intensity;
+    lightBrightness = LIGHT_DEFAULTS.brightness;
+    lightX = LIGHT_DEFAULTS.x;
+    lightY = LIGHT_DEFAULTS.y;
+    lightZ = LIGHT_DEFAULTS.z;
+    applyLighting();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (lightPanel.hidden) return;
+    const target = event.target as Node | null;
+    if (target && !lightPanel.contains(target) && !lightBtn.contains(target)) closeLightPanel();
+  });
+  updateLightingUI();
+}
+
+function resetView(): void {
+  if (!viewer || !controls) return;
+  viewer.camera.position.copy(HOME_POSITION);
+  controls.target.copy(HOME_TARGET);
+  controls.update();
+}
+
+function configureScene(): void {
+  if (!renderer) return;
+  viewer = renderer.viewer as unknown as ViewerLike;
+  viewer.sceneRevealMode = SceneRevealMode.Instant;
+  viewer.splatMesh?.updateVisibleRegionFadeDistance?.(SceneRevealMode.Instant);
+  // The package only renders `threeScene` when it has a visible child. A tiny
+  // empty anchor makes Three.js draw `threeScene.background` (room/gradient/
+  // uploaded image) behind the separately-rendered splat mesh.
+  const backgroundAnchor = new Group();
+  backgroundAnchor.name = 'background-anchor';
+  viewer.threeScene.add(backgroundAnchor);
+
+  const canvas = viewer.renderer.domElement;
+  controls = new OrbitControls(viewer.camera, canvas);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.enablePan = false;
+  controls.rotateSpeed = 0.62;
+  controls.zoomSpeed = 0.75;
+  controls.minDistance = PORTRAIT_VIEW ? 0.48 : 0.34;
+  controls.maxDistance = PORTRAIT_VIEW ? 1.15 : 0.9;
+  controls.minPolarAngle = Math.PI / 2 - 0.24;
+  controls.maxPolarAngle = Math.PI / 2 + 0.16;
+  controls.minAzimuthAngle = -0.45;
+  controls.maxAzimuthAngle = 0.45;
+  controls.target.copy(HOME_TARGET);
+  viewer.camera.position.copy(HOME_POSITION);
+  controls.update();
+  installDynamicLighting();
+
+  const count = viewer.gaussianSplatCount ?? 0;
+  if (count > 0) splatsPill.textContent = `${count.toLocaleString('en-US')} splats`;
+  else splatsPill.hidden = true;
+}
+
+function bindControls(): void {
+  idleBtn.addEventListener('click', () => {
+    idleMotion = !idleMotion;
+    updateToggle(idleBtn, idleMotion);
+    statusDirty = true;
+  });
+  smileBtn.addEventListener('click', () => {
+    smiling = !smiling;
+    updateToggle(smileBtn, smiling);
+    statusDirty = true;
+  });
+  talkBtn.addEventListener('click', () => {
+    talking = !talking;
+    updateToggle(talkBtn, talking);
+    statusDirty = true;
+  });
+  blinkBtn.addEventListener('click', () => {
+    manualBlinkStart = performance.now();
+    manualBlinkFrames = 0;
+  });
+  resetBtn.addEventListener('click', resetView);
+  cameraBtn.addEventListener('click', () => {
+    void startCamera();
+  });
+  updateToggle(idleBtn, idleMotion);
+  updateToggle(cameraBtn, false);
+}
+
+async function cleanup(): Promise<void> {
+  stopCamera();
+  if (backgroundRaf) cancelAnimationFrame(backgroundRaf);
+  disposeBackgroundTexture();
+  controls?.dispose();
+  controls = null;
+  faceEngine?.landmarker.close();
+  faceEngine = null;
+  faceEnginePromise = null;
+  try {
+    renderer?.dispose();
+  } catch (error) {
+    console.warn('[lab] Renderer dispose failed.', error);
+  }
+  renderer = null;
+  viewer = null;
+}
+
+async function loadAvatar(): Promise<void> {
+  try {
+    await resolveAvatar();
+    progressPill.textContent = 'Loading…';
+    loader.hidden = false;
+    loaderText.textContent = 'Downloading lightweight avatar…';
+    let download = 0;
+    let load = 0;
+    const updateLoader = (): void => {
+      if (download > 0 && download < 1) {
+        loaderText.textContent = `Downloading avatar… ${Math.round(download * 100)}%`;
+      } else if (load > 0 && load < 1) {
+        loaderText.textContent = `Preparing 3D Gaussians… ${Math.round(load * 100)}%`;
+      }
+    };
+
+    const create = (GaussianSplatRenderer as unknown as { create: RendererCreate }).create;
+    const started = performance.now();
+    renderer = await create(stage, avatar.url, {
+      getChatState: () => (talking ? 'Responding' : 'Idle'),
+      getExpressionData: () => currentWeights,
+      getNeckPose: () => neckPose,
+      backgroundColor: '0x070c14',
+      downloadProgress: (value: number) => {
+        download = value;
+        updateLoader();
+      },
+      loadProgress: (value: number) => {
+        load = value;
+        updateLoader();
+      },
+    });
+
+    configureScene();
+    renderer.render();
+    animStart = performance.now();
+    lastFrameAt = animStart;
+    const readyMs = Math.round(performance.now() - started);
+    loader.hidden = true;
+    progressPill.textContent = `Ready in ${(readyMs / 1000).toFixed(1)} s`;
+    progressPill.classList.add('lab-pill-ok');
+    subtitle.textContent = avatar.subtitle;
+    statusDirty = true;
+    lastStatusAt = 0;
+    const bgParam = params.get('bg');
+    if (bgParam === 'gradient' || bgParam === 'studio') {
+      backgroundMode = bgParam;
+      backgroundTab = bgParam;
+    }
+    const fromParam = params.get('from');
+    const toParam = params.get('to');
+    if (fromParam && /^#[0-9a-f]{6}$/i.test(fromParam)) gradientFrom = fromParam;
+    if (toParam && /^#[0-9a-f]{6}$/i.test(toParam)) gradientTo = toParam;
+    const lightColorParam = params.get('lightColor');
+    if (lightColorParam && /^#[0-9a-f]{6}$/i.test(lightColorParam)) lightColor = lightColorParam;
+    const lightIntensityParam = Number(params.get('lightIntensity'));
+    if (params.has('lightIntensity') && Number.isFinite(lightIntensityParam)) lightIntensity = clamp(lightIntensityParam, 0, 1);
+    const brightnessParam = Number(params.get('brightness'));
+    if (params.has('brightness') && Number.isFinite(brightnessParam)) lightBrightness = clamp(brightnessParam, 0.55, 1.6);
+    const lightXParam = Number(params.get('lightX'));
+    if (params.has('lightX') && Number.isFinite(lightXParam)) lightX = clamp(lightXParam, 0, 100);
+    const lightYParam = Number(params.get('lightY'));
+    if (params.has('lightY') && Number.isFinite(lightYParam)) lightY = clamp(lightYParam, 0, 100);
+    const lightZParam = Number(params.get('lightZ'));
+    if (params.has('lightZ') && Number.isFinite(lightZParam)) lightZ = clamp(lightZParam, 0, 100);
+    applyLighting();
+    void renderBackground();
+    (window as unknown as { __gaussianLab?: unknown }).__gaussianLab = {
+      renderer,
+      controls,
+      readyMs,
+      avatar: avatarId,
+      avatars: avatarManifest.avatars.map((item) => ({
+        id: item.id,
+        label: item.label ?? item.id,
+        subtitle: item.subtitle,
+        url: resolvePublicUrl(item.url),
+      })),
+      getExpressionData: () => ({ ...currentWeights }),
+      getNeckPose: () => neckPose,
+      isTracking: () => cameraOn && trackingFace && trackingReady,
+      getBackground: () => ({
+        mode: backgroundMode,
+        tab: backgroundTab,
+        hasSceneBackground: Boolean(viewer?.threeScene?.background),
+        textureReady: Boolean(backgroundTexture),
+      }),
+      getLighting: () => ({
+        color: lightColor,
+        intensity: lightIntensity,
+        brightness: lightBrightness,
+        x: lightX,
+        y: lightY,
+        z: lightZ,
+        canvasFilter: viewer?.renderer.domElement.style.filter ?? '',
+        shaderLighting: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uLightIntensity')),
+      }),
+      startCamera,
+      stopCamera,
+    };
+    requestAnimationFrame(frame);
+  } catch (error) {
+    console.error('[lab] Failed to initialize the Gaussian renderer.', error);
+    loader.hidden = true;
+    progressPill.textContent = 'Renderer failed';
+    progressPill.classList.add('lab-pill-error');
+    const message = error instanceof Error ? error.message : String(error);
+    subtitle.textContent = message;
+    setStatus('The Gaussian renderer could not start.', true);
+    setError(
+      'Could not start the WebGL2 Gaussian renderer. Check that WebGL2 is enabled and that ' +
+        `${avatar.url} is reachable. Details: ${message}`,
+    );
+  }
+}
+
+bindControls();
+bindBackgroundControls();
+bindLightingControls();
+window.addEventListener('pagehide', () => {
+  void cleanup();
+});
+void loadAvatar();
