@@ -1,0 +1,11 @@
+{
+  "default": "elf-me-01-refined",
+  "avatars": [
+    {
+      "id": "elf-me-01-refined",
+      "label": "Elf me 01",
+      "url": "avatars/elf-me-01-refined.zip",
+      "subtitle": "LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP"
+    }
+  ]
+}
