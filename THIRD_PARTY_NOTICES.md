@@ -1,0 +1,57 @@
+# Third-party notices
+
+This repository contains the Gaussian Avatar Lab. Project **source code** is licensed under the
+[MIT License](LICENSE). That license does **not** cover avatar bundles, LAM/FLAME-derived assets, or
+third-party components; those remain under the licenses below.
+
+## Bundled / deployed assets
+
+| Component | Use | Licence | Source |
+| --- | --- | --- | --- |
+| `public/avatars/elf-me-01-refined.zip` | Default demo avatar ("Elf me 01"): 20,018 Gaussian splats generated offline with LAM-20K from the project author's own transformed portrait, jaw/likeness refined, plus iris-occlusion metadata | LAM code Apache-2.0; LAM weights **CC BY-NC 4.0** (HF card metadata lists CC BY 4.0 — conservatively treated as non-commercial); FLAME non-commercial; avatar derived from the author's own portrait | https://github.com/aigc3d/LAM / https://huggingface.co/3DAIGC/LAM-20K |
+| Rig inside the avatar ZIP (`skin.glb`, `animation.glb`, `vertex_order.json`) | 20,018-vertex FLAME-compatible rig, 262-bone skeleton, ARKit morph targets, baked animation clips | LAM code Apache-2.0; LAM weights **CC BY-NC 4.0**; FLAME non-commercial | https://github.com/aigc3d/LAM_WebRender (`asset/arkit/p2-1.zip`) |
+| `@myned-ai/gsplat-flame-avatar-renderer` 1.4.0 | WebGL2 3DGS + FLAME/ARKit avatar renderer | MIT | https://github.com/myned-ai/gsplat-flame-avatar-renderer |
+| `three` 0.188.0 | 3D renderer and orbit controls | MIT | https://github.com/mrdoob/three.js |
+| `jszip` 3.10.2 | Avatar ZIP unpacking (dependency of the splat renderer) | MIT | https://github.com/Stuk/jszip |
+| `@mediapipe/tasks-vision` 1.5.0 | Face Landmarker runtime (WASM + JS) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
+| MediaPipe `face_landmarker` task bundle | Face detection, landmarks, blendshapes | Apache-2.0 | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task |
+| MediaPipe `canonical_face_model.obj` | Canonical mesh topology (development/legacy only; not loaded by the lab) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
+| `@fontsource-variable/inter` 5.3.2 | Inter variable font | SIL OFL 1.1 | https://github.com/rsms/inter |
+| `@fontsource-variable/jetbrains-mono` 5.3.1 | JetBrains Mono variable font | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
+
+## Development-only tools (not part of the deployed site)
+
+| Component | Use | Licence | Source |
+| --- | --- | --- | --- |
+| LAM-20K weights / code | Offline avatar generator | Code Apache-2.0; weights **CC BY-NC 4.0** (treat as non-commercial); FLAME non-commercial | https://github.com/aigc3d/LAM |
+| OMG-Avatar checkpoint / code | Optional offline generator (`ENGINE=omg`) and face tracker used by the builder; no OMG preset, checkpoint or asset is shipped in this repo or on the site | Academic research only, non-commercial | https://github.com/JianqiangRen/OMG-Avatar |
+| `vite` 8.4.5, `typescript` 7.1.2, `playwright` 1.66.1, `@types/node`, `@types/three` | Build/test tooling | MIT / Apache-2.0 | respective upstream projects |
+| `face-alignment` (via external research venv) | Offline 68-point facial measurement in `scripts/refine_avatar.py` | BSD-3-Clause | https://github.com/1adrianb/face-alignment |
+
+## Test media
+
+`tests/fixtures/source-portrait.jpg` and the derived `tests/fixtures/face-clip*.mp4` use the NASA
+portrait of Neil Armstrong, a work of the U.S. federal government and therefore in the public
+domain. Source: https://commons.wikimedia.org/wiki/File:Neil_Armstrong_pose.jpg. Test fixtures are
+not loaded by the deployed application.
+
+## Notes
+
+- **Non-commercial research demo.** LAM-20K weights are CC BY-NC 4.0 per the repository's
+  `LICENSE_WEIGHT` (the Hugging Face model-card metadata lists CC BY 4.0; treat as non-commercial
+  until clarified). FLAME is non-commercial. OMG-Avatar is academic research only. Do not ship
+  these non-commercial weights or derived avatars in a commercial product without replacing them
+  with appropriately licensed components.
+- **Attribution / changes.** The default avatar is generated with LAM-20K and then modified by
+  `scripts/refine_avatar.py` (jaw/likeness canonical-space offset warp) and
+  `scripts/iris_occlusion.py` (blink occlusion metadata). Dynamic face relighting is applied at
+  runtime by the project's shader patch.
+- **Avatar privacy.** The source portrait used to build `elf-me-01-refined.zip` is not distributed.
+  The avatar is labelled "AI Generated" and the demo displays a non-commercial research disclosure
+  and a link to the notices page at all times.
+- **No personal avatars.** Personal avatar bundles and source photos live outside `public/` in
+  `my_avatars/` (gitignored) and are never part of the deployed site. `scripts/stage-pages.mjs`
+  refuses to publish avatar ZIPs not declared in `public/avatars/manifest.json`.
+- **Removed legacy pieces.** The original mesh POC and ffmpeg.wasm fallback are archived locally
+  and are not part of the public lab build or GitHub Pages artifact. The OMG-Avatar watermark PNG
+  was replaced with a plain text "AI Generated" badge so no OMG asset is shipped.

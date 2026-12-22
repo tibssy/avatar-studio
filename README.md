@@ -1,0 +1,180 @@
+# avatar-studio — Gaussian Avatar Lab
+
+A lightweight, orbitable **3D Gaussian head avatar** rendered and animated entirely in a static web
+page. **20,018 splats**, a **~4 MB** avatar ZIP, 52 ARKit blendshapes, live MediaPipe face tracking,
+idle/smile/talk/blink controls, lighting (dynamic face relighting, X/Y/Z position), backgrounds
+(Studio, gradients, local image upload), orbit/zoom, mobile layout, and an always-visible
+"AI Generated" badge with non-commercial research disclosure.
+
+The browser runtime is fully static: no backend, no CDN, no uploads. Avatar creation happens
+offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
+quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
+
+> **Research demo — non-commercial use only.** The lab uses LAM-20K (CC BY-NC 4.0) and a
+> FLAME-derived rig (non-commercial). The default avatar is an AI-generated 3D reconstruction, not a
+> photo/video of the person. See [Licensing](#licensing) and [public/notices.html](public/notices.html).
+
+## Current avatar
+
+The deployed lab serves one default avatar: **Elf me 01** (`public/avatars/elf-me-01-refined.zip`),
+built offline with LAM-20K from the project author's own transformed portrait, then jaw/likeness
+refined (`scripts/refine_avatar.py`) and given blink/eyeball occlusion metadata
+(`scripts/iris_occlusion.py`). Source photos are not distributed.
+
+Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
+
+```json
+{
+  "default": "elf-me-01-refined",
+  "avatars": [
+    {
+      "id": "elf-me-01-refined",
+      "label": "Elf me 01",
+      "url": "avatars/elf-me-01-refined.zip",
+      "subtitle": "LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP"
+    }
+  ]
+}
+```
+
+`?avatar=<id>` selects a manifest entry; unknown ids fall back to `default`. Only avatars declared
+in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared ZIPs in
+`public/avatars/`.
+
+### Adding more avatars later
+
+1. Build/refine the avatar ZIP and put it in `public/avatars/<id>.zip` (keep personal/source photos
+   and unpublished bundles in `my_avatars/`, which is gitignored).
+2. Add an entry to `public/avatars/manifest.json` (and update `default` if desired).
+3. Re-run `pnpm test` and deploy.
+
+The runtime only needs `{ default, avatars: [{ id, label, url, subtitle }] }`. When there are
+multiple avatars, the natural next step is to serve that same JSON from a database/API (and host
+the ZIPs on object storage/CDN); absolute `https://` URLs are already accepted for `url`. No
+renderer change is needed, only swapping the manifest fetch in `src/gaussian-lab.ts`.
+
+## Run locally
+
+Requirements: Node `^20.19.0 || >=22.12.0` and pnpm.
+
+```bash
+pnpm install
+pnpm dev
+# http://127.0.0.1:5173/gaussian-lab.html
+```
+
+Build, stage the Pages artifact and run smoke tests:
+
+```bash
+pnpm build          # production build into dist/ (lab only)
+pnpm stage:pages    # minimal Pages artifact in dist-pages/ (lab at index.html, ~22 MB)
+pnpm test           # lab smoke test + subpath Pages smoke test (headless Chromium)
+```
+
+`pnpm test:lab` covers avatar load, manifest, notices/watermark, expressions, orbit, lighting,
+backgrounds, fake-camera tracking and mobile layout. `pnpm test:pages` builds with
+`PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
+lab root, avatar/manifest, notices, watermark/disclosure and MediaPipe/model subpath requests.
+
+## Deploying to GitHub Pages
+
+The repo includes `.github/workflows/deploy-pages.yml`:
+
+1. Push the repo to GitHub (default branch `main`).
+2. In **Settings → Pages**, set **Source** to **GitHub Actions**.
+3. The workflow builds the lab with the Pages base path from `actions/configure-pages`, stages
+   only the lab runtime + manifest-declared avatars + notices/licence files, and deploys the
+   artifact. Site root serves the lab (`index.html`).
+
+The staged artifact contains no personal avatars, no source photos, no model weights, no ffmpeg,
+and no old mesh POC. It includes MediaPipe WASM/model, fonts, one avatar ZIP, `notices.html`,
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `.nojekyll` (~22 MB total).
+
+Local Pages simulation:
+
+```bash
+PAGES_BASE=/avatar-studio/ pnpm build && pnpm stage:pages
+# dist-pages/ is served at /avatar-studio/ — pnpm test:pages automates this check
+```
+
+## Offline avatar creation
+
+> Python tooling (`*.py`), virtual environments, source photos and personal avatar bundles are
+> intentionally gitignored and stay local-only. The public repo tracks the web runtime, manifest,
+> tests, deployment workflow, docs and the default publishable avatar.
+
+```bash
+# from this repo; default engine is LAM-20K (~80 s on CPU)
+scripts/create_avatar.sh /path/to/portrait.jpg my-avatar
+# output ZIP is written under my_avatars/ (or pass an explicit path as third arg)
+
+# optional jaw/likeness refinement (needs dev server + external research venv)
+/path/to/avatar-research/.venv-omg/bin/python scripts/refine_avatar.py \
+  --zip my_avatars/my-avatar.zip --source /path/to/portrait.jpg \
+  --out my_avatars/my-avatar-refined.zip
+```
+
+Then copy the publishable ZIP to `public/avatars/` and add it to the manifest. See
+[docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md) for builder details, source-photo tips,
+refinement, rig mapping, research checkouts and limitations. The OMG-Avatar engine remains available
+as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets are shipped.
+
+## Project layout
+
+```text
+gaussian-lab.html              lab page (built as Pages index.html)
+public/
+  avatars/manifest.json        avatar registry (default + entries)
+  avatars/elf-me-01-refined.zip default avatar bundle
+  models/                      MediaPipe face_landmarker.task + canonical mesh
+  mediapipe/wasm/              synced from @mediapipe/tasks-vision (gitignored)
+  notices.html                 deployed licensing/disclosure page
+src/
+  gaussian-lab.ts              renderer, tracking, expressions, lighting, backgrounds, manifest
+  gaussian-lab.css
+  lib/avatarTracking.ts        lazy MediaPipe loader (base-path aware)
+scripts/
+  copy-mediapipe-assets.mjs    asset sync for dev/build
+  stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
+  create_avatar.sh             offline builder (LAM-20K default, OMG optional)
+  export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
+  export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
+  refine_avatar.py             jaw/likeness refinement (local-only Python, gitignored)
+  iris_occlusion.py            blink/eyeball occlusion metadata (local-only Python, gitignored)
+  lam/, omg/                   local-only Python reconstruction helpers (gitignored)
+  refine/                      deterministic refinement renderer + landmarks
+tests/
+  lab-smoke.mjs                full lab Playwright smoke test
+  pages-smoke.mjs              subpath Pages staging smoke test
+  fixtures/                    public-domain NASA test portrait/clips
+.github/workflows/deploy-pages.yml
+docs/gaussian-avatar-lab.md
+LICENSE                        MIT (project source code only)
+THIRD_PARTY_NOTICES.md
+```
+
+## Licensing
+
+- **Project source code:** MIT — see [LICENSE](LICENSE).
+- **Default avatar / LAM-20K / LAM_WebRender / FLAME:** LAM code is Apache-2.0; LAM weights are
+  **CC BY-NC 4.0** per the repo's `LICENSE_WEIGHT` (HF model-card metadata says CC BY 4.0; treat as
+  non-commercial until clarified). FLAME is non-commercial. The avatar bundle is a modified derived
+  work (jaw/likeness offset refinement, iris-occlusion metadata, runtime relighting shader); source
+  portrait not distributed. Attribution: [aigc3d/LAM](https://github.com/aigc3d/LAM),
+  [3DAIGC/LAM-20K](https://huggingface.co/3DAIGC/LAM-20K),
+  [aigc3d/LAM_WebRender](https://github.com/aigc3d/LAM_WebRender),
+  [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
+- **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
+  (MIT), MediaPipe (Apache-2.0), Inter/JetBrains Mono fonts (OFL 1.1).
+- **Not shipped:** OMG-Avatar checkpoint/preset/watermark asset, ffmpeg.wasm, personal avatars,
+  source photos, model weights/checkpoints. Optional OMG tooling in the repo is academic
+  research-only, non-commercial.
+- **Test fixtures:** NASA portrait of Neil Armstrong (public domain, Wikimedia Commons); not loaded
+  by the deployed app. See [tests/fixtures/README.md](tests/fixtures/README.md).
+- **Visible on the lab:** plain-text “AI Generated” badge, non-commercial research disclosure, and a
+  link to [public/notices.html](public/notices.html) (deployed as `/notices.html`), plus
+  `LICENSE` and `THIRD_PARTY_NOTICES.md` in the Pages artifact.
+
+Do not use these non-commercial research weights, derived avatars or demo assets in a commercial
+product without replacing them with appropriately licensed components. This is a good-faith
+summary, not legal advice. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

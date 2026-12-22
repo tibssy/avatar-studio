@@ -1,0 +1,243 @@
+# Gaussian Avatar Lab — lightweight 3DGS avatars
+
+`/gaussian-lab.html` is the avatar prototype: a **lightweight, orbitable 3D Gaussian head avatar** generated offline from one portrait and rendered/animated entirely in a static web page. The public deployment is the lab only, served at the site root.
+
+## Current avatar and manifest
+
+| URL | Generator | Splats | Bundle | Notes |
+| --- | --- | --- | --- | --- |
+| `/gaussian-lab.html` (Pages `/`) | **LAM-20K + jaw/likeness refinement** | 20,018 | **4.1 MB** | **Default.** `elf-me-01-refined.zip` ("Elf me 01"), built from the project author's own transformed portrait; corrected chin/jaw proportions |
+| `?avatar=<id>` | Manifest entry | 20,018 | ~4 MB | Selects an entry from `public/avatars/manifest.json`; unknown ids fall back to `default` |
+
+`public/avatars/manifest.json` is the avatar registry:
+
+```json
+{
+  "default": "elf-me-01-refined",
+  "avatars": [
+    {
+      "id": "elf-me-01-refined",
+      "label": "Elf me 01",
+      "url": "avatars/elf-me-01-refined.zip",
+      "subtitle": "LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP"
+    }
+  ]
+}
+```
+
+The runtime fetches the manifest at startup and resolves `url` against the Vite base path; absolute `https://` URLs are also accepted. To add another avatar, build/refine its ZIP into `public/avatars/<id>.zip`, add a manifest entry (and change `default` if wanted), and re-run the tests. For multiple avatars served from a database later, return the same JSON shape from an API and point the manifest fetch in `src/gaussian-lab.ts` at it — no renderer changes are needed. `scripts/stage-pages.mjs` refuses to publish any avatar ZIP not declared in the manifest, so personal bundles stay out of the Pages artifact.
+
+All entries share the same runtime:
+
+- **Renderer:** `@myned-ai/gsplat-flame-avatar-renderer` 1.4.0 — WebGL2 3DGS, WASM radix sort, FLAME/ARKit GPU skinning.
+- **Rig:** `skin.glb` from the LAM sample ZIP — 20,018-vertex FLAME mesh, 262-bone skeleton, 51 ARKit morph targets; `animation.glb` supplies 12 baked clips (idle + speak variants).
+- **Tracking:** MediaPipe Face Landmarker, **lazily loaded only when the camera starts**: 52 blendshape scores + facial transformation matrix.
+- **UI:** Start/Stop camera, Idle motion, Smile, Talk, Blink, **Lighting**, **Background**, Reset view, orbit drag, wheel zoom, mobile layout.
+- **Backgrounds:** Studio (default dark studio), Gradient (five presets plus custom From/To color pickers) and Upload image (PNG/JPG/WebP, processed locally — never uploaded). Backgrounds are rendered inside the WebGL scene via `scene.background`; the uploaded image is cropped to cover the viewport and dimmed/vignetted for readability.
+- **Lighting:** six color swatches plus a custom color picker, overall brightness (55–160%), light intensity (0–100%), and 3D light position X / Y / Z sliders (0–100%), with a Reset button. Lighting has two layers:
+  - **Dynamic face relighting:** the splat vertex shader is patched at runtime with four uniforms (`uLightPos`, `uLightColor`, `uLightIntensity`, `uHeadCenter`). Each Gaussian gets a pseudo-normal from its skinned world position relative to the head centre; the shader applies Lambert diffuse + distance attenuation + ambient, so moving the light changes shading across the actual avatar face (not just a screen overlay). Z places the light in front of or behind the head, producing front key light or back/rim light.
+  - **Scene key light:** a non-interactive `screen` radial highlight and `multiply` falloff shadow over the canvas, plus a CSS `brightness()` filter. The highlight tightens/brightens as Z moves forward and broadens/dims as Z moves behind.
+- **Disclosure:** a plain-text “AI Generated” badge, a non-commercial research notice and a link to `notices.html` are always visible (desktop and mobile). `notices.html`, `LICENSE` and `THIRD_PARTY_NOTICES.md` ship in the Pages artifact. No OMG-Avatar asset or watermark PNG is included.
+- **Identity:** the default “Elf me 01” avatar is built from the project author's own transformed portrait (source photo not distributed). The NASA public-domain portrait remains only as a test fixture for the background upload / fake-camera tests.
+
+Screenshots from the automated test are in `test-artifacts/lab-*.png`.
+
+## How creation works
+
+Avatar creation is offline; the web page is static and never trains in-browser.
+
+```text
+portrait.jpg
+   │
+   ▼
+OMG tracker (CPU): face crop + matte on white + FLAME shape code   [~20 s]
+   │
+   ├──► LAM-20K CPU forward (default) ──► 20,018 raw Gaussians       [~50 s]
+   │         │
+   │         ▼
+   │    scripts/export_lam_bundle.py ──► my_avatars/<name>.zip      [4.07 MB]
+   │
+   └──► OMG-Avatar LOD1 CPU recon (ENGINE=omg, dev-only) ──► 20,018 Gaussians [~25 s]
+             │
+             ▼
+        scripts/export_omg_bundle.py ──► my_avatars/<name>.zip     [3.80 MB]
+```
+
+Publishable avatars are copied to `public/avatars/<id>.zip` and declared in `public/avatars/manifest.json`. The rig source lives in `assets/lam-sample.zip`; personal bundles and source photos stay in the gitignored `my_avatars/` directory.
+
+### One-command builder
+
+```bash
+# from this repo; default engine is LAM-20K; output goes to my_avatars/<name>.zip
+scripts/create_avatar.sh /path/to/your-portrait.jpg my-avatar
+
+# optional explicit output path
+scripts/create_avatar.sh /path/to/your-portrait.jpg my-avatar /path/to/out.zip
+
+# OMG-Avatar LOD1 instead (dev-only; no OMG assets are shipped)
+ENGINE=omg scripts/create_avatar.sh /path/to/your-portrait.jpg my-avatar
+
+# to publish: copy my_avatars/my-avatar.zip -> public/avatars/my-avatar.zip,
+# add it to public/avatars/manifest.json, then open
+# http://127.0.0.1:5173/gaussian-lab.html?avatar=my-avatar
+```
+
+The script needs the external research checkouts/venvs (not committed here). Defaults assume `$HOME/avatar-research`; override them with:
+
+| Variable | Default | Used for |
+| --- | --- | --- |
+| `OMG_DIR` | `$HOME/avatar-research/omg-avatar` | Tracking (+ OMG engine) |
+| `OMG_PY` | `$HOME/avatar-research/.venv-omg/bin/python` | Tracking (+ OMG engine) |
+| `LAM_DIR` | `$HOME/avatar-research/lam` | LAM-20K engine |
+| `LAM_PY` | `$HOME/avatar-research/.venv-lam/bin/python` | LAM-20K engine |
+| `ENGINE` | `lam` | `lam` or `omg` |
+| `SCALE_MULT` | `1.0` | Gaussian scale multiplier |
+| `RIG_ZIP` | `assets/lam-sample.zip` | LAM-format rig source for exported ZIPs |
+
+The default `public/avatars/elf-me-01-refined.zip` was built with this pipeline and then refined; the NASA portrait was used only for the earlier sample demo and test fixtures.
+
+### Best source photo
+
+- Sharp, front-facing, well-lit portrait; neutral or relaxed expression.
+- No sunglasses or hands covering the face; head fills roughly 40–60% of the frame.
+- Only use a photo of yourself or one you have permission to use.
+- The tracker crops to the face and shoulders; the mouth/eyes are reconstructed, while clothing beyond the neck is a soft Gaussian cloud.
+- If tracking fails, the builder exits with a clear “No face detected” error — try a tighter, more frontal crop.
+
+## Per-avatar jaw/likeness refinement
+
+Raw LAM-20K faces tend to have a long/heavy lower face and jaw/chin proportions that differ from the source photo. `scripts/refine_avatar.py` adds an offline refinement stage that works on any avatar ZIP:
+
+```bash
+# dev server must be running (http://127.0.0.1:5173)
+$HOME/avatar-research/.venv-omg/bin/python scripts/refine_avatar.py \
+  --zip my_avatars/my-avatar.zip \
+  --source my_avatars/source-portrait.png \
+  --out my_avatars/my-avatar-refined.zip
+
+# copy to public/avatars/, add to manifest, then open ?avatar=my-avatar-refined
+```
+
+What it does:
+
+1. Measures 68-point facial proportions on the source portrait and on neutral front renders of the avatar (Playwright + `face-alignment`).
+2. Optimizes five smooth canonical-space deformation parameters:
+   - `s_mid` — vertical scale between the eye line and mouth
+   - `s_low` — vertical scale below the mouth (chin length)
+   - `sx_face` — cheek/upper-face width
+   - `sx_jaw` — jaw width
+   - `sx_chin` — chin width
+3. Rewrites only `offset.ply` x/y/z; the rig, attributes, animation clips and 52 ARKit channels are untouched, so the refined ZIP loads exactly like any other avatar.
+
+Typical run: **~2–3 minutes per avatar on CPU** (about 20–30 renders, ~5 s each). The optimizer starts from both the untouched avatar and a data-driven ratio guess, then runs coordinate descent.
+
+Options:
+
+- `--extra photo2.jpg --extra photo3.jpg` — average the target proportions over more reference photos of the same person.
+- `--params "s_mid=0.95,s_low=0.94,sx_face=1.02,sx_jaw=1.08,sx_chin=1.08"` — apply manual values without optimizing.
+- `--params "... ,chin_forward=0.01"` — optional chin forward/back shift in metres (manual; not optimized automatically because that needs a side view).
+- `--max-evals 32` — search budget.
+- A report with target/initial/final ratios and parameters is written next to the output as `<out>.json`.
+
+The default published avatar is `elf-me-01-refined.zip`; older personal examples are archived outside `public/` in `my_avatars/`.
+
+**Limits:** this is a 2.5D proportion correction, not a new identity reconstruction. It fixes lower-face length, chin/jaw width and midface proportions measured from front landmarks; it cannot recover texture detail or true 3D profile depth that the one-shot model never saw. Side-view profile correction needs a real 3D profile loss with side photos/video (future work). It also depends on the dev server and Playwright being available.
+
+## Rig and coordinate mapping (important)
+
+The browser renderer builds each splat center as:
+
+```text
+center = rig_bind_vertex + ply_xyz + morph_targets(weights)
+world  = LBS(center, 262-bone skeleton)
+```
+
+The renderer anchors **one Gaussian per rig vertex**. Both LAM-20K and OMG-Avatar LOD1 produce 20,018 Gaussians in the same subdivided-FLAME vertex order as the rig, so no remeshing is needed. The subtle part is the PLY offset space:
+
+- The rig's bind mesh is the LAM sample's shaped FLAME mesh plus a constant world offset (about `[-0.0003, 1.6701, 0.0412] m`).
+- **LAM-20K:** LAM's `offset` is relative to that identity's shaped FLAME vertices. `export_lam_bundle.py` writes `lam_offset + (lam_query_points − rig_canonical_vertices)`, so `rig_bind_vertex + ply_xyz` equals LAM's canonical Gaussian position in bind space.
+- **OMG-Avatar:** OMG head Gaussians sit exactly at the identity's canonical FLAME vertices, so `export_omg_bundle.py` writes `(omg_canonical_vertices + rig_offset − rig_bind_vertices)`, i.e. the identity-shape delta from the rig mesh.
+- **Fixed bug:** an earlier OMG export wrote the absolute OMG vertex coordinates as PLY offsets. Because the renderer adds the rig vertex, that double-counted the FLAME template, inflated the head and forced a 3× scale hack to hide the resulting gaps. Fixing the offset space shrank the avatar to the correct size, made 1.0× native scales crisp, and moved the default camera from `z=1.0` to `z=0.62`. Existing custom avatars built before this fix should be rebuilt to get the improved proportions and sharpness.
+
+Attribute mapping:
+
+| PLY field | LAM-20K | OMG-Avatar LOD1 |
+| --- | --- | --- |
+| `x, y, z` | `offset + (query_points − rig_canonical)` | `canonical_verts + rig_offset − rig_vertices` |
+| `f_dc_0..2` | `shs[:, 0, :3]` (sigmoid RGB) | `colors[:, :3]` (sigmoid RGB) |
+| `opacity` | `logit(clamp(opacity, 1e-4, 1−1e-4))` | same |
+| `scale_0..2` | `log(scaling)` | `log(scales / 5.0)` |
+| `rot_0..3` | LAM `rotation` **as-is** `(x, y, z, w)` | identity `(0, 0, 0, 1)` |
+
+Notes:
+
+- LAM's rotation tensor is already in the `(x, y, z, w)` order consumed by this renderer. Converting it from `wxyz` visibly spikes the shoulders; using it raw produces clean hair/clothing. (`export_lam_bundle.py` defaults to `--rotation-mode raw`; `wxyz` and `identity` remain available for debugging.)
+- OMG's rotation head is effectively identity: upstream calls `F.normalize(rot)` with the default `dim=1`, collapsing quaternions to ~1e-4 and producing axis-aligned covariance in its rasterizer.
+- Both exporters use scale multiplier **1.0**. Larger values blur the face once offsets are correct.
+
+## Research setup (what the builder expects)
+
+### OMG-Avatar (tracker + optional OMG engine)
+
+- Checkout: `$HOME/avatar-research/omg-avatar` with `ckpts/omg_ckpt.pt`, `assets/`, and `data/videos/obama`.
+- Venv: `$HOME/avatar-research/.venv-omg` (Python 3.12, PyTorch 2.4.1+cu121, PyTorch3D 0.7.8, custom `diff_gaussian_rasterization_32d`).
+- The local **Quadro M4000 8 GB (CC 5.2)** hung the GPU during the stock `inference.py` model load; the process could not be killed and needs a reboot to clear. All scripts here run the model on CPU with `CUDA_VISIBLE_DEVICES=""`. A cloud GPU is still required for OMG's neural-upsampled video output.
+- Scripts: `scripts/omg/track_portrait.py` (crop + matte + FLAME shape code, optional `--white-out`), `scripts/omg/export_omg_cpu.py` (raw LOD1 reconstruction + canonical/template vertices).
+
+### LAM-20K (default quality engine)
+
+- Checkout: `$HOME/avatar-research/lam`.
+- Weights: `model_zoo/lam_models/releases/lam/lam-20k/step_045500/{config.json,model.safetensors}` (2.2 GiB, from `3DAIGC/LAM-20K`).
+- Assets: `pretrained_models/human_model_files` (from `3DAIGC/LAM-assets` → `LAM_human_model.tar`).
+- Venv: `$HOME/avatar-research/.venv-lam` (Python 3.12, PyTorch 2.4.1, PyTorch3D 0.7.8, diffusers, accelerate, safetensors, etc.).
+- CPU-only raw-inference patches in the research checkout (not upstream):
+  - Removed `@torch.compile` on the two forward paths.
+  - DINOv2 wrapper defaults to `pretrained=False` because the 2.2 GiB checkpoint already contains all encoder weights.
+  - Optional `diff_gaussian_rasterization` import in `gs_renderer.py` (rendering is not used).
+  - CPU fallback in `FlameHead.get_subdivider`.
+  - `flame2023.pkl` converted to plain NumPy arrays to remove the Python-3.12-incompatible `chumpy` dependency.
+- `scripts/lam/export_lam_cpu.py` runs DINOv2-L/14 + 10-layer transformer + Gaussian head on CPU in ~50 s and dumps the 20,018 Gaussians, query points and template points.
+- LAM's own FLAME tracker and Blender/OpenAvatarChat export were **not** needed: the OMG tracker provides the 512 px white-background crop and FLAME shape code, and the browser ZIP is packed directly with `scripts/export_lam_bundle.py`.
+
+## Browser runtime
+
+- `src/gaussian-lab.ts` owns the renderer, OrbitControls, procedural idle/talk/smile/blink, camera loop and HUD.
+- `src/lib/avatarTracking.ts` is dynamically imported on the first camera start; it loads MediaPipe with `outputFaceBlendshapes: true` and `outputFacialTransformationMatrixes: true` (GPU delegate, CPU fallback). Initial page load does not pay for MediaPipe.
+- OrbitControls is attached manually because the renderer package's built-in controls are disabled upstream. Orbit is limited to roughly ±26° yaw and −14°/+9° pitch because one-shot geometry smears at profile views.
+- **Camera path:** the preview is mirrored. For the first 800 ms the user's neutral face is averaged into a per-channel baseline and neutral head pose; later blendshape scores and pose are relative to that baseline, smoothed, dead-zoned and slightly amplified. Pose is applied as delta Euler angles on `neckLower`, `neckUpper` and `head`; yaw and roll are mirrored to match the selfie preview, and pitch follows MediaPipe's delta sign as tuned for the rig.
+- **Background internals:** the renderer package only draws `viewer.threeScene` when it has a visible child, so a tiny empty `Group` anchor is added to make `threeScene.background` render behind the splat mesh. The background texture is a `CanvasTexture` sized to the viewport aspect; Gradient/Studio URLs can be opened directly with `?bg=gradient&from=%230b1220&to=%231d4ed8` or `?bg=studio`. Lighting can be shared with `?lightColor=%23ffb36b&lightIntensity=0.5&brightness=1.1&lightX=70&lightY=25&lightZ=68`.
+- **Base-path aware / GitHub Pages:** Vite `base` comes from `PAGES_BASE` (set by `.github/workflows/deploy-pages.yml` from `actions/configure-pages`). Runtime asset URLs (manifest, avatar ZIPs, MediaPipe WASM, landmarker model) resolve against `import.meta.env.BASE_URL` / `document.baseURI`. `scripts/stage-pages.mjs` copies `dist/` to `dist-pages/`, serves the lab as root `index.html`, copies `LICENSE` and `THIRD_PARTY_NOTICES.md`, adds `.nojekyll`, and refuses avatar ZIPs not listed in the manifest. The staged artifact is ~22 MB: lab runtime, MediaPipe, model, fonts, one avatar ZIP, notices/licence files — no personal avatars, source photos, weights, ffmpeg or old mesh POC.
+- **Buttons without a camera:** Smile drives `mouthSmile*`, `cheekSquint*`, `eyeSquint*`, `mouthDimple*`, `mouthUpperUp*`, `mouthStretch*`; Talk cycles six viseme presets into `jawOpen`/`mouthFunnel`/`mouthPucker`/… and switches the rig state to `Responding`; Blink pulses `eyeBlink*` (held for at least 3 frames so low-fps devices still show it); Idle motion adds a slow blink and micro head sway.
+- **Blink / eyeball occlusion:** each avatar ZIP carries `iris_occlusion.json` (two index ranges per eye: the FLAME base eyeball vertices plus their split-vertex copies in the LAM/OMG 20k mesh). The renderer fades those splats out as `eyeBlinkLeft` / `eyeBlinkRight` close, so the opaque eyelids hide the eyeballs instead of letting them show through. `scripts/iris_occlusion.py` computes the ranges from `skin.glb`'s connected components and is run by both exporters, the refiner and the one-command builder; existing ZIPs can be patched in place with `python scripts/iris_occlusion.py --zip public/avatars/*.zip`.
+- **Lightweight defaults:** one 4.1 MB avatar ZIP, 20k splats, ~22 MB total Pages artifact, no backend, no CDN, no audio/TTS yet.
+
+## Quality gate (updated after the LAM-20K pass)
+
+**Passed:**
+
+- The default `elf-me-01-refined.zip` (LAM-20K + jaw/likeness refinement) loads with 20,018 splats, correct proportions and a ~4 MB bundle; it is the only avatar served by the public lab.
+- The FLAME rig's ARKit morph targets animate correctly (smile, jaw/talk, blink, neck turns all work); with `iris_occlusion.json` present, closed eyelids fully cover the eyeballs.
+- Camera tracking, orbit, reset, backgrounds, dynamic lighting, notices/watermark, mobile layout and the lazy MediaPipe load all pass the automated lab test.
+- `tests/pages-smoke.mjs` verifies the staged Pages artifact under `/avatar-studio/`: root lab, manifest/avatar, notices/licence files, watermark/disclosure, and MediaPipe/model/avatar requests all stay under the subpath; staging refuses undeclared avatar ZIPs.
+
+**Remaining limits:**
+
+- LAM-20K is **one-shot**; side/back views still smear when orbited far, and the back of the head is not modelled. Orbit is intentionally clamped.
+- LAM-20K is still a 512-class generator with 20k splats; it is not photoreal at extreme close-up, and clothing beyond the shoulders is a soft cloud.
+- No voice/TTS/audio lip-sync yet. Talk is procedural mouth motion plus baked rig clips. LAM-A2E ONNX remains the planned next step.
+- OMG-Avatar's neural upsampler (`StyleUNetLight`) only refines 2D frames and is not part of the orbitable avatar. OMG LOD1 remains available only as an optional dev-only comparison (`ENGINE=omg`); no OMG preset, checkpoint or asset is shipped in the repo or on the Pages site.
+- The local Quadro M4000 is still hung from the OMG CUDA attempt; CPU builds work, and cloud GPU is needed for any full-GPU training/inference.
+
+## Licensing, watermark and deployment
+
+- **Project code:** MIT (`LICENSE`); the MIT license does not cover avatar bundles, LAM/FLAME-derived assets or third-party components.
+- **LAM-20K / LAM_WebRender:** code Apache-2.0; the repo's `LICENSE_WEIGHT` is **CC BY-NC 4.0** (Hugging Face model-card metadata lists CC BY 4.0 — treat as non-commercial/research-only until clarified). FLAME is non-commercial. The avatar is a modified derived work (jaw/likeness offset refinement, iris-occlusion metadata, runtime relighting); attribution and changes are listed on `public/notices.html` and `THIRD_PARTY_NOTICES.md`.
+- **OMG-Avatar:** academic research only, non-commercial. Only optional dev tooling remains in `scripts/`; the OMG preset, checkpoint, watermark PNG and generated OMG avatar are not shipped in the public repo or Pages site.
+- **LAM sample rig** (`assets/lam-sample.zip`; `skin.glb`, `animation.glb`, `vertex_order.json` from `aigc3d/LAM_WebRender`): LAM weights CC BY-NC 4.0, FLAME non-commercial. The rig is bundled inside avatar ZIPs, including the default.
+- **Renderer:** `@myned-ai/gsplat-flame-avatar-renderer` MIT, built on Three.js, `@mkkellogg/gaussian-splats-3d` and `gaussian-splat-renderer-for-lam`. MediaPipe Apache-2.0; fonts OFL 1.1.
+- **Visible disclosure:** plain-text “AI Generated” badge (no OMG PNG), non-commercial research notice and `notices.html` link are shown at all viewport sizes, including mobile.
+- **Public Pages scope:** lab only at site root, default `elf-me-01-refined` avatar only, no avatar creation UI, no personal avatars/source photos/weights/ffmpeg/old mesh POC. Public repo `.gitignore` keeps `my_avatars/` (photos and unpublished bundles) out of git. `scripts/stage-pages.mjs` enforces the avatar manifest allowlist.
+- **Test media:** NASA portrait of Neil Armstrong is public domain (Wikimedia Commons); used only in tests, not loaded by the deployed app.
+- **Future multiple avatars:** the manifest is the single registry boundary. When moving to a database/API, keep the `{ default, avatars: [{ id, label, url, subtitle }] }` response shape and point the fetch in `src/gaussian-lab.ts` at the API; absolute `https://` asset URLs are supported.
+
+Do not ship these non-commercial weights or generated assets in a commercial product without replacing them with appropriately licensed components. This is a good-faith summary, not legal advice.
