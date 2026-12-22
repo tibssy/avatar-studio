@@ -1,5 +1,7 @@
 # avatar-studio — Gaussian Avatar Lab
 
+**Live demo:** https://tibssy.github.io/avatar-studio/
+
 A lightweight, orbitable **3D Gaussian head avatar** rendered and animated entirely in a static web
 page. **20,018 splats**, a **~4 MB** avatar ZIP, 52 ARKit blendshapes, live MediaPipe face tracking,
 idle/smile/talk/blink controls, lighting (dynamic face relighting, X/Y/Z position), backgrounds
@@ -77,6 +79,8 @@ backgrounds, fake-camera tracking and mobile layout. `pnpm test:pages` builds wi
 lab root, avatar/manifest, notices, watermark/disclosure and MediaPipe/model subpath requests.
 
 ## Deploying to GitHub Pages
+
+**Live deployment:** https://tibssy.github.io/avatar-studio/
 
 The repo includes `.github/workflows/deploy-pages.yml`:
 
