@@ -82,14 +82,15 @@ ENGINE=omg scripts/create_avatar.sh /path/to/your-portrait.jpg my-avatar
 # http://127.0.0.1:5173/gaussian-lab.html?avatar=my-avatar
 ```
 
-The script needs the external research checkouts/venvs (not committed here). Defaults assume `$HOME/avatar-research`; override them with:
+The script needs the external research checkouts/venvs (not committed here). It auto-detects `$HOME/VSCodeProjects/avatar-research`, `$HOME/avatar-research`, or `../avatar-research`; override the root with `AVATAR_RESEARCH_DIR` or individual paths with:
 
 | Variable | Default | Used for |
 | --- | --- | --- |
-| `OMG_DIR` | `$HOME/avatar-research/omg-avatar` | Tracking (+ OMG engine) |
-| `OMG_PY` | `$HOME/avatar-research/.venv-omg/bin/python` | Tracking (+ OMG engine) |
-| `LAM_DIR` | `$HOME/avatar-research/lam` | LAM-20K engine |
-| `LAM_PY` | `$HOME/avatar-research/.venv-lam/bin/python` | LAM-20K engine |
+| `AVATAR_RESEARCH_DIR` | auto-detected | Root containing `omg-avatar/`, `lam/`, `.venv-omg/`, `.venv-lam/` |
+| `OMG_DIR` | `$AVATAR_RESEARCH_DIR/omg-avatar` | Tracking (+ OMG engine) |
+| `OMG_PY` | `$AVATAR_RESEARCH_DIR/.venv-omg/bin/python` | Tracking (+ OMG engine) |
+| `LAM_DIR` | `$AVATAR_RESEARCH_DIR/lam` | LAM-20K engine |
+| `LAM_PY` | `$AVATAR_RESEARCH_DIR/.venv-lam/bin/python` | LAM-20K engine |
 | `ENGINE` | `lam` | `lam` or `omg` |
 | `SCALE_MULT` | `1.0` | Gaussian scale multiplier |
 | `RIG_ZIP` | `assets/lam-sample.zip` | LAM-format rig source for exported ZIPs |
@@ -110,7 +111,7 @@ Raw LAM-20K faces tend to have a long/heavy lower face and jaw/chin proportions 
 
 ```bash
 # dev server must be running (http://127.0.0.1:5173)
-$HOME/avatar-research/.venv-omg/bin/python scripts/refine_avatar.py \
+$AVATAR_RESEARCH_DIR/.venv-omg/bin/python scripts/refine_avatar.py \
   --zip my_avatars/my-avatar.zip \
   --source my_avatars/source-portrait.png \
   --out my_avatars/my-avatar-refined.zip
@@ -186,7 +187,7 @@ Notes:
 
 ### LAM-20K (default quality engine)
 
-- Checkout: `$HOME/avatar-research/lam`.
+- Checkout: `$AVATAR_RESEARCH_DIR/lam`.
 - Weights: `model_zoo/lam_models/releases/lam/lam-20k/step_045500/{config.json,model.safetensors}` (2.2 GiB, from `3DAIGC/LAM-20K`).
 - Assets: `pretrained_models/human_model_files` (from `3DAIGC/LAM-assets` → `LAM_human_model.tar`).
 - Venv: `$HOME/avatar-research/.venv-lam` (Python 3.12, PyTorch 2.4.1, PyTorch3D 0.7.8, diffusers, accelerate, safetensors, etc.).

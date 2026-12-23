@@ -10,7 +10,8 @@
 # Default engine is LAM-20K (best quality, ~80 s on CPU). Set ENGINE=omg to use
 # OMG-Avatar LOD1 instead (~55 s on CPU).
 #
-# Requirements (defaults assume $HOME/avatar-research; override with env vars):
+# Requirements (auto-detects ../avatar-research or $HOME/VSCodeProjects/avatar-research;
+# override with env vars):
 #   OMG_DIR  OMG-Avatar checkout with ckpts/omg_ckpt.pt and assets/ (tracking + OMG engine)
 #   OMG_PY   Python from the OMG-Avatar venv (tracking, and OMG engine)
 #   LAM_DIR  LAM checkout with weights/assets (LAM engine only)
@@ -32,10 +33,20 @@ if [[ ! "$NAME" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
 fi
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-OMG_DIR="${OMG_DIR:-$HOME/avatar-research/omg-avatar}"
-OMG_PY="${OMG_PY:-$HOME/avatar-research/.venv-omg/bin/python}"
-LAM_DIR="${LAM_DIR:-$HOME/avatar-research/lam}"
-LAM_PY="${LAM_PY:-$HOME/avatar-research/.venv-lam/bin/python}"
+RESEARCH_ROOT="${AVATAR_RESEARCH_DIR:-}"
+if [[ -z "$RESEARCH_ROOT" ]]; then
+  for candidate in "$HOME/VSCodeProjects/avatar-research" "$HOME/avatar-research" "$ROOT/../avatar-research"; do
+    if [[ -d "$candidate" ]]; then
+      RESEARCH_ROOT="$candidate"
+      break
+    fi
+  done
+  RESEARCH_ROOT="${RESEARCH_ROOT:-$HOME/avatar-research}"
+fi
+OMG_DIR="${OMG_DIR:-$RESEARCH_ROOT/omg-avatar}"
+OMG_PY="${OMG_PY:-$RESEARCH_ROOT/.venv-omg/bin/python}"
+LAM_DIR="${LAM_DIR:-$RESEARCH_ROOT/lam}"
+LAM_PY="${LAM_PY:-$RESEARCH_ROOT/.venv-lam/bin/python}"
 ENGINE="${ENGINE:-lam}"
 SCALE_MULT="${SCALE_MULT:-1.0}"
 RIG_ZIP="${RIG_ZIP:-$ROOT/assets/lam-sample.zip}"
@@ -51,7 +62,7 @@ if [[ "$ENGINE" != "lam" && "$ENGINE" != "omg" ]]; then
 fi
 if [[ ! -f "$OMG_DIR/ckpts/omg_ckpt.pt" ]]; then
   echo "OMG-Avatar checkout/checkpoint not found at $OMG_DIR (needed for tracking)." >&2
-  echo "Set OMG_DIR to your OMG-Avatar checkout (see docs/gaussian-avatar-lab.md)." >&2
+  echo "Set OMG_DIR (or AVATAR_RESEARCH_DIR) to your OMG-Avatar checkout (see docs/gaussian-avatar-lab.md)." >&2
   exit 1
 fi
 if [[ ! -x "$OMG_PY" ]]; then
