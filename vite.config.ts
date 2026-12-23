@@ -22,6 +22,7 @@ export default defineConfig({
     rollupOptions: {
       input: {
         'gaussian-lab': page('gaussian-lab.html'),
+        admin: page('admin.html'),
       },
     },
   },

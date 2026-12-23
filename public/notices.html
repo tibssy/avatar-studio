@@ -108,8 +108,9 @@
         <p>
           A static, browser-only experiment for viewing and animating lightweight 3D Gaussian head
           avatars. Camera tracking and uploaded background images are processed locally in the
-          browser and are never sent to a server. There is no backend, no account system and no
-          in-browser avatar creation.
+          browser and are never sent to a server. There is no in-browser avatar creation. The
+          optional admin page uses Supabase (Auth, Postgres and Storage) to store admin-uploaded
+          avatar ZIPs and manifest metadata; public lab viewing does not require an account.
         </p>
       </section>
 

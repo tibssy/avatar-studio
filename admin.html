@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070c14" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="description" content="Admin page for the Gaussian Avatar Lab — upload avatar ZIPs and manage the public avatar manifest." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Admin — Gaussian Avatar Lab</title>
+  </head>
+  <body>
+    <div id="admin-root">
+      <header class="admin-header">
+        <div class="admin-brand">
+          <span class="admin-dot"></span>
+          <div>
+            <strong>Gaussian Avatar Admin</strong>
+            <span>Manage avatar ZIPs and the public manifest</span>
+          </div>
+        </div>
+        <div class="admin-header-actions">
+          <a class="admin-btn" href="./">← View lab</a>
+          <span id="admin-user-email" class="admin-user" hidden></span>
+          <button id="admin-sign-out" class="admin-btn" type="button" hidden>Sign out</button>
+        </div>
+      </header>
+
+      <main class="admin-main">
+        <section id="admin-loading" class="admin-card" hidden>
+          <p>Checking session…</p>
+        </section>
+
+        <section id="admin-config-missing" class="admin-card" hidden>
+          <h1>Supabase is not configured</h1>
+          <p>
+            This admin page needs <code>VITE_SUPABASE_URL</code> and
+            <code>VITE_SUPABASE_ANON_KEY</code> at build time (or in <code>.env.local</code> for local dev).
+            The public lab still works using the static manifest.
+          </p>
+          <p>See <code>README.md</code> → Supabase admin setup for details.</p>
+        </section>
+
+        <section id="admin-login" class="admin-card admin-login" hidden>
+          <h1>Admin sign in</h1>
+          <p>Use the admin email to receive a one-time magic link. Only accounts listed in <code>public.admins</code> can manage avatars.</p>
+          <form id="admin-login-form" class="admin-form">
+            <label class="admin-field">
+              <span>Email</span>
+              <input id="admin-email" type="email" autocomplete="email" placeholder="you@example.com" required />
+            </label>
+            <button id="admin-login-submit" class="admin-btn admin-btn-primary" type="submit">Send magic link</button>
+          </form>
+          <p id="admin-login-message" class="admin-message" role="status" aria-live="polite"></p>
+        </section>
+
+        <section id="admin-unauthorized" class="admin-card" hidden>
+          <h1>Not authorized</h1>
+          <p>
+            You are signed in as <strong id="admin-unauth-email"></strong>, but this account is not an admin for this project.
+          </p>
+          <p>
+            In the Supabase SQL Editor, grant access with:
+            <code>insert into public.admins (user_id) select id from auth.users where email = 'your-email';</code>
+          </p>
+          <button id="admin-unauth-sign-out" class="admin-btn" type="button">Sign out</button>
+        </section>
+
+        <section id="admin-app" hidden>
+          <div class="admin-notice">
+            <strong>Research demo · non-commercial only.</strong>
+            Upload pre-built avatar ZIPs only (never source photos). Uploaded files are stored in the public Supabase
+            <code>avatars</code> bucket and become publicly downloadable. Keep the AI-generated / non-commercial notices
+            intact.
+          </div>
+          <p id="admin-message" class="admin-message" role="status" aria-live="polite"></p>
+
+          <section class="admin-card">
+            <div class="admin-card-head">
+              <h2>Upload avatar ZIP</h2>
+            </div>
+            <form id="admin-upload-form" class="admin-upload-form">
+              <div class="admin-grid">
+                <label class="admin-field">
+                  <span>ID (slug)</span>
+                  <input id="admin-upload-id" type="text" required pattern="[a-z0-9][a-z0-9-]*" placeholder="my-avatar" />
+                </label>
+                <label class="admin-field">
+                  <span>Label</span>
+                  <input id="admin-upload-label" type="text" required placeholder="My avatar" />
+                </label>
+                <label class="admin-field admin-field-wide">
+                  <span>Subtitle</span>
+                  <input id="admin-upload-subtitle" type="text" placeholder="LAM-20K · jaw/likeness refined · 20,018 Gaussians · 4.1 MB ZIP" />
+                </label>
+                <label class="admin-field admin-field-wide">
+                  <span>Avatar ZIP</span>
+                  <input id="admin-upload-file" type="file" accept=".zip,application/zip" required />
+                </label>
+                <label class="admin-check">
+                  <input id="admin-upload-published" type="checkbox" checked />
+                  <span>Published (visible in the lab)</span>
+                </label>
+                <button id="admin-upload-submit" class="admin-btn admin-btn-primary" type="submit">Upload &amp; save</button>
+              </div>
+            </form>
+            <p class="admin-hint">
+              The ZIP must contain <code>offset.ply</code>, <code>skin.glb</code>, <code>animation.glb</code> and
+              <code>vertex_order.json</code> (with <code>iris_occlusion.json</code> recommended). Max 25 MB.
+            </p>
+          </section>
+
+          <section class="admin-card">
+            <div class="admin-card-head">
+              <h2>Avatars</h2>
+              <button id="admin-refresh" class="admin-btn" type="button">Refresh</button>
+            </div>
+            <div id="admin-empty" class="admin-empty" hidden>
+              No avatars in Supabase yet. The public lab falls back to the static manifest until you upload one.
+            </div>
+            <div id="admin-avatar-list" class="admin-avatar-list"></div>
+          </section>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/admin.ts"></script>
+  </body>
+</html>

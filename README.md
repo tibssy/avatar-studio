@@ -59,17 +59,56 @@ position, then:
 - if the face is lost, gaze/head ease back to center; stopping the camera returns the eyes to
   camera contact.
 
-### Adding more avatars later
+### Adding more avatars
 
-1. Build/refine the avatar ZIP and put it in `public/avatars/<id>.zip` (keep personal/source photos
-   and unpublished bundles in `my_avatars/`, which is gitignored).
-2. Add an entry to `public/avatars/manifest.json` (and update `default` if desired).
+Avatars can be managed from the deployed **`/admin.html`** page (Supabase-backed), or manually
+through the static manifest:
+
+1. Build/refine the avatar ZIP (keep personal/source photos and unpublished bundles in
+   `my_avatars/`, which is gitignored).
+2. Upload it via `/admin.html` (recommended), **or** copy it to `public/avatars/<id>.zip` and add an
+   entry to `public/avatars/manifest.json` (update `default` if desired).
 3. Re-run `pnpm test` and deploy.
 
-The runtime only needs `{ default, avatars: [{ id, label, url, subtitle }] }`. When there are
-multiple avatars, the natural next step is to serve that same JSON from a database/API (and host
-the ZIPs on object storage/CDN); absolute `https://` URLs are already accepted for `url`. No
-renderer change is needed, only swapping the manifest fetch in `src/gaussian-lab.ts`.
+The runtime only needs `{ default, avatars: [{ id, label, url, subtitle }] }`. It first asks
+Supabase for the published manifest (`get_avatar_manifest` RPC) and falls back to the static
+`public/avatars/manifest.json` when Supabase is not configured, empty, or unreachable. Absolute
+`https://` URLs are accepted for `url`, so avatar ZIPs can live in Supabase Storage or any CDN.
+
+## Supabase admin page
+
+The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and Storage**:
+
+- sign in with the admin email (one-time magic link);
+- upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
+  `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
+- edit label/subtitle, set the default avatar, publish/unpublish, reorder and delete avatars;
+- the public lab then loads the manifest from Supabase; the static `manifest.json` stays as a
+  fallback.
+
+Setup (already applied to the `avatar-studio` project, documented for reproductions):
+
+1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` in the SQL Editor.
+   It creates `public.avatars`, `public.admins`, RLS policies, the `get_avatar_manifest()` and
+   `set_default_avatar()` RPCs, and the public `avatars` storage bucket with admin-only writes.
+2. Create the admin user in **Authentication → Users** and grant admin access:
+   ```sql
+   insert into public.admins (user_id)
+   select id from auth.users where email = 'your-admin-email@example.com'
+   on conflict do nothing;
+   ```
+3. Configure Auth redirect URLs:
+   - `https://<user>.github.io/<repo>/admin.html`
+   - `http://127.0.0.1:5173/admin.html`
+4. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env.local` for local dev and as
+   GitHub repository variables (Settings → Secrets and variables → Actions → Variables) for Pages
+   builds. Use the publishable/anon key only — never the `service_role` key.
+
+Security notes: the publishable key is public by design; RLS restricts avatar writes and storage
+uploads to users listed in `public.admins`. Uploaded avatars are stored in a public bucket because
+the lab is public — never upload source photos, and keep the non-commercial/AI-generated notices.
+If Supabase env vars are missing, `/admin.html` shows a setup message and the lab uses the static
+manifest.
 
 ## Run locally
 
@@ -89,11 +128,12 @@ pnpm stage:pages    # minimal Pages artifact in dist-pages/ (lab at index.html, 
 pnpm test           # lab smoke test + subpath Pages smoke test (headless Chromium)
 ```
 
-`pnpm test:lab` covers avatar load, manifest, notices/watermark, manual expressions, orbit, lighting,
-backgrounds, fake-camera face-position following (moving-face feed + direction signs + Recenter) and
-mobile layout. `pnpm test:pages` builds with
+`pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
+expressions, orbit, lighting, backgrounds, fake-camera face-position following (moving-face feed +
+direction signs + Recenter) and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
-lab root, avatar/manifest, notices, watermark/disclosure and MediaPipe/model subpath requests.
+lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
+watermark/disclosure and MediaPipe/model subpath requests.
 
 ## Deploying to GitHub Pages
 
@@ -144,6 +184,7 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 
 ```text
 gaussian-lab.html              lab page (built as Pages index.html)
+admin.html                     Supabase admin page (magic link, uploads, manifest editing)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle
@@ -153,6 +194,8 @@ public/
 src/
   gaussian-lab.ts              renderer, face-follow tracking, expressions, lighting, backgrounds, manifest
   gaussian-lab.css
+  admin.ts                     Supabase magic-link auth, uploads, manifest editing
+  admin.css
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
   copy-mediapipe-assets.mjs    asset sync for dev/build
@@ -168,6 +211,7 @@ tests/
   lab-smoke.mjs                full lab Playwright smoke test
   pages-smoke.mjs              subpath Pages staging smoke test
   fixtures/                    public-domain NASA test portrait/clips
+supabase/migrations/0001_avatars.sql  Supabase schema, RLS, RPCs, storage bucket
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)

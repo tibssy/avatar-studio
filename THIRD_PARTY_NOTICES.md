@@ -12,7 +12,8 @@ third-party components; those remain under the licenses below.
 | Rig inside the avatar ZIP (`skin.glb`, `animation.glb`, `vertex_order.json`) | 20,018-vertex FLAME-compatible rig, 262-bone skeleton, ARKit morph targets, baked animation clips | LAM code Apache-2.0; LAM weights **CC BY-NC 4.0**; FLAME non-commercial | https://github.com/aigc3d/LAM_WebRender (`asset/arkit/p2-1.zip`) |
 | `@myned-ai/gsplat-flame-avatar-renderer` 1.4.0 | WebGL2 3DGS + FLAME/ARKit avatar renderer | MIT | https://github.com/myned-ai/gsplat-flame-avatar-renderer |
 | `three` 0.188.0 | 3D renderer and orbit controls | MIT | https://github.com/mrdoob/three.js |
-| `jszip` 3.10.2 | Avatar ZIP unpacking (dependency of the splat renderer) | MIT | https://github.com/Stuk/jszip |
+| `jszip` 3.10.2 | Avatar ZIP unpacking (splat renderer + admin ZIP validation) | MIT | https://github.com/Stuk/jszip |
+| `@supabase/supabase-js` 2.121.0 | Admin magic-link auth + Storage/Postgres client for `/admin.html` and dynamic manifest | MIT | https://github.com/supabase/supabase-js |
 | `@mediapipe/tasks-vision` 1.5.0 | Face Landmarker runtime (WASM + JS) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
 | MediaPipe `face_landmarker` task bundle | Face detection, landmarks, blendshapes | Apache-2.0 | https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task |
 | MediaPipe `canonical_face_model.obj` | Canonical mesh topology (development/legacy only; not loaded by the lab) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |

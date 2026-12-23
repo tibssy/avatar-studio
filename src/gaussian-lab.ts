@@ -50,13 +50,16 @@ const BASE_URL = new URL(import.meta.env.BASE_URL, window.location.href);
 const resolvePublicUrl = (path: string): string =>
   /^https?:\/\//i.test(path) ? path : new URL(path.replace(/^\//, ''), BASE_URL).href;
 
-async function loadAvatarManifest(): Promise<AvatarManifest> {
-  try {
-    const response = await fetch(resolvePublicUrl('avatars/manifest.json'), { cache: 'no-cache' });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = (await response.json()) as Partial<AvatarManifest>;
-    const avatars = Array.isArray(data.avatars)
-      ? data.avatars.filter(
+const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
+const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+let manifestSource: 'static' | 'supabase' = 'static';
+
+function normalizeManifest(data: unknown): AvatarManifest | null {
+  if (!data || typeof data !== 'object') return null;
+  const raw = data as Partial<AvatarManifest>;
+  const avatars = Array.isArray(raw.avatars)
+    ? raw.avatars
+        .filter(
           (entry): entry is AvatarManifestEntry =>
             Boolean(
               entry &&
@@ -65,10 +68,58 @@ async function loadAvatarManifest(): Promise<AvatarManifest> {
                 typeof entry.subtitle === 'string',
             ),
         )
-      : [];
-    if (avatars.length === 0) throw new Error('Manifest has no avatars');
-    const defaultId = avatars.some((entry) => entry.id === data.default) ? data.default! : avatars[0].id;
-    return { default: defaultId, avatars };
+        .map((entry) => ({
+          ...entry,
+          label: typeof entry.label === 'string' ? entry.label : undefined,
+        }))
+    : [];
+  if (avatars.length === 0) return null;
+  const defaultId = avatars.some((entry) => entry.id === raw.default) ? raw.default! : avatars[0].id;
+  return { default: defaultId, avatars };
+}
+
+async function loadSupabaseManifest(): Promise<AvatarManifest | null> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 3500);
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_avatar_manifest`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{}',
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = normalizeManifest(await response.json());
+    if (!manifest) {
+      console.info('[lab] Supabase has no published avatars yet; using the static manifest.');
+    }
+    return manifest;
+  } catch (error) {
+    console.warn('[lab] Supabase manifest unavailable; using static manifest.', error);
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}
+
+async function loadAvatarManifest(): Promise<AvatarManifest> {
+  const remote = await loadSupabaseManifest();
+  if (remote) {
+    manifestSource = 'supabase';
+    return remote;
+  }
+  manifestSource = 'static';
+  try {
+    const response = await fetch(resolvePublicUrl('avatars/manifest.json'), { cache: 'no-cache' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = normalizeManifest(await response.json());
+    if (manifest) return manifest;
+    throw new Error('Manifest has no avatars');
   } catch (error) {
     console.warn('[lab] Could not load avatars/manifest.json; using the built-in default.', error);
     return FALLBACK_MANIFEST;
@@ -1394,6 +1445,7 @@ async function loadAvatar(): Promise<void> {
       controls,
       readyMs,
       avatar: avatarId,
+      manifestSource,
       avatars: avatarManifest.avatars.map((item) => ({
         id: item.id,
         label: item.label ?? item.id,

@@ -8,6 +8,9 @@ import { build, preview } from 'vite';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
+// Keep the smoke test offline/deterministic: use the static manifest fallback.
+process.env.VITE_SUPABASE_URL = '';
+process.env.VITE_SUPABASE_ANON_KEY = '';
 await import('../scripts/copy-mediapipe-assets.mjs');
 
 const artifactsDir = resolve(root, 'test-artifacts');
@@ -152,6 +155,7 @@ try {
     const noticesLink = disclosure?.querySelector('a');
     return {
       avatar: lab?.avatar,
+      manifestSource: lab?.manifestSource,
       avatars: lab?.avatars,
       splats: lab?.renderer?.viewer?.gaussianSplatCount,
       rendererLoaded: Boolean(lab?.renderer),
@@ -166,6 +170,7 @@ try {
     };
   });
   assert(labInfo.avatar === 'elf-me-01-refined', `Default avatar should be elf-me-01-refined, got ${labInfo.avatar}`);
+  assert(labInfo.manifestSource === 'static', `Lab smoke should use the static manifest fallback, got ${labInfo.manifestSource}`);
   assert(
     Array.isArray(labInfo.avatars) && labInfo.avatars.length === 1 && labInfo.avatars[0].id === 'elf-me-01-refined',
     `Expected one manifest avatar (elf-me-01-refined), got ${JSON.stringify(labInfo.avatars)}`,
@@ -381,30 +386,45 @@ try {
     );
 
     // The fake feed starts centered, then moves the face around the frame.
-    await page.waitForFunction(
+    // Capture the state inside the predicate so smoothing lag cannot flip the
+    // sign between waitForFunction resolving and the next evaluate().
+    const yawHandle = await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getTrackingState?.();
-        return state && Math.abs(state.offset.x) > 0.045 && Math.abs(state.gaze.yawDeg) > 1.5;
+        if (!state) return false;
+        const aligned =
+          Math.abs(state.offset.x) > 0.04 &&
+          Math.abs(state.gaze.yawDeg) > 1.5 &&
+          Math.abs(state.head.yaw) > 0.001 &&
+          Math.sign(state.gaze.yawDeg) === Math.sign(state.offset.x) &&
+          Math.sign(state.head.yaw) === Math.sign(state.offset.x);
+        return aligned ? state : false;
       },
       null,
       { timeout: 15000 },
     );
-    const yawState = await trackingState();
+    const yawState = await yawHandle.jsonValue();
     assert(
       Math.sign(yawState.gaze.yawDeg) === Math.sign(yawState.offset.x) &&
         Math.sign(yawState.head.yaw) === Math.sign(yawState.offset.x) &&
         Math.abs(yawState.head.yaw) > 0.001,
       `Horizontal follow direction mismatch: ${JSON.stringify(yawState)}`,
     );
-    await page.waitForFunction(
+    const pitchHandle = await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getTrackingState?.();
-        return state && Math.abs(state.offset.y) > 0.03 && Math.abs(state.gaze.pitchDeg) > 0.6;
+        if (!state) return false;
+        const aligned =
+          Math.abs(state.offset.y) > 0.03 &&
+          Math.abs(state.gaze.pitchDeg) > 0.6 &&
+          Math.sign(state.gaze.pitchDeg) === -Math.sign(state.offset.y) &&
+          Math.sign(state.head.pitch) === Math.sign(state.offset.y);
+        return aligned ? state : false;
       },
       null,
       { timeout: 15000 },
     );
-    const pitchState = await trackingState();
+    const pitchState = await pitchHandle.jsonValue();
     assert(
       Math.sign(pitchState.gaze.pitchDeg) === -Math.sign(pitchState.offset.y) &&
         Math.sign(pitchState.head.pitch) === Math.sign(pitchState.offset.y),

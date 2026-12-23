@@ -12,6 +12,9 @@ process.chdir(root);
 
 const BASE = '/avatar-studio/';
 process.env.PAGES_BASE = BASE;
+// Exercise the Supabase manifest path with a mocked RPC response.
+process.env.VITE_SUPABASE_URL = 'https://test.supabase.co';
+process.env.VITE_SUPABASE_ANON_KEY = 'test-publishable-key';
 const distPages = resolve(root, 'dist-pages');
 const artifactsDir = resolve(root, 'test-artifacts');
 mkdirSync(artifactsDir, { recursive: true });
@@ -143,7 +146,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -173,6 +176,25 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     permissions: ['camera'],
+  });
+  let supabaseManifestRequests = 0;
+  await context.route('https://test.supabase.co/rest/v1/rpc/get_avatar_manifest', async (route) => {
+    supabaseManifestRequests += 1;
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        default: 'elf-me-01-refined',
+        avatars: [
+          {
+            id: 'elf-me-01-refined',
+            label: 'Elf me 01',
+            subtitle: 'LAM-20K · remote manifest · 20,018 Gaussians · 4.1 MB ZIP',
+            url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+          },
+        ],
+      }),
+    });
   });
   const page = await context.newPage();
   const requests = [];
@@ -204,6 +226,7 @@ try {
     const disclosure = document.querySelector('.lab-disclosure');
     return {
       avatar: lab?.avatar,
+      manifestSource: lab?.manifestSource,
       avatars: lab?.avatars,
       splats: lab?.renderer?.viewer?.gaussianSplatCount,
       watermark: watermark?.textContent?.trim() ?? '',
@@ -213,7 +236,9 @@ try {
     };
   });
   assert(info.avatar === 'elf-me-01-refined' && info.splats === 20018, `Pages avatar failed to load: ${JSON.stringify(info)}`);
-  assert(info.subtitle.includes('LAM-20K'), `Unexpected subtitle: ${info.subtitle}`);
+  assert(info.manifestSource === 'supabase', `Pages lab should load the Supabase manifest, got ${info.manifestSource}`);
+  assert(supabaseManifestRequests >= 1, 'Supabase manifest RPC was not requested.');
+  assert(info.subtitle.includes('LAM-20K') && info.subtitle.includes('remote manifest'), `Unexpected subtitle: ${info.subtitle}`);
   assert(Array.isArray(info.avatars) && info.avatars.length === 1, `Unexpected manifest avatars: ${JSON.stringify(info.avatars)}`);
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
@@ -250,19 +275,57 @@ try {
     );
   }
 
+  // Admin page must load under the Pages base path (login form when Supabase
+  // env vars are present, setup message otherwise) and must not expose the app
+  // shell before authentication.
+  const adminPage = await context.newPage();
+  adminPage.on('pageerror', (error) => pageErrors.push(`[admin] ${error.message}`));
+  adminPage.on('console', (message) => {
+    if (message.type() !== 'error') return;
+    const text = message.text();
+    if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+    consoleErrors.push(`[admin] ${text}`);
+  });
+  adminPage.on('requestfailed', (request) => failedRequests.push(`[admin] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`));
+  adminPage.on('response', (response) => {
+    if (response.status() >= 400) badResponses.push(`[admin] ${response.status()} ${response.url()}`);
+  });
+  await adminPage.goto(`${origin}${BASE}admin.html`, { waitUntil: 'domcontentloaded' });
+  await adminPage.waitForFunction(
+    () => {
+      const login = document.getElementById('admin-login');
+      const missing = document.getElementById('admin-config-missing');
+      return Boolean((login && !login.hidden) || (missing && !missing.hidden));
+    },
+    null,
+    { timeout: 15000 },
+  );
+  const adminInfo = await adminPage.evaluate(() => ({
+    title: document.title,
+    loginVisible: !document.getElementById('admin-login')?.hidden,
+    configMissingVisible: !document.getElementById('admin-config-missing')?.hidden,
+    appHidden: document.getElementById('admin-app')?.hidden === true,
+    hasEmailInput: Boolean(document.getElementById('admin-email')),
+  }));
+  assert(adminInfo.title.includes('Admin'), `Unexpected admin title: ${adminInfo.title}`);
+  assert(adminInfo.appHidden, 'Admin app shell should be hidden before authentication.');
+  assert(adminInfo.hasEmailInput, 'Admin magic-link email input is missing.');
+  assert(adminInfo.loginVisible, `Admin page should show magic-link login with test Supabase config: ${JSON.stringify(adminInfo)}`);
+  await adminPage.screenshot({ path: join(artifactsDir, 'lab-admin.png') });
+  await adminPage.close();
+
   const wrongBase = requests.filter((path) => !path.startsWith(BASE));
   assert(wrongBase.length === 0, `Requests escaped the Pages base path: ${wrongBase.join(', ')}`);
   assert(requests.some((path) => path === `${BASE}mediapipe/wasm/vision_wasm_internal.wasm`), 'MediaPipe WASM was not requested from the subpath.');
   assert(requests.some((path) => path === `${BASE}models/face_landmarker.task`), 'Face landmarker model was not requested from the subpath.');
-  assert(requests.some((path) => path === `${BASE}avatars/manifest.json`), 'Avatar manifest was not requested from the subpath.');
-  assert(requests.some((path) => path === `${BASE}avatars/elf-me-01-refined.zip`), 'Default avatar ZIP was not requested from the subpath.');
+  assert(requests.some((path) => path === `${BASE}avatars/elf-me-01-refined.zip`), `Default avatar ZIP was not requested from the subpath. Requests: ${requests.join(', ')}`);
 
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin page, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);
