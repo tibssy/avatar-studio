@@ -5,7 +5,8 @@
 **Gaussian Avatar Live** (topbar: **Avatar Live**) is a lightweight, orbitable **3D Gaussian head
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
 ZIP, 52 ARKit blendshapes, live camera **face-position following** (eyes + slight head movement,
-with Recenter), manual idle/smile/talk/blink controls, orbit/zoom, mobile layout, and an
+with Recenter), manual idle/smile/talk/blink controls, head-turn drag + wheel zoom (camera/body stay
+stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
@@ -72,8 +73,11 @@ through the static manifest:
 3. Re-run `pnpm test` and deploy.
 
 The runtime needs `{ default, avatars: [{ id, label, url, subtitle, background?, lighting? }] }`
-where `background` is `{ "mode": "studio" }` or `{ "mode": "gradient", "from": "#...", "to": "#..." }`
-and `lighting` is `{ color, intensity, brightness, x, y, z }`. It first asks
+where `background` is `{ "mode": "studio" }`, `{ "mode": "gradient", "from": "#...", "to": "#..." }`
+or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius": 16, "blur": 10, "margin": 0 } }`,
+`lighting` is `{ color, intensity, brightness, x, y, z }`, and optional `transform` is
+`{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll } }` (positions in scene metres,
+orientation in degrees, applied around the head centre). It first asks
 Supabase for the published manifest (`get_avatar_manifest` RPC) and falls back to the static
 `public/avatars/manifest.json` when Supabase is not configured, empty, or unreachable. Absolute
 `https://` URLs are accepted for `url`, so avatar ZIPs can live in Supabase Storage or any CDN.
@@ -86,9 +90,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
   (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
   after upload/editor save), an **editable-in-place name** (and subtitle), two separate edit actions:
-  - **Scene** icon → `/scene-editor.html?avatar=<id>` — lightweight background & lighting editor that
-    previews the avatar through the real lab renderer (streams the ZIP for display only; no ZIP
-    extraction or editable splat mesh);
+  - **Scene** icon → `/scene-editor.html?avatar=<id>` — lightweight scene editor for background,
+    lighting and **avatar position / size / orientation** that previews through the real lab
+    renderer (streams the ZIP for display only; no ZIP extraction or editable splat mesh);
   - **Sculpt avatar** icon → `/editor.html?avatar=<id>` — full splat sculpt editor;
   plus a **favorite star** (multiple avatars can be favorites — stored as `is_favorite`, exposed as
   `favorite` in the manifest for a future favorites shelf), a **default** icon, and open-in-Avatar-Live,
@@ -99,7 +103,8 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   presets**: Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the
   public `backgrounds` bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin)
   that fade the image edges to transparency like the avatar's Gaussian splat silhouette — plus light
-  color, brightness, intensity and X/Y/Z position;
+  color, brightness, intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene
+  metres), **size** (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre;
 - open the **avatar sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin card) to
   edit existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
@@ -121,11 +126,11 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 Setup (already applied to the `avatar-studio` project, documented for reproductions):
 
 1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql`,
-   `0002_avatar_appearance.sql` and `0003_avatar_favorites_backgrounds_thumbnails.sql` in the SQL
-   Editor (in order). They create `public.avatars` (including `background`/`lighting` JSONB presets,
-   `is_favorite` and `thumbnail_url`), `public.admins`, RLS policies, the `get_avatar_manifest()`
-   and `set_default_avatar()` RPCs, and the public `avatars`, `backgrounds` and `thumbnails` storage
-   buckets with admin-only writes.
+   `0002_avatar_appearance.sql`, `0003_avatar_favorites_backgrounds_thumbnails.sql` and
+   `0004_avatar_transform.sql` in the SQL Editor (in order). They create `public.avatars` (including
+   `background`/`lighting`/`transform` JSONB presets, `is_favorite` and `thumbnail_url`),
+   `public.admins`, RLS policies, the `get_avatar_manifest()` and `set_default_avatar()` RPCs, and
+   the public `avatars`, `backgrounds` and `thumbnails` storage buckets with admin-only writes.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -164,7 +169,8 @@ pnpm test           # public app + Pages + editor smoke tests (headless Chromium
 ```
 
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
-expressions, orbit, absence of main-page scene editing controls, fake-camera face-position following (moving-face feed +
+expressions, head-turn drag with fixed camera/body, wheel zoom/reset, absence of main-page scene
+editing controls, fake-camera face-position following (moving-face feed +
 direction signs + Recenter) and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
 lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
@@ -222,7 +228,7 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 gaussian-lab.html              Gaussian Avatar Live public page (topbar: Avatar Live; built as Pages index.html)
 admin.html                     Gaussian Avatar Studio page (magic link, uploads, cards, manifest editing)
 editor.html                    Studio avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
-scene-editor.html              Studio scene editor (background/lighting presets on the lab renderer; no ZIP extraction)
+scene-editor.html              Studio scene editor (background/lighting/avatar transform on the lab renderer; no ZIP extraction)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle
@@ -239,6 +245,7 @@ src/
   scene-editor.ts              lightweight admin scene editor (embedded lab preview, background/lighting save, image upload)
   scene-editor.css
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
+  avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor/scene editor
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
@@ -259,6 +266,7 @@ tests/
 supabase/migrations/0001_avatars.sql  Supabase schema, RLS, RPCs, storage bucket
 supabase/migrations/0002_avatar_appearance.sql  per-avatar background/lighting presets
 supabase/migrations/0003_avatar_favorites_backgrounds_thumbnails.sql  favorites, thumbnails, background image bucket
+supabase/migrations/0004_avatar_transform.sql  per-avatar position/size/orientation transform + manifest field
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)

@@ -6,8 +6,10 @@ import {
 } from '@myned-ai/gsplat-flame-avatar-renderer';
 import {
   CanvasTexture,
+  Euler,
   Group,
   LinearFilter,
+  Quaternion,
   SRGBColorSpace,
   PerspectiveCamera,
   Vector3,
@@ -22,6 +24,12 @@ import {
   renderBackgroundImageLayer,
   type GhostEdgeSettings,
 } from './backgroundGhost';
+import {
+  AVATAR_TRANSFORM_DEFAULTS,
+  cloneAvatarTransform,
+  normalizeAvatarTransform,
+  type AvatarTransform,
+} from './avatarTransform';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -52,6 +60,7 @@ interface AvatarManifestEntry {
   subtitle: string;
   background?: AvatarBackgroundPreset;
   lighting?: AvatarLightingPreset;
+  transform?: AvatarTransform;
 }
 
 interface AvatarManifest {
@@ -127,6 +136,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   if (typeof raw.id !== 'string' || typeof raw.url !== 'string' || typeof raw.subtitle !== 'string') return null;
   const background = normalizeBackgroundPreset(raw.background);
   const lighting = normalizeLightingPreset(raw.lighting);
+  const transform = normalizeAvatarTransform(raw.transform);
   return {
     id: raw.id,
     label: typeof raw.label === 'string' ? raw.label : undefined,
@@ -134,6 +144,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     subtitle: raw.subtitle,
     ...(background ? { background } : {}),
     ...(lighting ? { lighting } : {}),
+    ...(transform ? { transform } : {}),
   };
 }
 
@@ -230,6 +241,11 @@ const GAZE_MAX_PITCH_DEG = 12;
 const HEAD_FOLLOW_YAW = 0.11;
 const HEAD_FOLLOW_PITCH = 0.07;
 const FOLLOW_SMOOTHING = 8;
+const MANUAL_HEAD_YAW_MAX = 0.55;
+const MANUAL_HEAD_PITCH_MAX = 0.34;
+const HEAD_DRAG_YAW_PER_PX = 0.0045;
+const HEAD_DRAG_PITCH_PER_PX = 0.0035;
+const MANUAL_HEAD_SMOOTHING = 12;
 
 /* ------------------------------------------------------------------- types */
 
@@ -249,7 +265,12 @@ interface ViewerLike {
   threeScene: Scene;
   sceneRevealMode: SceneRevealMode;
   splatMesh?: {
+    position: Vector3;
+    quaternion: Quaternion;
+    scale: Vector3;
+    updateMatrixWorld?: (force?: boolean) => void;
     updateVisibleRegionFadeDistance?: (mode: SceneRevealMode) => void;
+    updateTransforms?: () => void;
     material?: SplatMaterialLike;
   };
   gaussianSplatCount?: number;
@@ -421,6 +442,11 @@ let followGazePitch = 0;
 let followHeadYaw = 0;
 let followHeadPitch = 0;
 let recenterNoticeUntil = 0;
+let manualHeadYaw = 0;
+let manualHeadPitch = 0;
+let manualHeadYawTarget = 0;
+let manualHeadPitchTarget = 0;
+let avatarTransform: AvatarTransform = cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
 
 let animStart = performance.now();
 let lastFrameAt = animStart;
@@ -858,9 +884,13 @@ function updateAnimation(now: number): void {
   followHeadYaw += (targetHeadYaw - followHeadYaw) * followBlend;
   followHeadPitch += (targetHeadPitch - followHeadPitch) * followBlend;
 
-  // 5) Neck / head pose.
-  let yaw = followHeadYaw;
-  let pitch = followHeadPitch;
+  // 5) Neck / head pose: camera face-follow + manual drag (main page), with
+  // most of the turn applied to the head bone so the body stays stationary.
+  const headBlend = 1 - Math.exp(-dt * MANUAL_HEAD_SMOOTHING);
+  manualHeadYaw += (manualHeadYawTarget - manualHeadYaw) * headBlend;
+  manualHeadPitch += (manualHeadPitchTarget - manualHeadPitch) * headBlend;
+  let yaw = followHeadYaw + manualHeadYaw;
+  let pitch = followHeadPitch + manualHeadPitch;
   let roll = 0;
   if (idleMotion) {
     yaw += Math.sin(t * 0.55) * 0.03 + Math.sin(t * 1.27 + 1.1) * 0.01;
@@ -875,12 +905,12 @@ function updateAnimation(now: number): void {
   pitch = clamp(pitch, -0.42, 0.42);
   roll = clamp(roll, -0.3, 0.3);
   neckPose = {
-    neckLower: [pitch * 0.34, yaw * 0.34, roll * 0.3],
-    neckUpper: [pitch * 0.34, yaw * 0.34, roll * 0.3],
-    head: [pitch * 0.32, yaw * 0.32, roll * 0.4],
+    neckLower: [pitch * 0.16, yaw * 0.16, roll * 0.1],
+    neckUpper: [pitch * 0.22, yaw * 0.22, roll * 0.15],
+    head: [pitch * 0.62, yaw * 0.62, roll * 0.75],
   };
 
-  // 6) Camera orbit damping.
+  // 6) Camera damping (main page: fixed camera with wheel zoom only).
   controls?.update();
   recenterBtn.disabled = !cameraOn || !trackingReady;
 
@@ -918,7 +948,7 @@ function updateAnimation(now: number): void {
       const bits: string[] = ['Idle motion ' + (idleMotion ? 'on' : 'off')];
       if (smiling) bits.push('smiling');
       if (talking) bits.push('talking');
-      bits.push('drag to orbit · start camera to follow your face');
+      bits.push(`${EMBEDDED ? 'drag to orbit' : 'drag to turn head'} · scroll to zoom · start camera to follow your face`);
       text = bits.join(' · ');
     }
     if (statusEl.textContent !== text) statusEl.textContent = text;
@@ -1232,7 +1262,90 @@ function applyLighting(): void {
   }
 }
 
+function applyAvatarTransform(transform: AvatarTransform): void {
+  avatarTransform = cloneAvatarTransform(transform);
+  const splatMesh = viewer?.splatMesh;
+  if (!splatMesh) return;
+
+  const scale = avatarTransform.scale;
+  const quaternion = new Quaternion().setFromEuler(
+    new Euler(
+      (avatarTransform.orientation.pitch * Math.PI) / 180,
+      (avatarTransform.orientation.yaw * Math.PI) / 180,
+      (avatarTransform.orientation.roll * Math.PI) / 180,
+      'YXZ',
+    ),
+  );
+  // Rotate/scale around the head centre so the avatar stays anchored to the
+  // framing while position offsets move it in world space. The renderer bakes
+  // splat centers in texture space and applies the SplatMesh model matrix in
+  // the vertex shader, so transforming the mesh moves the whole avatar.
+  const pivot = HEAD_CENTER;
+  const scaledPivot = pivot.clone().multiplyScalar(scale).applyQuaternion(quaternion);
+  const meshPosition = new Vector3(
+    pivot.x + avatarTransform.position.x - scaledPivot.x,
+    pivot.y + avatarTransform.position.y - scaledPivot.y,
+    pivot.z + avatarTransform.position.z - scaledPivot.z,
+  );
+  splatMesh.position.copy(meshPosition);
+  splatMesh.quaternion.copy(quaternion);
+  splatMesh.scale.setScalar(scale);
+  splatMesh.updateMatrixWorld?.(true);
+  splatMesh.updateTransforms?.();
+}
+
+function bindHeadDrag(canvas: HTMLCanvasElement): void {
+  let pointerId: number | null = null;
+  let lastX = 0;
+  let lastY = 0;
+  canvas.addEventListener('pointerdown', (event) => {
+    if (pointerId !== null) return;
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    pointerId = event.pointerId;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    try {
+      canvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Pointer capture is best-effort.
+    }
+  });
+  canvas.addEventListener('pointermove', (event) => {
+    if (event.pointerId !== pointerId) return;
+    const dx = event.clientX - lastX;
+    const dy = event.clientY - lastY;
+    lastX = event.clientX;
+    lastY = event.clientY;
+    manualHeadYawTarget = clamp(
+      manualHeadYawTarget + dx * HEAD_DRAG_YAW_PER_PX,
+      -MANUAL_HEAD_YAW_MAX,
+      MANUAL_HEAD_YAW_MAX,
+    );
+    manualHeadPitchTarget = clamp(
+      manualHeadPitchTarget + dy * HEAD_DRAG_PITCH_PER_PX,
+      -MANUAL_HEAD_PITCH_MAX,
+      MANUAL_HEAD_PITCH_MAX,
+    );
+  });
+  const endDrag = (event: PointerEvent): void => {
+    if (event.pointerId !== pointerId) return;
+    pointerId = null;
+    try {
+      if (canvas.hasPointerCapture(event.pointerId)) canvas.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore stale capture state.
+    }
+  };
+  canvas.addEventListener('pointerup', endDrag);
+  canvas.addEventListener('pointercancel', endDrag);
+  canvas.addEventListener('lostpointercapture', endDrag);
+}
+
 function resetView(): void {
+  manualHeadYawTarget = 0;
+  manualHeadPitchTarget = 0;
+  manualHeadYaw = 0;
+  manualHeadPitch = 0;
   if (!viewer || !controls) return;
   viewer.camera.position.copy(HOME_POSITION);
   controls.target.copy(HOME_TARGET);
@@ -1256,6 +1369,9 @@ function configureScene(): void {
   controls.enableDamping = true;
   controls.dampingFactor = 0.08;
   controls.enablePan = false;
+  // Public page: fixed body/camera; dragging turns the head only. The embedded
+  // Studio scene preview keeps orbit controls for inspecting the avatar.
+  controls.enableRotate = EMBEDDED;
   controls.rotateSpeed = 0.62;
   controls.zoomSpeed = 0.75;
   controls.minDistance = PORTRAIT_VIEW ? 0.48 : 0.34;
@@ -1267,6 +1383,7 @@ function configureScene(): void {
   controls.target.copy(HOME_TARGET);
   viewer.camera.position.copy(HOME_POSITION);
   controls.update();
+  if (!EMBEDDED) bindHeadDrag(canvas);
   installDynamicLighting();
 
   const count = viewer.gaussianSplatCount ?? 0;
@@ -1394,6 +1511,7 @@ async function loadAvatar(): Promise<void> {
     });
 
     configureScene();
+    applyAvatarTransform(avatar.transform ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS));
     renderer.render();
     animStart = performance.now();
     lastFrameAt = animStart;
@@ -1442,9 +1560,23 @@ async function loadAvatar(): Promise<void> {
         url: resolvePublicUrl(item.url),
         background: item.background ?? null,
         lighting: item.lighting ?? null,
+        transform: item.transform ?? null,
       })),
       getExpressionData: () => ({ ...currentWeights }),
       getNeckPose: () => neckPose,
+      getHeadRotation: () => ({
+        yaw: manualHeadYaw,
+        pitch: manualHeadPitch,
+        targetYaw: manualHeadYawTarget,
+        targetPitch: manualHeadPitchTarget,
+      }),
+      getAvatarTransform: () => cloneAvatarTransform(avatarTransform),
+      setAvatarTransform: (transform: unknown) => {
+        const normalized = normalizeAvatarTransform(transform);
+        if (!normalized) return null;
+        applyAvatarTransform(normalized);
+        return cloneAvatarTransform(avatarTransform);
+      },
       isTracking: () => cameraOn && trackingFace && trackingReady,
       recenterTracking,
       getTrackingState: () => ({

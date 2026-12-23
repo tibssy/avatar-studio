@@ -193,6 +193,11 @@ try {
             url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
             background: { mode: 'gradient', from: '#052e2b', to: '#0ea5e9' },
             lighting: { color: '#ffb36b', intensity: 0.6, brightness: 1.1, x: 70, y: 30, z: 75 },
+            transform: {
+              position: { x: 0.12, y: -0.04, z: 0 },
+              scale: 0.9,
+              orientation: { yaw: 12, pitch: 0, roll: 0 },
+            },
           },
         ],
       }),
@@ -241,6 +246,7 @@ try {
       splats: lab?.renderer?.viewer?.gaussianSplatCount,
       background: lab?.getBackground(),
       lighting: lab?.getLighting(),
+      transform: lab?.getAvatarTransform?.(),
       watermark: watermark?.textContent?.trim() ?? '',
       watermarkVisible: Boolean(watermark && !watermark.hidden && watermark.getBoundingClientRect().width > 0),
       disclosureVisible: Boolean(disclosure && disclosure.getBoundingClientRect().width > 0),
@@ -269,6 +275,16 @@ try {
       Math.round(info.lighting.z) === 75 &&
       info.lighting.shaderLighting === true,
     `Avatar lighting preset was not applied: ${JSON.stringify(info.lighting)}`,
+  );
+  assert(
+    info.transform?.position?.x === 0.12 &&
+      info.transform?.position?.y === -0.04 &&
+      info.transform?.position?.z === 0 &&
+      info.transform?.scale === 0.9 &&
+      info.transform?.orientation?.yaw === 12 &&
+      info.transform?.orientation?.pitch === 0 &&
+      info.transform?.orientation?.roll === 0,
+    `Avatar transform preset was not applied: ${JSON.stringify(info.transform)}`,
   );
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
@@ -371,6 +387,11 @@ try {
       thumbnail_url: `${origin}${BASE}favicon.svg`,
       background: { mode: 'studio' },
       lighting: { color: '#fff4e6', intensity: 0.28, brightness: 1.0, x: 32, y: 22, z: 68 },
+      transform: {
+        position: { x: 0, y: 0, z: 0 },
+        scale: 1,
+        orientation: { yaw: 0, pitch: 0, roll: 0 },
+      },
     },
   ];
   const adminPatches = [];
@@ -603,6 +624,36 @@ try {
     null,
     { timeout: 15000 },
   );
+  await scenePage.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('sc-tr-x', '0.18');
+    set('sc-tr-y', '-0.07');
+    set('sc-tr-z', '0.05');
+    set('sc-tr-scale', '0.85');
+    set('sc-tr-yaw', '25');
+    set('sc-tr-pitch', '6');
+    set('sc-tr-roll', '-4');
+  });
+  await scenePage.waitForFunction(
+    () => {
+      const s = window.__sceneEditor?.getState();
+      return (
+        s?.previewTransform?.position?.x === 0.18 &&
+        s.previewTransform?.position?.y === -0.07 &&
+        s.previewTransform?.position?.z === 0.05 &&
+        s.previewTransform?.scale === 0.85 &&
+        s.previewTransform?.orientation?.yaw === 25 &&
+        s.previewTransform?.orientation?.pitch === 6 &&
+        s.previewTransform?.orientation?.roll === -4
+      );
+    },
+    null,
+    { timeout: 10000 },
+  );
   await scenePage.screenshot({ path: join(artifactsDir, 'lab-admin-scene-editor.png') });
   await scenePage.click('#sc-save');
   await scenePage.waitForFunction(
@@ -626,7 +677,14 @@ try {
       scenePatch.body.lighting?.color?.toLowerCase() === '#ffb36b' &&
       Math.abs(scenePatch.body.lighting?.intensity - 0.6) < 0.01 &&
       Math.abs(scenePatch.body.lighting?.brightness - 1.1) < 0.01 &&
-      Math.round(scenePatch.body.lighting?.x) === 70,
+      Math.round(scenePatch.body.lighting?.x) === 70 &&
+      scenePatch.body.transform?.position?.x === 0.18 &&
+      scenePatch.body.transform?.position?.y === -0.07 &&
+      scenePatch.body.transform?.position?.z === 0.05 &&
+      scenePatch.body.transform?.scale === 0.85 &&
+      scenePatch.body.transform?.orientation?.yaw === 25 &&
+      scenePatch.body.transform?.orientation?.pitch === 6 &&
+      scenePatch.body.transform?.orientation?.roll === -4,
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

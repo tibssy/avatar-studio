@@ -240,7 +240,8 @@ try {
     { timeout: 8000 },
   );
 
-  // 5. Orbit drag + wheel zoom + reset view.
+  // 5. Drag turns only the head (camera/body stay stationary); wheel zoom and
+  // Reset view still work.
   const cameraState = () => page.evaluate(() => {
     const viewer = window.__gaussianLab.renderer.viewer;
     return {
@@ -248,29 +249,76 @@ try {
       target: window.__gaussianLab.controls.target.toArray(),
     };
   });
-  const beforeOrbit = await cameraState();
+  const beforeDrag = await cameraState();
+  const headBefore = await page.evaluate(() => window.__gaussianLab.getHeadRotation());
   await page.mouse.move(640, 360);
   await page.mouse.down();
-  await page.mouse.move(790, 360, { steps: 12 });
+  await page.mouse.move(790, 410, { steps: 12 });
   await page.mouse.up();
-  await page.waitForTimeout(900);
-  const afterOrbit = await cameraState();
-  assert(
-    Math.abs(afterOrbit.position[0] - beforeOrbit.position[0]) > 0.08,
-    `Orbit drag did not move the camera: ${JSON.stringify(afterOrbit.position)}`,
+  await page.waitForFunction(
+    () => {
+      const head = window.__gaussianLab?.getHeadRotation?.();
+      return head && head.targetYaw > 0.3 && head.targetPitch > 0.08;
+    },
+    null,
+    { timeout: 5000 },
   );
+  await page.waitForFunction(
+    () => {
+      const pose = window.__gaussianLab?.getNeckPose?.();
+      return pose && pose.head && pose.head[1] > 0.14;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const afterDrag = await cameraState();
+  const headAfter = await page.evaluate(() => ({
+    rotation: window.__gaussianLab.getHeadRotation(),
+    pose: window.__gaussianLab.getNeckPose(),
+  }));
+  assert(
+    Math.abs(headBefore.yaw) < 0.001 && Math.abs(headBefore.pitch) < 0.001,
+    `Head should start neutral before drag: ${JSON.stringify(headBefore)}`,
+  );
+  assert(
+    Math.abs(afterDrag.position[0] - beforeDrag.position[0]) < 0.002 &&
+      Math.abs(afterDrag.position[1] - beforeDrag.position[1]) < 0.002 &&
+      Math.abs(afterDrag.position[2] - beforeDrag.position[2]) < 0.002,
+    `Dragging on the main page must keep the camera/body stationary: ${JSON.stringify({ beforeDrag, afterDrag })}`,
+  );
+  assert(
+    Math.abs(afterDrag.target[0] - beforeDrag.target[0]) < 0.002 &&
+      Math.abs(afterDrag.target[1] - beforeDrag.target[1]) < 0.002 &&
+      Math.abs(afterDrag.target[2] - beforeDrag.target[2]) < 0.002,
+    `Head drag should not orbit the camera target: ${JSON.stringify({ beforeDrag, afterDrag })}`,
+  );
+  assert(
+    headAfter.rotation.yaw > 0.2 && headAfter.rotation.pitch > 0.05,
+    `Head drag did not turn the head: ${JSON.stringify(headAfter.rotation)}`,
+  );
+  assert(
+    Array.isArray(headAfter.pose?.head) && headAfter.pose.head[1] > 0.14,
+    `Head drag did not drive the neck/head pose: ${JSON.stringify(headAfter.pose)}`,
+  );
+  await page.screenshot({ path: join(artifactsDir, 'lab-head-turn.png') });
+
   await page.mouse.move(640, 360);
   await page.mouse.wheel(0, -320);
   await page.waitForTimeout(700);
   const afterZoom = await cameraState();
-  assert(afterZoom.position[2] < afterOrbit.position[2] - 0.02, 'Wheel zoom did not move the camera closer.');
-  await page.screenshot({ path: join(artifactsDir, 'lab-orbit.png') });
+  assert(afterZoom.position[2] < beforeDrag.position[2] - 0.02, 'Wheel zoom did not move the camera closer.');
   await page.click('#lab-reset-btn');
-  await page.waitForTimeout(900);
+  await page.waitForTimeout(700);
   const afterReset = await cameraState();
+  const resetHead = await page.evaluate(() => window.__gaussianLab.getHeadRotation());
   assert(
     Math.abs(afterReset.position[0]) < 0.08 && Math.abs(afterReset.position[2] - 0.62) < 0.08,
     `Reset view did not restore the camera: ${JSON.stringify(afterReset.position)}`,
+  );
+  assert(
+    Math.abs(resetHead.yaw) < 0.01 && Math.abs(resetHead.pitch) < 0.01 &&
+      Math.abs(resetHead.targetYaw) < 0.01 && Math.abs(resetHead.targetPitch) < 0.01,
+    `Reset view did not reset the head turn: ${JSON.stringify(resetHead)}`,
   );
 
   // 6. Main page exposes avatar interaction only — no background/lighting
@@ -532,7 +580,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, orbit, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {

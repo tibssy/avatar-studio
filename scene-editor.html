@@ -77,8 +77,9 @@
             <section class="ed-panel">
               <h2>Scene editor</h2>
               <p class="ed-help">
-                Change the avatar's default background and lighting here. The live preview uses the lightweight lab renderer
-                (no ZIP extraction or editable splat mesh); use <strong>Sculpt avatar</strong> for splat edits.
+                Change the avatar's default background, lighting, position, size and orientation here. The live preview
+                uses the lightweight lab renderer (no ZIP extraction or editable splat mesh); use <strong>Sculpt avatar</strong>
+                for splat edits.
               </p>
             </section>
 
@@ -149,6 +150,24 @@
                 <label class="ed-mini-slider"><span>Z</span><input id="sc-light-z" type="range" min="0" max="100" step="1" value="68" /><output id="sc-light-z-out">68%</output></label>
               </div>
               <button id="sc-light-reset" class="ed-btn ed-btn-small" type="button">Reset lighting</button>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Avatar position, size &amp; orientation</h2>
+              <div class="ed-light-sliders">
+                <label class="ed-mini-slider"><span>Pos X</span><input id="sc-tr-x" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-x-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Pos Y</span><input id="sc-tr-y" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-y-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Pos Z</span><input id="sc-tr-z" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-z-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Size</span><input id="sc-tr-scale" type="range" min="0.3" max="2" step="0.01" value="1" /><output id="sc-tr-scale-out">100%</output></label>
+                <label class="ed-mini-slider"><span>Yaw</span><input id="sc-tr-yaw" type="range" min="-180" max="180" step="1" value="0" /><output id="sc-tr-yaw-out">0°</output></label>
+                <label class="ed-mini-slider"><span>Pitch</span><input id="sc-tr-pitch" type="range" min="-60" max="60" step="1" value="0" /><output id="sc-tr-pitch-out">0°</output></label>
+                <label class="ed-mini-slider"><span>Roll</span><input id="sc-tr-roll" type="range" min="-60" max="60" step="1" value="0" /><output id="sc-tr-roll-out">0°</output></label>
+              </div>
+              <button id="sc-tr-reset" class="ed-btn ed-btn-small" type="button">Reset transform</button>
+              <p class="ed-help">
+                Position offsets are in scene metres around the default framing. Size scales around the head centre and
+                orientation (yaw, pitch, roll) rotates the whole avatar around the head centre.
+              </p>
             </section>
           </aside>
         </section>

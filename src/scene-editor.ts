@@ -8,6 +8,13 @@ import {
   normalizeGhostEdges,
   type GhostEdgeSettings,
 } from './backgroundGhost';
+import {
+  AVATAR_TRANSFORM_DEFAULTS,
+  AVATAR_TRANSFORM_LIMITS,
+  cloneAvatarTransform,
+  normalizeAvatarTransform,
+  type AvatarTransform,
+} from './avatarTransform';
 import './editor.css';
 import './scene-editor.css';
 
@@ -37,6 +44,7 @@ interface AvatarRow {
   is_default: boolean;
   background?: unknown;
   lighting?: unknown;
+  transform?: unknown;
   thumbnail_url?: string | null;
 }
 
@@ -44,6 +52,8 @@ interface ScenePreviewLab {
   avatar?: string;
   renderer?: { viewer?: { gaussianSplatCount?: number } };
   setSceneAppearance?: (background: unknown, lighting: unknown) => Promise<unknown>;
+  setAvatarTransform?: (transform: unknown) => unknown;
+  getAvatarTransform?: () => unknown;
   getBackground?: () => unknown;
   getLighting?: () => unknown;
 }
@@ -125,6 +135,22 @@ const lightYOut = need<HTMLOutputElement>('sc-light-y-out');
 const lightZOut = need<HTMLOutputElement>('sc-light-z-out');
 const lightResetBtn = need<HTMLButtonElement>('sc-light-reset');
 
+const trXInput = need<HTMLInputElement>('sc-tr-x');
+const trYInput = need<HTMLInputElement>('sc-tr-y');
+const trZInput = need<HTMLInputElement>('sc-tr-z');
+const trScaleInput = need<HTMLInputElement>('sc-tr-scale');
+const trYawInput = need<HTMLInputElement>('sc-tr-yaw');
+const trPitchInput = need<HTMLInputElement>('sc-tr-pitch');
+const trRollInput = need<HTMLInputElement>('sc-tr-roll');
+const trXOut = need<HTMLOutputElement>('sc-tr-x-out');
+const trYOut = need<HTMLOutputElement>('sc-tr-y-out');
+const trZOut = need<HTMLOutputElement>('sc-tr-z-out');
+const trScaleOut = need<HTMLOutputElement>('sc-tr-scale-out');
+const trYawOut = need<HTMLOutputElement>('sc-tr-yaw-out');
+const trPitchOut = need<HTMLOutputElement>('sc-tr-pitch-out');
+const trRollOut = need<HTMLOutputElement>('sc-tr-roll-out');
+const trResetBtn = need<HTMLButtonElement>('sc-tr-reset');
+
 const params = new URLSearchParams(window.location.search);
 const avatarId = (params.get('avatar') ?? '').trim();
 
@@ -144,6 +170,7 @@ let saving = false;
 let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
 let ghostEdges: GhostEdgeSettings = { ...GHOST_EDGE_DEFAULTS };
 let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
+let transformPreset: AvatarTransform = cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
 let pendingBackgroundFile: File | null = null;
 let pendingBackgroundObjectUrl: string | null = null;
 let previewReady = false;
@@ -291,6 +318,25 @@ function updateAppearanceUI(): void {
   lightXOut.textContent = `${Math.round(lightingPreset.x)}%`;
   lightYOut.textContent = `${Math.round(lightingPreset.y)}%`;
   lightZOut.textContent = `${Math.round(lightingPreset.z)}%`;
+
+  updateTransformUI();
+}
+
+function updateTransformUI(): void {
+  if (document.activeElement !== trXInput) trXInput.value = String(transformPreset.position.x);
+  if (document.activeElement !== trYInput) trYInput.value = String(transformPreset.position.y);
+  if (document.activeElement !== trZInput) trZInput.value = String(transformPreset.position.z);
+  if (document.activeElement !== trScaleInput) trScaleInput.value = String(transformPreset.scale);
+  if (document.activeElement !== trYawInput) trYawInput.value = String(transformPreset.orientation.yaw);
+  if (document.activeElement !== trPitchInput) trPitchInput.value = String(transformPreset.orientation.pitch);
+  if (document.activeElement !== trRollInput) trRollInput.value = String(transformPreset.orientation.roll);
+  trXOut.textContent = `${transformPreset.position.x.toFixed(2)} m`;
+  trYOut.textContent = `${transformPreset.position.y.toFixed(2)} m`;
+  trZOut.textContent = `${transformPreset.position.z.toFixed(2)} m`;
+  trScaleOut.textContent = `${Math.round(transformPreset.scale * 100)}%`;
+  trYawOut.textContent = `${Math.round(transformPreset.orientation.yaw)}°`;
+  trPitchOut.textContent = `${Math.round(transformPreset.orientation.pitch)}°`;
+  trRollOut.textContent = `${Math.round(transformPreset.orientation.roll)}°`;
 }
 
 /* ----------------------------------------------------------------- preview */
@@ -332,6 +378,13 @@ function applyAppearanceToPreview(): void {
       previewErrorEl.textContent = `Preview could not apply the new look: ${previewError}`;
       previewErrorEl.hidden = false;
     });
+}
+
+function applyTransformToPreview(): void {
+  updateTransformUI();
+  if (!previewReady || !row) return;
+  const lab = getPreviewLab();
+  lab?.setAvatarTransform?.(cloneAvatarTransform(transformPreset));
 }
 
 function previewFrameSrc(id: string, url: string): string {
@@ -395,6 +448,7 @@ function loadPreview(): void {
           : 'Non-editable scene preview';
       updateSaveButton();
       applyAppearanceToPreview();
+      applyTransformToPreview();
       setMessage(`Scene preview ready · ${row.id}`);
     })
     .catch((error: unknown) => {
@@ -474,9 +528,11 @@ async function saveScene(): Promise<void> {
       backgroundToSave = { mode: 'studio' };
     }
 
+    const transformToSave = cloneAvatarTransform(transformPreset);
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
       lighting: { ...lightingPreset },
+      transform: transformToSave,
     };
 
     setMessage('Saving avatar settings…');
@@ -484,10 +540,13 @@ async function saveScene(): Promise<void> {
     if (error) throw error;
     row.background = backgroundToSave;
     row.lighting = { ...lightingPreset };
+    row.transform = transformToSave;
     backgroundPreset = { ...backgroundToSave };
+    transformPreset = cloneAvatarTransform(transformToSave);
     clearPendingBackground();
     applyAppearanceToPreview();
-    setMessage('Saved background & lighting.');
+    applyTransformToPreview();
+    setMessage('Saved background, lighting & transform.');
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[scene-editor] save failed', error);
@@ -533,6 +592,7 @@ async function loadScene(): Promise<void> {
       ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
       : { ...GHOST_EDGE_DEFAULTS };
     lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
+    transformPreset = normalizeAvatarTransform(row.transform) ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
     clearPendingBackground();
 
     subtitleEl.textContent = `${row.label} · ${row.id}`;
@@ -718,6 +778,86 @@ function bindEvents(): void {
     lightingPreset = { ...LIGHT_DEFAULTS };
     applyAppearanceToPreview();
   });
+
+  const bindTransformInput = (
+    input: HTMLInputElement,
+    min: number,
+    max: number,
+    fallback: number,
+    apply: (value: number) => void,
+  ): void => {
+    input.addEventListener('input', () => {
+      apply(clampNumber(input.value, min, max, fallback));
+      applyTransformToPreview();
+    });
+  };
+  bindTransformInput(
+    trXInput,
+    AVATAR_TRANSFORM_LIMITS.position.min,
+    AVATAR_TRANSFORM_LIMITS.position.max,
+    AVATAR_TRANSFORM_DEFAULTS.position.x,
+    (value) => {
+      transformPreset = { ...transformPreset, position: { ...transformPreset.position, x: value } };
+    },
+  );
+  bindTransformInput(
+    trYInput,
+    AVATAR_TRANSFORM_LIMITS.position.min,
+    AVATAR_TRANSFORM_LIMITS.position.max,
+    AVATAR_TRANSFORM_DEFAULTS.position.y,
+    (value) => {
+      transformPreset = { ...transformPreset, position: { ...transformPreset.position, y: value } };
+    },
+  );
+  bindTransformInput(
+    trZInput,
+    AVATAR_TRANSFORM_LIMITS.position.min,
+    AVATAR_TRANSFORM_LIMITS.position.max,
+    AVATAR_TRANSFORM_DEFAULTS.position.z,
+    (value) => {
+      transformPreset = { ...transformPreset, position: { ...transformPreset.position, z: value } };
+    },
+  );
+  bindTransformInput(
+    trScaleInput,
+    AVATAR_TRANSFORM_LIMITS.scale.min,
+    AVATAR_TRANSFORM_LIMITS.scale.max,
+    AVATAR_TRANSFORM_DEFAULTS.scale,
+    (value) => {
+      transformPreset = { ...transformPreset, scale: value };
+    },
+  );
+  bindTransformInput(
+    trYawInput,
+    AVATAR_TRANSFORM_LIMITS.yaw.min,
+    AVATAR_TRANSFORM_LIMITS.yaw.max,
+    AVATAR_TRANSFORM_DEFAULTS.orientation.yaw,
+    (value) => {
+      transformPreset = { ...transformPreset, orientation: { ...transformPreset.orientation, yaw: value } };
+    },
+  );
+  bindTransformInput(
+    trPitchInput,
+    AVATAR_TRANSFORM_LIMITS.pitch.min,
+    AVATAR_TRANSFORM_LIMITS.pitch.max,
+    AVATAR_TRANSFORM_DEFAULTS.orientation.pitch,
+    (value) => {
+      transformPreset = { ...transformPreset, orientation: { ...transformPreset.orientation, pitch: value } };
+    },
+  );
+  bindTransformInput(
+    trRollInput,
+    AVATAR_TRANSFORM_LIMITS.roll.min,
+    AVATAR_TRANSFORM_LIMITS.roll.max,
+    AVATAR_TRANSFORM_DEFAULTS.orientation.roll,
+    (value) => {
+      transformPreset = { ...transformPreset, orientation: { ...transformPreset.orientation, roll: value } };
+    },
+  );
+  trResetBtn.addEventListener('click', () => {
+    transformPreset = cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
+    applyTransformToPreview();
+  });
 }
 
 function exposeDebugApi(): void {
@@ -733,6 +873,8 @@ function exposeDebugApi(): void {
         background: backgroundPreset,
         ghost: ghostEdges,
         lighting: lightingPreset,
+        transform: cloneAvatarTransform(transformPreset),
+        previewTransform: lab?.getAvatarTransform?.() ?? null,
         hasPendingBackground: Boolean(pendingBackgroundFile),
         message: messageEl.textContent,
         previewReady,
