@@ -24,6 +24,7 @@ const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 
 type IconName =
   | 'edit'
+  | 'scene'
   | 'star'
   | 'starFilled'
   | 'default'
@@ -38,6 +39,7 @@ type IconName =
 function icon(name: IconName): string {
   const paths: Record<IconName, string> = {
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    scene: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
     star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z"/>',
     starFilled: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z" fill="currentColor"/>',
     default: '<circle cx="12" cy="12" r="9"/><path d="m8 12.2 2.6 2.6L16.2 9"/>',
@@ -190,7 +192,8 @@ function renderAvatars(): void {
               ${row.published ? '' : '<span class="admin-badge admin-badge-muted">Draft</span>'}
             </div>
             <div class="admin-card-overlay">
-              <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Edit 3D preview, background and lighting" aria-label="Edit ${label} in 3D preview">${icon('edit')}</a>
+              <a class="admin-icon-btn admin-icon-scene" href="./scene-editor.html?avatar=${idUrl}" title="Scene editor — background &amp; lighting" aria-label="Edit background and lighting for ${label}">${icon('scene')}</a>
+              <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Avatar sculpt editor — edit Gaussian splats" aria-label="Sculpt ${label} in the avatar editor">${icon('edit')}</a>
               <button class="admin-icon-btn admin-icon-favorite ${row.is_favorite ? 'is-active' : ''}" type="button" data-action="favorite" title="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${row.is_favorite}">${icon(row.is_favorite ? 'starFilled' : 'star')}</button>
               <button class="admin-icon-btn admin-icon-default ${row.is_default ? 'is-active' : ''}" type="button" data-action="default" title="${row.is_default ? 'Default avatar' : 'Set as default'}" aria-label="${row.is_default ? 'Default avatar' : 'Set as default'}" ${row.is_default ? 'disabled' : ''}>${icon('default')}</button>
             </div>

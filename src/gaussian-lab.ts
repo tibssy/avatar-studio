@@ -357,6 +357,8 @@ const lightZOut = need<HTMLOutputElement>('lab-light-z-val');
 const lightResetBtn = need<HTMLButtonElement>('lab-light-reset');
 
 const params = new URLSearchParams(window.location.search);
+const EMBEDDED = params.get('embed') === '1';
+if (EMBEDDED) root.classList.add('is-embedded');
 let avatarManifest: AvatarManifest = FALLBACK_MANIFEST;
 let avatarId = FALLBACK_MANIFEST.default;
 let avatar: AvatarManifestEntry = {
@@ -369,12 +371,30 @@ async function resolveAvatar(): Promise<void> {
   const manifest = await loadAvatarManifest();
   avatarManifest = manifest;
   const requestedId = params.get('avatar');
-  const entry =
-    manifest.avatars.find((item) => item.id === requestedId) ??
-    manifest.avatars.find((item) => item.id === manifest.default) ??
-    manifest.avatars[0];
-  avatarId = entry.id;
-  avatar = { ...entry, url: resolvePublicUrl(entry.url) };
+  const previewUrl = EMBEDDED ? params.get('previewUrl') : null;
+  if (previewUrl) {
+    // Admin scene editor: preview the exact row URL (including unpublished
+    // avatars) without requiring the avatar to be in the public manifest.
+    const matched = requestedId
+      ? manifest.avatars.find((item) => item.id === requestedId)
+      : undefined;
+    const id = requestedId || matched?.id || 'preview';
+    const base = matched ?? {
+      id,
+      label: id,
+      subtitle: 'Scene preview',
+      url: previewUrl,
+    };
+    avatarId = id;
+    avatar = { ...base, url: resolvePublicUrl(previewUrl) };
+  } else {
+    const entry =
+      manifest.avatars.find((item) => item.id === requestedId) ??
+      manifest.avatars.find((item) => item.id === manifest.default) ??
+      manifest.avatars[0];
+    avatarId = entry.id;
+    avatar = { ...entry, url: resolvePublicUrl(entry.url) };
+  }
   subtitle.textContent = avatar.subtitle;
   document.title = avatar.label ? `Gaussian Avatar Lab — ${avatar.label}` : 'Gaussian Avatar Lab — 3DGS';
 }
@@ -440,7 +460,9 @@ let backgroundTab: BackgroundMode = 'studio';
 let gradientFrom = '#0b1220';
 let gradientTo = '#1d4ed8';
 let uploadedImage: HTMLImageElement | null = null;
+let backgroundImageUrl = '';
 let presetGhostEdges: GhostEdgeSettings | null = null;
+let appearanceRequestToken = 0;
 let backgroundTexture: CanvasTexture | null = null;
 let backgroundRenderToken = 0;
 let backgroundRaf = 0;
@@ -944,7 +966,9 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
-    img.crossOrigin = 'anonymous';
+    // Blob/data URLs are already origin-clean; crossOrigin is only needed for
+    // remote presets (Supabase public objects send permissive CORS).
+    if (!/^(blob:|data:)/i.test(src)) img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Image could not be loaded.'));
     img.src = src;
@@ -956,9 +980,12 @@ async function applyPresetBackgroundImage(): Promise<void> {
   const bgParam = params.get('bg');
   if (bgParam === 'gradient' || bgParam === 'studio') return;
   if (background?.mode !== 'image' || !background.url) return;
+  const token = ++appearanceRequestToken;
   try {
     const image = await loadImageElement(background.url);
+    if (token !== appearanceRequestToken) return;
     uploadedImage = image;
+    backgroundImageUrl = background.url;
     presetGhostEdges = background.ghost ?? null;
     backgroundMode = 'image';
     backgroundTab = 'image';
@@ -967,13 +994,92 @@ async function applyPresetBackgroundImage(): Promise<void> {
       : 'Preset background image';
     void renderBackground();
   } catch (error) {
+    if (token !== appearanceRequestToken) return;
     console.warn('[lab] Preset background image could not be loaded; falling back to Studio.', error);
     uploadedImage = null;
+    backgroundImageUrl = '';
     presetGhostEdges = null;
     backgroundMode = 'studio';
     backgroundTab = 'studio';
     void renderBackground();
   }
+}
+
+/**
+ * Applies a live appearance preview from the admin scene editor (embedded
+ * iframe). Does not persist anything — only updates the current lab scene.
+ */
+async function setSceneAppearance(
+  background: AvatarBackgroundPreset | null,
+  lighting: AvatarLightingPreset | null,
+): Promise<void> {
+  const token = ++appearanceRequestToken;
+
+  if (lighting) {
+    const color = typeof lighting.color === 'string' && HEX_COLOR.test(lighting.color)
+      ? lighting.color.toLowerCase()
+      : LIGHT_DEFAULTS.color;
+    lightColor = color;
+    lightIntensity = Number.isFinite(Number(lighting.intensity))
+      ? clamp(Number(lighting.intensity), 0, 1)
+      : LIGHT_DEFAULTS.intensity;
+    lightBrightness = Number.isFinite(Number(lighting.brightness))
+      ? clamp(Number(lighting.brightness), 0.55, 1.6)
+      : LIGHT_DEFAULTS.brightness;
+    lightX = Number.isFinite(Number(lighting.x)) ? clamp(Number(lighting.x), 0, 100) : LIGHT_DEFAULTS.x;
+    lightY = Number.isFinite(Number(lighting.y)) ? clamp(Number(lighting.y), 0, 100) : LIGHT_DEFAULTS.y;
+    lightZ = Number.isFinite(Number(lighting.z)) ? clamp(Number(lighting.z), 0, 100) : LIGHT_DEFAULTS.z;
+  }
+  applyLighting();
+
+  if (background?.mode === 'gradient' && background.from && background.to) {
+    gradientFrom = HEX_COLOR.test(background.from) ? background.from.toLowerCase() : '#0b1220';
+    gradientTo = HEX_COLOR.test(background.to) ? background.to.toLowerCase() : '#1d4ed8';
+    presetGhostEdges = null;
+    backgroundMode = 'gradient';
+    backgroundTab = 'gradient';
+    await renderBackground();
+    updateBackgroundUI();
+    return;
+  }
+
+  if (background?.mode === 'image' && typeof background.url === 'string' && background.url) {
+    try {
+      let image = uploadedImage;
+      if (!image || backgroundImageUrl !== background.url) {
+        image = await loadImageElement(background.url);
+        if (token !== appearanceRequestToken) return;
+        uploadedImage = image;
+        backgroundImageUrl = background.url;
+      }
+      presetGhostEdges = normalizeGhostEdges(background.ghost);
+      backgroundMode = 'image';
+      backgroundTab = 'image';
+      bgFileName.textContent = presetGhostEdges?.enabled
+        ? 'Preset background image (ghost edges)'
+        : 'Preset background image';
+      await renderBackground();
+      updateBackgroundUI();
+    } catch (error) {
+      if (token !== appearanceRequestToken) return;
+      console.warn('[lab] Scene preview background could not be loaded; falling back to Studio.', error);
+      uploadedImage = null;
+      backgroundImageUrl = '';
+      presetGhostEdges = null;
+      backgroundMode = 'studio';
+      backgroundTab = 'studio';
+      await renderBackground();
+      updateBackgroundUI();
+    }
+    return;
+  }
+
+  // Studio (also used while the editor has Image selected but no file yet).
+  presetGhostEdges = null;
+  backgroundMode = 'studio';
+  backgroundTab = 'studio';
+  await renderBackground();
+  updateBackgroundUI();
 }
 
 function disposeBackgroundTexture(): void {
@@ -1153,11 +1259,14 @@ function bindBackgroundControls(): void {
       return;
     }
     const objectUrl = URL.createObjectURL(file);
+    const token = ++appearanceRequestToken;
     void loadImageElement(objectUrl)
       .then((img) => {
-        uploadedImage = img;
-        presetGhostEdges = null;
         URL.revokeObjectURL(objectUrl);
+        if (token !== appearanceRequestToken) return;
+        uploadedImage = img;
+        backgroundImageUrl = '';
+        presetGhostEdges = null;
         bgFileName.textContent = file.name;
         backgroundTab = 'image';
         backgroundMode = 'image';
@@ -1459,6 +1568,8 @@ function applyAvatarAppearance(): void {
   backgroundMode = 'studio';
   backgroundTab = 'studio';
   presetGhostEdges = null;
+  backgroundImageUrl = '';
+  appearanceRequestToken += 1;
   gradientFrom = '#0b1220';
   gradientTo = '#1d4ed8';
   lightColor = LIGHT_DEFAULTS.color;
@@ -1615,6 +1726,31 @@ async function loadAvatar(): Promise<void> {
       }),
       startCamera,
       stopCamera,
+      setSceneAppearance: async (background: unknown, lighting: unknown) => {
+        await setSceneAppearance(
+          background as AvatarBackgroundPreset | null,
+          lighting as AvatarLightingPreset | null,
+        );
+        return {
+          background: {
+            mode: backgroundMode,
+            tab: backgroundTab,
+            from: gradientFrom,
+            to: gradientTo,
+            ghost: presetGhostEdges ? { ...presetGhostEdges } : null,
+            hasSceneBackground: Boolean(viewer?.threeScene?.background),
+            textureReady: Boolean(backgroundTexture),
+          },
+          lighting: {
+            color: lightColor,
+            intensity: lightIntensity,
+            brightness: lightBrightness,
+            x: lightX,
+            y: lightY,
+            z: lightZ,
+          },
+        };
+      },
     };
     requestAnimationFrame(frame);
   } catch (error) {

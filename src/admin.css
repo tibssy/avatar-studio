@@ -428,7 +428,17 @@ a:hover {
   right: 7px;
   top: 7px;
   display: flex;
-  gap: 5px;
+  gap: 4px;
+}
+
+.admin-card-overlay .admin-icon-btn {
+  width: 27px;
+  height: 27px;
+}
+
+.admin-card-overlay .admin-icon-btn svg {
+  width: 14px;
+  height: 14px;
 }
 
 .admin-icon-btn {
@@ -469,6 +479,17 @@ a:hover {
   color: #fbbf24;
   border-color: rgba(251, 191, 36, 0.55);
   background: rgba(120, 53, 15, 0.55);
+}
+
+.admin-icon-scene {
+  color: #bfdbfe;
+  border-color: rgba(96, 165, 250, 0.4);
+  background: rgba(23, 54, 105, 0.76);
+}
+
+.admin-icon-scene:hover {
+  background: rgba(30, 64, 175, 0.88);
+  border-color: rgba(147, 197, 253, 0.7);
 }
 
 .admin-icon-edit {

@@ -911,3 +911,24 @@ button {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
+
+/* ----------------------------------------------------- embedded scene preview */
+
+#lab-root.is-embedded .lab-topbar,
+#lab-root.is-embedded .lab-loader,
+#lab-root.is-embedded .lab-dock-wrap,
+#lab-root.is-embedded .lab-footer,
+#lab-root.is-embedded .lab-preview,
+#lab-root.is-embedded #lab-watermark {
+  display: none !important;
+}
+
+#lab-root.is-embedded #lab-error {
+  top: 50%;
+  left: 50%;
+  right: auto;
+  bottom: auto;
+  max-width: min(480px, calc(100% - 32px));
+  transform: translate(-50%, -50%);
+  z-index: 20;
+}

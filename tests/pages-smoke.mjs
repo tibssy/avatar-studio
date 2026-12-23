@@ -146,7 +146,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'scene-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -365,6 +365,7 @@ try {
   ];
   const adminPatches = [];
   const defaultCalls = [];
+  const uploadedBackgrounds = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -380,8 +381,45 @@ try {
       await route.fulfill({ status: 204, body: '' });
       return;
     }
+    if (path.endsWith('/rest/v1/rpc/get_avatar_manifest')) {
+      // Deliberately publish nothing: the scene editor must preview the row's
+      // own URL (including unpublished avatars) instead of relying on the lab
+      // manifest.
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ default: 'elf-me-01-refined', avatars: [] }),
+      });
+      return;
+    }
+    if (path.includes('/storage/v1/object/public/backgrounds/')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/jpeg',
+        headers: { 'access-control-allow-origin': '*' },
+        body: readFileSync(resolve(root, 'tests/fixtures/source-portrait.jpg')),
+      });
+      return;
+    }
+    if (path.includes('/storage/v1/object/backgrounds/')) {
+      uploadedBackgrounds.push({ path, data: Buffer.from(request.postDataBuffer() ?? []) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.includes('/storage/v1/object/thumbnails/')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(adminRows) });
+      const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
+      const selected = id ? adminRows.filter((row) => row.id === id) : adminRows;
+      const accept = request.headers()['accept'] ?? '';
+      const single = accept.includes('application/vnd.pgrst.object+json');
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(single ? selected[0] ?? null : selected),
+      });
       return;
     }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'PATCH') {
@@ -425,7 +463,9 @@ try {
     { timeout: 15000 },
   );
   const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
-  assert(editLinks >= 1, 'Admin dashboard should link each avatar to the sculpt editor.');
+  assert(editLinks >= 1, 'Admin dashboard should link each avatar to the avatar sculpt editor.');
+  const sceneLinks = await adminAppPage.locator('a[href^="./scene-editor.html?avatar="]').count();
+  assert(sceneLinks >= 1, 'Admin dashboard should link each avatar to the scene editor.');
   const cardInfo = await adminAppPage.evaluate(() => ({
     cards: document.querySelectorAll('.admin-avatar-card').length,
     thumbSrc: document.querySelector('.admin-card-thumb img')?.getAttribute('src') ?? '',
@@ -454,6 +494,133 @@ try {
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
   await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
+
+  // Scene editor: loads background/lighting metadata only and previews the
+  // avatar through the embedded lab renderer (no editable splat extraction).
+  adminRows = adminRows.map((row) => ({ ...row, published: false }));
+  const scenePage = await adminContext.newPage();
+  scenePage.on('pageerror', (error) => pageErrors.push(`[scene-editor] ${error.message}`));
+  scenePage.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`[scene-editor] ${message.text()}`);
+  });
+  scenePage.on('requestfailed', (request) =>
+    failedRequests.push(`[scene-editor] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+  );
+  scenePage.on('response', (response) => {
+    if (response.status() >= 400) badResponses.push(`[scene-editor] ${response.status()} ${response.url()}`);
+  });
+  await scenePage.goto(`${origin}${BASE}scene-editor.html?avatar=elf-me-01-refined`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await scenePage.waitForFunction(
+    () => window.__sceneEditor?.getState().loaded === true,
+    null,
+    { timeout: 60000 },
+  );
+  const sceneReady = await scenePage.evaluate(() => window.__sceneEditor.getState());
+  assert(
+    sceneReady.previewReady &&
+      sceneReady.previewBackground?.mode === 'studio' &&
+      sceneReady.previewLighting?.shaderLighting === true &&
+      sceneReady.avatarId === 'elf-me-01-refined',
+    `Scene editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
+  );
+  const sceneEditableState = await scenePage.evaluate(() => ({
+    hasBrushTools: Boolean(document.querySelector('.ed-tool')),
+    hasCanvas: Boolean(document.getElementById('ed-canvas')),
+    hasIframe: Boolean(document.getElementById('sc-frame')),
+  }));
+  assert(
+    !sceneEditableState.hasBrushTools && !sceneEditableState.hasCanvas && sceneEditableState.hasIframe,
+    `Scene editor should not expose sculpt/edit tooling: ${JSON.stringify(sceneEditableState)}`,
+  );
+
+  await scenePage.click('#sc-bg-tabs .ed-tab[data-bg-mode="gradient"]');
+  await scenePage.click('.ed-swatch[data-from="#052e2b"]');
+  await scenePage.click('.ed-swatch[data-light-color="#ffb36b"]');
+  await scenePage.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('sc-light-brightness', '1.1');
+    set('sc-light-intensity', '0.6');
+    set('sc-light-x', '70');
+  });
+  await scenePage.waitForFunction(
+    () => {
+      const s = window.__sceneEditor?.getState();
+      return (
+        s?.previewBackground?.mode === 'gradient' &&
+        s.previewBackground?.from === '#052e2b' &&
+        s.previewBackground?.to === '#0ea5e9' &&
+        s.previewLighting?.color?.toLowerCase() === '#ffb36b' &&
+        Math.abs(s.previewLighting?.intensity - 0.6) < 0.01 &&
+        Math.abs(s.previewLighting?.brightness - 1.1) < 0.01 &&
+        Math.round(s.previewLighting?.x) === 70
+      );
+    },
+    null,
+    { timeout: 15000 },
+  );
+
+  await scenePage.click('#sc-bg-tabs .ed-tab[data-bg-mode="image"]');
+  await scenePage.setInputFiles('#sc-bg-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
+  await scenePage.check('#sc-bg-ghost-enabled');
+  await scenePage.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('sc-bg-ghost-radius', '24');
+    set('sc-bg-ghost-blur', '14');
+    set('sc-bg-ghost-margin', '8');
+  });
+  await scenePage.waitForFunction(
+    () => {
+      const s = window.__sceneEditor?.getState();
+      return (
+        s?.previewBackground?.mode === 'image' &&
+        s.previewBackground?.textureReady === true &&
+        s.previewBackground?.ghost?.enabled === true &&
+        Math.round(s.previewBackground?.ghost?.radius) === 24 &&
+        Math.round(s.previewBackground?.ghost?.blur) === 14 &&
+        Math.round(s.previewBackground?.ghost?.margin) === 8
+      );
+    },
+    null,
+    { timeout: 15000 },
+  );
+  await scenePage.screenshot({ path: join(artifactsDir, 'lab-admin-scene-editor.png') });
+  await scenePage.click('#sc-save');
+  await scenePage.waitForFunction(
+    () => /Saved background/.test(window.__sceneEditor?.getState().message ?? ''),
+    null,
+    { timeout: 15000 },
+  );
+  const scenePatch = adminPatches.find((patch) => 'background' in patch.body);
+  assert(scenePatch, `Scene editor did not PATCH background/lighting: ${JSON.stringify(adminPatches)}`);
+  assert(
+    !('storage_path' in scenePatch.body) && !('url' in scenePatch.body) && !('label' in scenePatch.body),
+    `Scene editor should only update appearance fields: ${JSON.stringify(scenePatch.body)}`,
+  );
+  assert(
+    scenePatch.body.background?.mode === 'image' &&
+      String(scenePatch.body.background?.url).includes('/storage/v1/object/public/backgrounds/') &&
+      scenePatch.body.background?.ghost?.enabled === true &&
+      Math.round(scenePatch.body.background?.ghost?.radius) === 24 &&
+      Math.round(scenePatch.body.background?.ghost?.blur) === 14 &&
+      Math.round(scenePatch.body.background?.ghost?.margin) === 8 &&
+      scenePatch.body.lighting?.color?.toLowerCase() === '#ffb36b' &&
+      Math.abs(scenePatch.body.lighting?.intensity - 0.6) < 0.01 &&
+      Math.abs(scenePatch.body.lighting?.brightness - 1.1) < 0.01 &&
+      Math.round(scenePatch.body.lighting?.x) === 70,
+    `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
+  );
+  assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');
+  await scenePage.close();
   await adminContext.close();
 
   const wrongBase = requests.filter((path) => !path.startsWith(BASE));
@@ -467,7 +634,7 @@ try {
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin cards/editor route, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin cards/avatar editor/scene editor, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);

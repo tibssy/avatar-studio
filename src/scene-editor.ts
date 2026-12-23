@@ -1,0 +1,755 @@
+import '@fontsource-variable/inter';
+import '@fontsource-variable/jetbrains-mono';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { generateAvatarThumbnail } from './thumbnails';
+import {
+  GHOST_EDGE_DEFAULTS,
+  GHOST_EDGE_LIMITS,
+  normalizeGhostEdges,
+  type GhostEdgeSettings,
+} from './backgroundGhost';
+import './editor.css';
+import './scene-editor.css';
+
+/* ------------------------------------------------------------------- types */
+
+type BackgroundPreset =
+  | { mode: 'studio' }
+  | { mode: 'gradient'; from: string; to: string }
+  | { mode: 'image'; url: string; ghost?: GhostEdgeSettings };
+
+interface LightingPreset {
+  color: string;
+  intensity: number;
+  brightness: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
+interface AvatarRow {
+  id: string;
+  label: string;
+  subtitle: string;
+  url: string;
+  storage_path: string | null;
+  published: boolean;
+  is_default: boolean;
+  background?: unknown;
+  lighting?: unknown;
+  thumbnail_url?: string | null;
+}
+
+interface ScenePreviewLab {
+  avatar?: string;
+  renderer?: { viewer?: { gaussianSplatCount?: number } };
+  setSceneAppearance?: (background: unknown, lighting: unknown) => Promise<unknown>;
+  getBackground?: () => unknown;
+  getLighting?: () => unknown;
+}
+
+interface ScenePreviewWindow extends Window {
+  __gaussianLab?: ScenePreviewLab;
+}
+
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const DEFAULT_BACKGROUND: BackgroundPreset = { mode: 'studio' };
+const LIGHT_DEFAULTS: LightingPreset = {
+  color: '#fff4e6',
+  intensity: 0.28,
+  brightness: 1.0,
+  x: 32,
+  y: 22,
+  z: 68,
+};
+const MAX_BG_BYTES = 10 * 1024 * 1024;
+
+/* --------------------------------------------------------------------- dom */
+
+function need<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing #${id}`);
+  return el as T;
+}
+
+const configMissing = need<HTMLElement>('sc-config-missing');
+const authCard = need<HTMLElement>('sc-auth');
+const unauthorizedCard = need<HTMLElement>('sc-unauthorized');
+const loadingCard = need<HTMLElement>('sc-loading');
+const loadingTitle = need<HTMLElement>('sc-loading-title');
+const loadingMessage = need<HTMLElement>('sc-loading-message');
+const errorCard = need<HTMLElement>('sc-error');
+const errorMessage = need<HTMLElement>('sc-error-message');
+const appSection = need<HTMLElement>('sc-app');
+
+const subtitleEl = need<HTMLElement>('sc-subtitle');
+const labLink = need<HTMLAnchorElement>('sc-lab-link');
+const sculptLink = need<HTMLAnchorElement>('sc-sculpt-link');
+const saveBtn = need<HTMLButtonElement>('sc-save');
+const frame = need<HTMLIFrameElement>('sc-frame');
+const previewLoadingEl = need<HTMLDivElement>('sc-preview-loading');
+const previewErrorEl = need<HTMLDivElement>('sc-preview-error');
+const statsEl = need<HTMLElement>('sc-stats');
+const messageEl = need<HTMLElement>('sc-message');
+
+const bgTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#sc-bg-tabs .ed-tab'));
+const bgGradientSection = need<HTMLDivElement>('sc-bg-gradient');
+const bgImageSection = need<HTMLDivElement>('sc-bg-image');
+const bgSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.ed-swatch[data-from]'));
+const bgFromInput = need<HTMLInputElement>('sc-bg-from');
+const bgToInput = need<HTMLInputElement>('sc-bg-to');
+const bgFileInput = need<HTMLInputElement>('sc-bg-file');
+const bgFileName = need<HTMLElement>('sc-bg-file-name');
+const bgClearBtn = need<HTMLButtonElement>('sc-bg-clear');
+const ghostEnabledInput = need<HTMLInputElement>('sc-bg-ghost-enabled');
+const ghostControls = need<HTMLDivElement>('sc-bg-ghost-controls');
+const ghostRadiusInput = need<HTMLInputElement>('sc-bg-ghost-radius');
+const ghostBlurInput = need<HTMLInputElement>('sc-bg-ghost-blur');
+const ghostMarginInput = need<HTMLInputElement>('sc-bg-ghost-margin');
+const ghostRadiusOut = need<HTMLOutputElement>('sc-bg-ghost-radius-out');
+const ghostBlurOut = need<HTMLOutputElement>('sc-bg-ghost-blur-out');
+const ghostMarginOut = need<HTMLOutputElement>('sc-bg-ghost-margin-out');
+const ghostResetBtn = need<HTMLButtonElement>('sc-bg-ghost-reset');
+
+const lightSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.ed-swatch[data-light-color]'));
+const lightColorInput = need<HTMLInputElement>('sc-light-color');
+const lightBrightnessInput = need<HTMLInputElement>('sc-light-brightness');
+const lightIntensityInput = need<HTMLInputElement>('sc-light-intensity');
+const lightXInput = need<HTMLInputElement>('sc-light-x');
+const lightYInput = need<HTMLInputElement>('sc-light-y');
+const lightZInput = need<HTMLInputElement>('sc-light-z');
+const lightBrightnessOut = need<HTMLOutputElement>('sc-light-brightness-out');
+const lightIntensityOut = need<HTMLOutputElement>('sc-light-intensity-out');
+const lightXOut = need<HTMLOutputElement>('sc-light-x-out');
+const lightYOut = need<HTMLOutputElement>('sc-light-y-out');
+const lightZOut = need<HTMLOutputElement>('sc-light-z-out');
+const lightResetBtn = need<HTMLButtonElement>('sc-light-reset');
+
+const params = new URLSearchParams(window.location.search);
+const avatarId = (params.get('avatar') ?? '').trim();
+
+const supabaseUrl = (import.meta.env.VITE_SUPABASE_URL ?? '').trim();
+const supabaseKey = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
+const configured = Boolean(supabaseUrl && supabaseKey);
+const supabase: SupabaseClient | null = configured
+  ? createClient(supabaseUrl, supabaseKey, {
+      auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: false },
+    })
+  : null;
+
+/* ------------------------------------------------------------------- state */
+
+let row: AvatarRow | null = null;
+let saving = false;
+let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
+let ghostEdges: GhostEdgeSettings = { ...GHOST_EDGE_DEFAULTS };
+let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
+let pendingBackgroundFile: File | null = null;
+let pendingBackgroundObjectUrl: string | null = null;
+let previewReady = false;
+let previewApplyToken = 0;
+let previewError: string | null = null;
+
+/* ----------------------------------------------------------------- helpers */
+
+function describeError(error: unknown): string {
+  if (error && typeof error === 'object' && 'message' in error) {
+    return String((error as { message?: unknown }).message);
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function setMessage(text: string, error = false): void {
+  messageEl.textContent = text;
+  messageEl.classList.toggle('is-error', error);
+}
+
+type View = 'config' | 'auth' | 'unauthorized' | 'loading' | 'error' | 'app';
+
+function showView(view: View): void {
+  configMissing.hidden = view !== 'config';
+  authCard.hidden = view !== 'auth';
+  unauthorizedCard.hidden = view !== 'unauthorized';
+  loadingCard.hidden = view !== 'loading';
+  errorCard.hidden = view !== 'error';
+  appSection.hidden = view !== 'app';
+}
+
+function setLoading(title: string, message: string): void {
+  loadingTitle.textContent = title;
+  loadingMessage.textContent = message;
+  showView('loading');
+}
+
+function showError(message: string): void {
+  errorMessage.textContent = message;
+  showView('error');
+}
+
+function normalizeBackground(value: unknown): BackgroundPreset | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.mode === 'studio') return { mode: 'studio' };
+  if (
+    raw.mode === 'gradient' &&
+    typeof raw.from === 'string' &&
+    HEX_COLOR.test(raw.from) &&
+    typeof raw.to === 'string' &&
+    HEX_COLOR.test(raw.to)
+  ) {
+    return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
+  }
+  if (raw.mode === 'image' && typeof raw.url === 'string' && raw.url.length > 0) {
+    const ghost = normalizeGhostEdges(raw.ghost);
+    return { mode: 'image', url: raw.url, ...(ghost ? { ghost } : {}) };
+  }
+  return null;
+}
+
+function normalizeLighting(value: unknown): LightingPreset | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const color = typeof raw.color === 'string' && HEX_COLOR.test(raw.color) ? raw.color.toLowerCase() : null;
+  const intensity = Number(raw.intensity);
+  const brightness = Number(raw.brightness);
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const z = Number(raw.z);
+  if (!color || !Number.isFinite(intensity) || !Number.isFinite(brightness) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return null;
+  }
+  return {
+    color,
+    intensity: Math.min(1, Math.max(0, intensity)),
+    brightness: Math.min(1.6, Math.max(0.55, brightness)),
+    x: Math.min(100, Math.max(0, x)),
+    y: Math.min(100, Math.max(0, y)),
+    z: Math.min(100, Math.max(0, z)),
+  };
+}
+
+function updateSaveButton(): void {
+  saveBtn.disabled = !row || saving || !previewReady;
+  saveBtn.textContent = saving ? 'Saving…' : 'Save changes';
+}
+
+function updateAppearanceUI(): void {
+  const mode = backgroundPreset.mode;
+  bgTabs.forEach((tab) => {
+    const active = tab.dataset.bgMode === mode;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  bgGradientSection.hidden = mode !== 'gradient';
+  bgImageSection.hidden = mode !== 'image';
+  const gradientFrom = mode === 'gradient' ? backgroundPreset.from : '#0b1220';
+  const gradientTo = mode === 'gradient' ? backgroundPreset.to : '#1d4ed8';
+  if (document.activeElement !== bgFromInput) bgFromInput.value = gradientFrom;
+  if (document.activeElement !== bgToInput) bgToInput.value = gradientTo;
+  bgSwatches.forEach((swatch) => {
+    const match =
+      mode === 'gradient' &&
+      swatch.dataset.from?.toLowerCase() === gradientFrom.toLowerCase() &&
+      swatch.dataset.to?.toLowerCase() === gradientTo.toLowerCase();
+    swatch.classList.toggle('is-active', match);
+  });
+  if (pendingBackgroundFile) {
+    bgFileName.textContent = pendingBackgroundFile.name;
+  } else if (mode === 'image' && 'url' in backgroundPreset && backgroundPreset.url) {
+    bgFileName.textContent = 'Current uploaded background image';
+  } else {
+    bgFileName.textContent = 'PNG, JPG or WebP · max 10 MB';
+  }
+  bgClearBtn.hidden = !(mode === 'image' && (pendingBackgroundFile || ('url' in backgroundPreset && backgroundPreset.url)));
+
+  ghostEnabledInput.checked = ghostEdges.enabled;
+  ghostControls.hidden = !ghostEdges.enabled;
+  if (document.activeElement !== ghostRadiusInput) ghostRadiusInput.value = String(Math.round(ghostEdges.radius));
+  if (document.activeElement !== ghostBlurInput) ghostBlurInput.value = String(Math.round(ghostEdges.blur));
+  if (document.activeElement !== ghostMarginInput) ghostMarginInput.value = String(Math.round(ghostEdges.margin));
+  ghostRadiusOut.textContent = `${Math.round(ghostEdges.radius)}%`;
+  ghostBlurOut.textContent = `${Math.round(ghostEdges.blur)}%`;
+  ghostMarginOut.textContent = `${Math.round(ghostEdges.margin)}%`;
+
+  lightSwatches.forEach((swatch) => {
+    swatch.classList.toggle('is-active', swatch.dataset.lightColor?.toLowerCase() === lightingPreset.color.toLowerCase());
+  });
+  if (document.activeElement !== lightColorInput) lightColorInput.value = lightingPreset.color;
+  if (document.activeElement !== lightBrightnessInput) lightBrightnessInput.value = String(lightingPreset.brightness);
+  if (document.activeElement !== lightIntensityInput) lightIntensityInput.value = String(lightingPreset.intensity);
+  if (document.activeElement !== lightXInput) lightXInput.value = String(Math.round(lightingPreset.x));
+  if (document.activeElement !== lightYInput) lightYInput.value = String(Math.round(lightingPreset.y));
+  if (document.activeElement !== lightZInput) lightZInput.value = String(Math.round(lightingPreset.z));
+  lightBrightnessOut.textContent = `${Math.round(lightingPreset.brightness * 100)}%`;
+  lightIntensityOut.textContent = `${Math.round(lightingPreset.intensity * 100)}%`;
+  lightXOut.textContent = `${Math.round(lightingPreset.x)}%`;
+  lightYOut.textContent = `${Math.round(lightingPreset.y)}%`;
+  lightZOut.textContent = `${Math.round(lightingPreset.z)}%`;
+}
+
+/* ----------------------------------------------------------------- preview */
+
+function getPreviewLab(): ScenePreviewLab | null {
+  const win = frame.contentWindow as ScenePreviewWindow | null;
+  return win?.__gaussianLab ?? null;
+}
+
+function buildPreviewBackground(): BackgroundPreset {
+  if (backgroundPreset.mode === 'image') {
+    if (!backgroundPreset.url) return { mode: 'studio' };
+    return { mode: 'image', url: backgroundPreset.url, ghost: { ...ghostEdges } };
+  }
+  if (backgroundPreset.mode === 'gradient') {
+    return { mode: 'gradient', from: backgroundPreset.from, to: backgroundPreset.to };
+  }
+  return { mode: 'studio' };
+}
+
+function applyAppearanceToPreview(): void {
+  updateAppearanceUI();
+  if (!previewReady || !row) return;
+  const lab = getPreviewLab();
+  if (!lab?.setSceneAppearance) return;
+  const token = ++previewApplyToken;
+  const background = buildPreviewBackground();
+  const lighting = { ...lightingPreset };
+  void lab
+    .setSceneAppearance(background, lighting)
+    .then(() => {
+      if (token !== previewApplyToken) return;
+      previewError = null;
+      previewErrorEl.hidden = true;
+    })
+    .catch((error: unknown) => {
+      if (token !== previewApplyToken) return;
+      previewError = describeError(error);
+      previewErrorEl.textContent = `Preview could not apply the new look: ${previewError}`;
+      previewErrorEl.hidden = false;
+    });
+}
+
+function previewFrameSrc(id: string, url: string): string {
+  const src = new URL('./gaussian-lab.html', window.location.href);
+  src.searchParams.set('embed', '1');
+  src.searchParams.set('avatar', id);
+  src.searchParams.set('previewUrl', url);
+  return src.href;
+}
+
+function waitForPreview(timeoutMs = 45000): Promise<ScenePreviewLab> {
+  const expectedAvatar = row?.id ?? '';
+  const started = performance.now();
+  return new Promise((resolve, reject) => {
+    const poll = (): void => {
+      try {
+        const win = frame.contentWindow as ScenePreviewWindow | null;
+        const doc = win?.document;
+        const lab = win?.__gaussianLab;
+        if (lab && lab.avatar === expectedAvatar && lab.renderer && typeof lab.setSceneAppearance === 'function') {
+          resolve(lab);
+          return;
+        }
+        const err = doc?.getElementById('lab-error');
+        if (err && !err.hidden && (err.textContent ?? '').trim()) {
+          reject(new Error((err.textContent ?? '').trim()));
+          return;
+        }
+      } catch (error) {
+        reject(error);
+        return;
+      }
+      if (performance.now() - started > timeoutMs) {
+        reject(new Error('Timed out waiting for the 3D avatar preview to load.'));
+        return;
+      }
+      window.setTimeout(poll, 150);
+    };
+    poll();
+  });
+}
+
+function loadPreview(): void {
+  if (!row) return;
+  previewReady = false;
+  previewError = null;
+  previewErrorEl.hidden = true;
+  previewLoadingEl.hidden = false;
+  statsEl.textContent = 'Loading preview…';
+  updateSaveButton();
+  frame.src = previewFrameSrc(row.id, row.url);
+  void waitForPreview()
+    .then((lab) => {
+      if (!row) return;
+      previewReady = true;
+      previewLoadingEl.hidden = true;
+      const splats = lab.renderer?.viewer?.gaussianSplatCount;
+      statsEl.textContent =
+        typeof splats === 'number'
+          ? `${splats.toLocaleString('en-US')} splats · non-editable scene preview`
+          : 'Non-editable scene preview';
+      updateSaveButton();
+      applyAppearanceToPreview();
+      setMessage(`Scene preview ready · ${row.id}`);
+    })
+    .catch((error: unknown) => {
+      previewReady = false;
+      previewLoadingEl.hidden = true;
+      previewError = describeError(error);
+      previewErrorEl.textContent = `Avatar preview failed to load: ${previewError}`;
+      previewErrorEl.hidden = false;
+      statsEl.textContent = 'Preview unavailable';
+      setMessage(`Preview failed: ${previewError}`, true);
+      updateSaveButton();
+    });
+}
+
+/* ------------------------------------------------------------------- saving */
+
+function clearPendingBackground(): void {
+  if (pendingBackgroundObjectUrl) {
+    URL.revokeObjectURL(pendingBackgroundObjectUrl);
+    pendingBackgroundObjectUrl = null;
+  }
+  pendingBackgroundFile = null;
+}
+
+async function refreshAvatarThumbnail(): Promise<void> {
+  if (!supabase || !row || !row.published) return;
+  try {
+    const blob = await generateAvatarThumbnail(row.id);
+    if (!blob) return;
+    const path = `${row.id}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from('thumbnails')
+      .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
+    if (uploadError) throw uploadError;
+    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
+    const thumbnailUrl = `${data.publicUrl}?v=${Date.now()}`;
+    const { error } = await supabase.from('avatars').update({ thumbnail_url: thumbnailUrl }).eq('id', row.id);
+    if (error) throw error;
+    row.thumbnail_url = thumbnailUrl;
+  } catch (error) {
+    console.warn('[scene-editor] thumbnail refresh failed', error);
+  }
+}
+
+async function saveScene(): Promise<void> {
+  if (!supabase || !row || saving || !previewReady) return;
+  saving = true;
+  updateSaveButton();
+  setMessage('Preparing changes…');
+  try {
+    let backgroundToSave: BackgroundPreset;
+    if (backgroundPreset.mode === 'image') {
+      if (pendingBackgroundFile) {
+        const ext =
+          (pendingBackgroundFile.name.split('.').pop() || 'jpg')
+            .toLowerCase()
+            .replace(/[^a-z0-9]/g, '') || 'jpg';
+        const bgPath = `${row.id}-${Date.now()}.${ext}`;
+        setMessage('Uploading background image…');
+        const { error: uploadError } = await supabase.storage
+          .from('backgrounds')
+          .upload(bgPath, pendingBackgroundFile, {
+            upsert: false,
+            contentType: pendingBackgroundFile.type || 'image/jpeg',
+          });
+        if (uploadError) throw uploadError;
+        const { data: bgUrl } = supabase.storage.from('backgrounds').getPublicUrl(bgPath);
+        backgroundToSave = { mode: 'image', url: bgUrl.publicUrl, ghost: { ...ghostEdges } };
+      } else if (!backgroundPreset.url) {
+        backgroundToSave = { mode: 'studio' };
+      } else {
+        backgroundToSave = { mode: 'image', url: backgroundPreset.url, ghost: { ...ghostEdges } };
+      }
+    } else if (backgroundPreset.mode === 'gradient') {
+      backgroundToSave = { mode: 'gradient', from: backgroundPreset.from, to: backgroundPreset.to };
+    } else {
+      backgroundToSave = { mode: 'studio' };
+    }
+
+    const updates: Record<string, unknown> = {
+      background: backgroundToSave,
+      lighting: { ...lightingPreset },
+    };
+
+    setMessage('Saving avatar settings…');
+    const { error } = await supabase.from('avatars').update(updates).eq('id', row.id);
+    if (error) throw error;
+    row.background = backgroundToSave;
+    row.lighting = { ...lightingPreset };
+    backgroundPreset = { ...backgroundToSave };
+    clearPendingBackground();
+    applyAppearanceToPreview();
+    setMessage('Saved background & lighting.');
+    void refreshAvatarThumbnail();
+  } catch (error) {
+    console.error('[scene-editor] save failed', error);
+    setMessage(`Save failed: ${describeError(error)}`, true);
+  } finally {
+    saving = false;
+    updateSaveButton();
+  }
+}
+
+/* ------------------------------------------------------------------ loading */
+
+async function loadScene(): Promise<void> {
+  if (!supabase) {
+    showView('config');
+    return;
+  }
+  if (!avatarId) {
+    showError('No avatar ID was given. Open the Scene editor from the Admin page with a Scene icon.');
+    return;
+  }
+  try {
+    setLoading('Checking admin session…', 'Verifying Supabase session…');
+    const { data: { session } } = await supabase.auth.getSession();
+    if (!session) {
+      showView('auth');
+      return;
+    }
+    const { data: isAdmin, error: adminError } = await supabase.rpc('is_admin');
+    if (adminError) throw adminError;
+    if (isAdmin !== true) {
+      showView('unauthorized');
+      return;
+    }
+
+    setLoading('Loading avatar metadata…', 'Reading background and lighting presets…');
+    const { data, error } = await supabase.from('avatars').select('*').eq('id', avatarId).maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
+    row = data as AvatarRow;
+    backgroundPreset = normalizeBackground(row.background) ?? { ...DEFAULT_BACKGROUND };
+    ghostEdges = backgroundPreset.mode === 'image'
+      ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
+      : { ...GHOST_EDGE_DEFAULTS };
+    lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
+    clearPendingBackground();
+
+    subtitleEl.textContent = `${row.label} · ${row.id}`;
+    labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
+    sculptLink.href = `./editor.html?avatar=${encodeURIComponent(row.id)}`;
+    sculptLink.hidden = false;
+    document.title = `${row.id} — Scene Editor — Gaussian Avatar Lab`;
+
+    showView('app');
+    updateAppearanceUI();
+    updateSaveButton();
+    setMessage('Loading 3D avatar preview…');
+    loadPreview();
+  } catch (error) {
+    console.error('[scene-editor] failed to load', error);
+    showError(describeError(error));
+  }
+}
+
+/* ------------------------------------------------------------------ events */
+
+function bindEvents(): void {
+  saveBtn.addEventListener('click', () => {
+    void saveScene();
+  });
+
+  bgTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const mode = tab.dataset.bgMode;
+      if (mode === 'gradient') {
+        backgroundPreset = backgroundPreset.mode === 'gradient'
+          ? backgroundPreset
+          : { mode: 'gradient', from: '#0b1220', to: '#1d4ed8' };
+      } else if (mode === 'studio') {
+        backgroundPreset = { mode: 'studio' };
+      } else if (mode === 'image') {
+        if (pendingBackgroundObjectUrl) {
+          backgroundPreset = { mode: 'image', url: pendingBackgroundObjectUrl };
+        } else if (backgroundPreset.mode !== 'image') {
+          backgroundPreset = { mode: 'image', url: '' };
+        }
+      }
+      applyAppearanceToPreview();
+    });
+  });
+
+  bgSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      backgroundPreset = {
+        mode: 'gradient',
+        from: swatch.dataset.from ?? '#0b1220',
+        to: swatch.dataset.to ?? '#1d4ed8',
+      };
+      applyAppearanceToPreview();
+    });
+  });
+  bgFromInput.addEventListener('input', () => {
+    const from = HEX_COLOR.test(bgFromInput.value) ? bgFromInput.value.toLowerCase() : '#0b1220';
+    const to = HEX_COLOR.test(bgToInput.value) ? bgToInput.value.toLowerCase() : '#1d4ed8';
+    backgroundPreset = { mode: 'gradient', from, to };
+    applyAppearanceToPreview();
+  });
+  bgToInput.addEventListener('input', () => {
+    const from = HEX_COLOR.test(bgFromInput.value) ? bgFromInput.value.toLowerCase() : '#0b1220';
+    const to = HEX_COLOR.test(bgToInput.value) ? bgToInput.value.toLowerCase() : '#1d4ed8';
+    backgroundPreset = { mode: 'gradient', from, to };
+    applyAppearanceToPreview();
+  });
+  bgFileInput.addEventListener('change', () => {
+    const file = bgFileInput.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setMessage('Please choose an image file (PNG, JPG or WebP).', true);
+      bgFileInput.value = '';
+      return;
+    }
+    if (file.size > MAX_BG_BYTES) {
+      setMessage('Background image is larger than 10 MB.', true);
+      bgFileInput.value = '';
+      return;
+    }
+    if (pendingBackgroundObjectUrl) URL.revokeObjectURL(pendingBackgroundObjectUrl);
+    pendingBackgroundFile = file;
+    pendingBackgroundObjectUrl = URL.createObjectURL(file);
+    backgroundPreset = { mode: 'image', url: pendingBackgroundObjectUrl };
+    applyAppearanceToPreview();
+    setMessage(`Background image selected: ${file.name}. Save to upload it.`);
+  });
+  bgClearBtn.addEventListener('click', () => {
+    clearPendingBackground();
+    bgFileInput.value = '';
+    ghostEdges = { ...GHOST_EDGE_DEFAULTS };
+    backgroundPreset = { ...DEFAULT_BACKGROUND };
+    applyAppearanceToPreview();
+    setMessage('Background image removed — using Studio.');
+  });
+
+  ghostEnabledInput.addEventListener('change', () => {
+    ghostEdges = { ...ghostEdges, enabled: ghostEnabledInput.checked };
+    applyAppearanceToPreview();
+  });
+  ghostRadiusInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      radius: clampNumber(
+        ghostRadiusInput.value,
+        GHOST_EDGE_LIMITS.radius.min,
+        GHOST_EDGE_LIMITS.radius.max,
+        GHOST_EDGE_DEFAULTS.radius,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  ghostBlurInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      blur: clampNumber(
+        ghostBlurInput.value,
+        GHOST_EDGE_LIMITS.blur.min,
+        GHOST_EDGE_LIMITS.blur.max,
+        GHOST_EDGE_DEFAULTS.blur,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  ghostMarginInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      margin: clampNumber(
+        ghostMarginInput.value,
+        GHOST_EDGE_LIMITS.margin.min,
+        GHOST_EDGE_LIMITS.margin.max,
+        GHOST_EDGE_DEFAULTS.margin,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  ghostResetBtn.addEventListener('click', () => {
+    ghostEdges = { ...GHOST_EDGE_DEFAULTS, enabled: true };
+    applyAppearanceToPreview();
+  });
+
+  lightSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      const color = swatch.dataset.lightColor;
+      if (!color || !HEX_COLOR.test(color)) return;
+      lightingPreset = { ...lightingPreset, color: color.toLowerCase() };
+      applyAppearanceToPreview();
+    });
+  });
+  lightColorInput.addEventListener('input', () => {
+    if (!HEX_COLOR.test(lightColorInput.value)) return;
+    lightingPreset = { ...lightingPreset, color: lightColorInput.value.toLowerCase() };
+    applyAppearanceToPreview();
+  });
+  lightBrightnessInput.addEventListener('input', () => {
+    lightingPreset = {
+      ...lightingPreset,
+      brightness: clampNumber(lightBrightnessInput.value, 0.55, 1.6, LIGHT_DEFAULTS.brightness),
+    };
+    applyAppearanceToPreview();
+  });
+  lightIntensityInput.addEventListener('input', () => {
+    lightingPreset = {
+      ...lightingPreset,
+      intensity: clampNumber(lightIntensityInput.value, 0, 1, LIGHT_DEFAULTS.intensity),
+    };
+    applyAppearanceToPreview();
+  });
+  lightXInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, x: clampNumber(lightXInput.value, 0, 100, LIGHT_DEFAULTS.x) };
+    applyAppearanceToPreview();
+  });
+  lightYInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, y: clampNumber(lightYInput.value, 0, 100, LIGHT_DEFAULTS.y) };
+    applyAppearanceToPreview();
+  });
+  lightZInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, z: clampNumber(lightZInput.value, 0, 100, LIGHT_DEFAULTS.z) };
+    applyAppearanceToPreview();
+  });
+  lightResetBtn.addEventListener('click', () => {
+    lightingPreset = { ...LIGHT_DEFAULTS };
+    applyAppearanceToPreview();
+  });
+}
+
+function exposeDebugApi(): void {
+  (window as unknown as { __sceneEditor?: unknown }).__sceneEditor = {
+    avatarId,
+    getState: () => {
+      const lab = getPreviewLab();
+      return {
+        loaded: previewReady,
+        saving,
+        avatarId,
+        rowId: row?.id ?? null,
+        background: backgroundPreset,
+        ghost: ghostEdges,
+        lighting: lightingPreset,
+        hasPendingBackground: Boolean(pendingBackgroundFile),
+        message: messageEl.textContent,
+        previewReady,
+        previewError,
+        previewBackground: lab?.getBackground?.() ?? null,
+        previewLighting: lab?.getLighting?.() ?? null,
+      };
+    },
+  };
+}
+
+bindEvents();
+showView('loading');
+setLoading('Loading scene editor…', 'Checking configuration and admin session…');
+exposeDebugApi();
+if (!configured) {
+  showView('config');
+} else {
+  void loadScene();
+}

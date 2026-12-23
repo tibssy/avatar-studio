@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070c14" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="description" content="Admin scene editor for Gaussian Avatar Lab — edit background and lighting presets without extracting avatar splats." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Scene Editor — Gaussian Avatar Lab</title>
+  </head>
+  <body>
+    <div id="editor-root">
+      <header class="ed-header">
+        <div class="ed-brand">
+          <span class="ed-dot"></span>
+          <div>
+            <strong>Scene Editor</strong>
+            <span id="sc-subtitle">Loading avatar…</span>
+          </div>
+        </div>
+        <div class="ed-header-actions">
+          <a class="ed-btn" href="./admin.html">← Admin</a>
+          <a id="sc-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open lab ↗</a>
+          <a id="sc-sculpt-link" class="ed-btn" href="./editor.html" hidden title="Open the avatar sculpt editor for splat editing">Sculpt avatar</a>
+          <button id="sc-save" class="ed-btn ed-btn-primary" type="button" disabled title="Save background and lighting presets to Supabase">Save changes</button>
+        </div>
+      </header>
+
+      <main class="ed-main">
+        <section id="sc-config-missing" class="ed-card ed-message-card" hidden>
+          <h1>Supabase is not configured</h1>
+          <p>This scene editor needs <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> at build time (or in <code>.env.local</code> for local dev).</p>
+        </section>
+
+        <section id="sc-auth" class="ed-card ed-message-card" hidden>
+          <h1>Admin sign-in required</h1>
+          <p>Open the <a href="./admin.html">Admin page</a>, sign in with your magic link, then click the <strong>Scene</strong> icon on an avatar.</p>
+          <a class="ed-btn ed-btn-primary" href="./admin.html">Go to Admin</a>
+        </section>
+
+        <section id="sc-unauthorized" class="ed-card ed-message-card" hidden>
+          <h1>Not authorized</h1>
+          <p>This account is signed in but is not listed in <code>public.admins</code>.</p>
+          <a class="ed-btn" href="./admin.html">Back to Admin</a>
+        </section>
+
+        <section id="sc-loading" class="ed-card ed-message-card" hidden>
+          <h1 id="sc-loading-title">Loading scene editor…</h1>
+          <p id="sc-loading-message">Checking admin session and avatar metadata…</p>
+        </section>
+
+        <section id="sc-error" class="ed-card ed-message-card ed-message-error" hidden>
+          <h1>Could not load the scene editor</h1>
+          <p id="sc-error-message"></p>
+          <a class="ed-btn" href="./admin.html">Back to Admin</a>
+        </section>
+
+        <section id="sc-app" class="ed-app" hidden>
+          <div class="ed-viewport-wrap">
+            <div id="sc-viewport" class="ed-viewport">
+              <iframe id="sc-frame" class="sc-frame" title="Avatar scene preview"></iframe>
+              <div id="sc-preview-loading" class="sc-preview-overlay" hidden>
+                <span class="sc-spinner" aria-hidden="true"></span>
+                <span>Loading 3D avatar preview…</span>
+              </div>
+              <div id="sc-preview-error" class="sc-preview-overlay sc-preview-error" role="alert" hidden></div>
+            </div>
+            <div class="ed-viewport-foot">
+              <span id="sc-hint">Drag to orbit the preview · scroll to zoom</span>
+              <span id="sc-stats">—</span>
+            </div>
+            <p id="sc-message" class="ed-message" role="status" aria-live="polite"></p>
+          </div>
+
+          <aside class="ed-sidebar">
+            <section class="ed-panel">
+              <h2>Scene editor</h2>
+              <p class="ed-help">
+                Change the avatar's default background and lighting here. The live preview uses the lightweight lab renderer
+                (no ZIP extraction or editable splat mesh); use <strong>Sculpt avatar</strong> for splat edits.
+              </p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Default background</h2>
+              <div id="sc-bg-tabs" class="ed-tabs" role="group" aria-label="Background mode">
+                <button class="ed-tab is-active" type="button" data-bg-mode="studio">Studio</button>
+                <button class="ed-tab" type="button" data-bg-mode="gradient">Gradient</button>
+                <button class="ed-tab" type="button" data-bg-mode="image">Image</button>
+              </div>
+              <div id="sc-bg-gradient" class="ed-subsection" hidden>
+                <div class="ed-swatches" role="group" aria-label="Gradient presets">
+                  <button class="ed-swatch" type="button" data-from="#0b1220" data-to="#1d4ed8" title="Midnight" aria-label="Midnight gradient" style="background: linear-gradient(135deg, #0b1220, #1d4ed8)"></button>
+                  <button class="ed-swatch" type="button" data-from="#052e2b" data-to="#0ea5e9" title="Aurora" aria-label="Aurora gradient" style="background: linear-gradient(135deg, #052e2b, #0ea5e9)"></button>
+                  <button class="ed-swatch" type="button" data-from="#3b0764" data-to="#f97316" title="Sunset" aria-label="Sunset gradient" style="background: linear-gradient(135deg, #3b0764, #f97316)"></button>
+                  <button class="ed-swatch" type="button" data-from="#4c0519" data-to="#fb7185" title="Blush" aria-label="Blush gradient" style="background: linear-gradient(135deg, #4c0519, #fb7185)"></button>
+                  <button class="ed-swatch" type="button" data-from="#0f172a" data-to="#64748b" title="Slate" aria-label="Slate gradient" style="background: linear-gradient(135deg, #0f172a, #64748b)"></button>
+                </div>
+                <div class="ed-colors">
+                  <label class="ed-color-field"><span>From</span><input id="sc-bg-from" type="color" value="#0b1220" /></label>
+                  <label class="ed-color-field"><span>To</span><input id="sc-bg-to" type="color" value="#1d4ed8" /></label>
+                </div>
+              </div>
+              <div id="sc-bg-image" class="ed-subsection" hidden>
+                <label class="ed-upload-btn">
+                  <input id="sc-bg-file" type="file" accept="image/*" hidden />
+                  <span>Choose image…</span>
+                </label>
+                <span id="sc-bg-file-name" class="ed-file-name">PNG, JPG or WebP · max 10 MB</span>
+                <button id="sc-bg-clear" class="ed-btn ed-btn-small" type="button" hidden>Remove image</button>
+                <div class="ed-ghost">
+                  <label class="ed-check">
+                    <input id="sc-bg-ghost-enabled" type="checkbox" />
+                    <span>
+                      <strong>Ghost edges</strong>
+                      <small>Fade the image edges to transparency like the avatar's Gaussian splat edge</small>
+                    </span>
+                  </label>
+                  <div id="sc-bg-ghost-controls" class="ed-ghost-controls" hidden>
+                    <label class="ed-mini-slider"><span>Radius</span><input id="sc-bg-ghost-radius" type="range" min="0" max="50" step="1" value="16" /><output id="sc-bg-ghost-radius-out">16%</output></label>
+                    <label class="ed-mini-slider"><span>Blur</span><input id="sc-bg-ghost-blur" type="range" min="0" max="30" step="1" value="10" /><output id="sc-bg-ghost-blur-out">10%</output></label>
+                    <label class="ed-mini-slider"><span>Margin</span><input id="sc-bg-ghost-margin" type="range" min="0" max="30" step="1" value="0" /><output id="sc-bg-ghost-margin-out">0%</output></label>
+                    <button id="sc-bg-ghost-reset" class="ed-btn ed-btn-small" type="button">Reset ghost edges</button>
+                    <p class="ed-help ed-ghost-help">Radius rounds the mask corners, Blur softens the inward alpha fade, and Margin insets the image from the frame. Percentages are relative to the smaller viewport side.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Default lighting</h2>
+              <div class="ed-light-row">
+                <div class="ed-swatches" role="group" aria-label="Light color presets">
+                  <button class="ed-swatch" type="button" data-light-color="#fff4e6" title="Warm" aria-label="Warm light" style="background:#fff4e6"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ffffff" title="Neutral" aria-label="Neutral light" style="background:#ffffff"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#dbeafe" title="Cool" aria-label="Cool light" style="background:#dbeafe"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ffb36b" title="Sunset" aria-label="Sunset light" style="background:#ffb36b"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#7fffe0" title="Teal" aria-label="Teal light" style="background:#7fffe0"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ff8ad8" title="Magenta" aria-label="Magenta light" style="background:#ff8ad8"></button>
+                </div>
+                <input id="sc-light-color" class="ed-color-input" type="color" value="#fff4e6" aria-label="Light color" />
+              </div>
+              <div class="ed-light-sliders">
+                <label class="ed-mini-slider"><span>Brightness</span><input id="sc-light-brightness" type="range" min="0.55" max="1.6" step="0.01" value="1" /><output id="sc-light-brightness-out">100%</output></label>
+                <label class="ed-mini-slider"><span>Intensity</span><input id="sc-light-intensity" type="range" min="0" max="1" step="0.01" value="0.28" /><output id="sc-light-intensity-out">28%</output></label>
+                <label class="ed-mini-slider"><span>X</span><input id="sc-light-x" type="range" min="0" max="100" step="1" value="32" /><output id="sc-light-x-out">32%</output></label>
+                <label class="ed-mini-slider"><span>Y</span><input id="sc-light-y" type="range" min="0" max="100" step="1" value="22" /><output id="sc-light-y-out">22%</output></label>
+                <label class="ed-mini-slider"><span>Z</span><input id="sc-light-z" type="range" min="0" max="100" step="1" value="68" /><output id="sc-light-z-out">68%</output></label>
+              </div>
+              <button id="sc-light-reset" class="ed-btn ed-btn-small" type="button">Reset lighting</button>
+            </section>
+          </aside>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/scene-editor.ts"></script>
+  </body>
+</html>

@@ -1330,7 +1330,7 @@ async function loadAvatar(): Promise<void> {
     return;
   }
   if (!avatarId) {
-    showError('No avatar ID was given. Open the editor from the Admin page with an Edit link.');
+    showError('No avatar ID was given. Open the avatar editor from the Admin page with the Sculpt avatar icon.');
     return;
   }
   try {

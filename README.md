@@ -84,19 +84,23 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
 - sign in with the admin email (one-time magic link);
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
   (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
-  after upload/editor save), an **editable-in-place name** (and subtitle), an **Edit** icon that
-  opens the 3D preview/editor, a **favorite star** (multiple avatars can be favorites — stored as
-  `is_favorite`, exposed as `favorite` in the manifest for a future favorites shelf), a **default**
-  icon, plus open-in-lab, publish/unpublish, reorder and delete actions;
+  after upload/editor save), an **editable-in-place name** (and subtitle), two separate edit actions:
+  - **Scene** icon → `/scene-editor.html?avatar=<id>` — lightweight background & lighting editor that
+    previews the avatar through the real lab renderer (streams the ZIP for display only; no ZIP
+    extraction or editable splat mesh);
+  - **Sculpt avatar** icon → `/editor.html?avatar=<id>` — full splat sculpt editor;
+  plus a **favorite star** (multiple avatars can be favorites — stored as `is_favorite`, exposed as
+  `favorite` in the manifest for a future favorites shelf), a **default** icon, and open-in-lab,
+  publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- on the editor's 3D preview, configure **per-avatar default background and lighting presets**:
-  Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the public
-  `backgrounds` bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade
-  the image edges to transparency like the avatar's Gaussian splat silhouette — plus light color,
-  brightness, intensity and X/Y/Z position;
-- open the **sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin row) to edit
-  existing Gaussian splats with MeshMixer-style brushes:
+- in the scene editor (and sculpt editor), configure **per-avatar default background and lighting
+  presets**: Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the
+  public `backgrounds` bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin)
+  that fade the image edges to transparency like the avatar's Gaussian splat silhouette — plus light
+  color, brightness, intensity and X/Y/Z position;
+- open the **avatar sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin card) to
+  edit existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
   - **Push** — press on a patch and drag it across the view plane;
   - **Smooth** — relax/smooth neighbouring splats;
@@ -215,7 +219,8 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 ```text
 gaussian-lab.html              lab page (built as Pages index.html)
 admin.html                     Supabase admin page (magic link, uploads, manifest editing)
-editor.html                    admin sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
+editor.html                    admin avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
+scene-editor.html              admin scene editor (background/lighting presets on the lab renderer; no ZIP extraction)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle
@@ -229,7 +234,10 @@ src/
   admin.css
   editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, background/lighting, ZIP export/save)
   editor.css
-  thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor
+  scene-editor.ts              lightweight admin scene editor (embedded lab preview, background/lighting save, image upload)
+  scene-editor.css
+  backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
+  thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor/scene editor
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
   copy-mediapipe-assets.mjs    asset sync for dev/build
