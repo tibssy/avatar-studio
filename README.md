@@ -70,7 +70,9 @@ through the static manifest:
    entry to `public/avatars/manifest.json` (update `default` if desired).
 3. Re-run `pnpm test` and deploy.
 
-The runtime only needs `{ default, avatars: [{ id, label, url, subtitle }] }`. It first asks
+The runtime needs `{ default, avatars: [{ id, label, url, subtitle, background?, lighting? }] }`
+where `background` is `{ "mode": "studio" }` or `{ "mode": "gradient", "from": "#...", "to": "#..." }`
+and `lighting` is `{ color, intensity, brightness, x, y, z }`. It first asks
 Supabase for the published manifest (`get_avatar_manifest` RPC) and falls back to the static
 `public/avatars/manifest.json` when Supabase is not configured, empty, or unreachable. Absolute
 `https://` URLs are accepted for `url`, so avatar ZIPs can live in Supabase Storage or any CDN.
@@ -83,14 +85,19 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
 - edit label/subtitle, set the default avatar, publish/unpublish, reorder and delete avatars;
-- the public lab then loads the manifest from Supabase; the static `manifest.json` stays as a
-  fallback.
+- configure **per-avatar default background and lighting presets** (Studio or Gradient with
+  From/To colors, plus light color, brightness, intensity and X/Y/Z position);
+- the public lab then loads the manifest from Supabase, applies the selected avatar's background
+  and lighting preset automatically, and still lets URL params (`?bg=...&lightColor=...`)
+  override it; the static `manifest.json` stays as a fallback.
 
 Setup (already applied to the `avatar-studio` project, documented for reproductions):
 
-1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` in the SQL Editor.
-   It creates `public.avatars`, `public.admins`, RLS policies, the `get_avatar_manifest()` and
-   `set_default_avatar()` RPCs, and the public `avatars` storage bucket with admin-only writes.
+1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` and
+   `0002_avatar_appearance.sql` in the SQL Editor (in order). They create `public.avatars`
+   (including `background`/`lighting` JSONB presets), `public.admins`, RLS policies, the
+   `get_avatar_manifest()` and `set_default_avatar()` RPCs, and the public `avatars` storage bucket
+   with admin-only writes.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -212,6 +219,7 @@ tests/
   pages-smoke.mjs              subpath Pages staging smoke test
   fixtures/                    public-domain NASA test portrait/clips
 supabase/migrations/0001_avatars.sql  Supabase schema, RLS, RPCs, storage bucket
+supabase/migrations/0002_avatar_appearance.sql  per-avatar background/lighting presets
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)

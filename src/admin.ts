@@ -4,6 +4,17 @@ import { createClient, type Session, type SupabaseClient } from '@supabase/supab
 import JSZip from 'jszip';
 import './admin.css';
 
+type AvatarBackground = { mode: 'studio' } | { mode: 'gradient'; from: string; to: string };
+
+interface AvatarLighting {
+  color: string;
+  intensity: number;
+  brightness: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 interface AvatarRow {
   id: string;
   label: string;
@@ -13,9 +24,64 @@ interface AvatarRow {
   is_default: boolean;
   published: boolean;
   sort_order: number;
+  background: AvatarBackground;
+  lighting: AvatarLighting;
 }
 
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const DEFAULT_BACKGROUND: AvatarBackground = { mode: 'studio' };
+const DEFAULT_LIGHTING: AvatarLighting = {
+  color: '#fff4e6',
+  intensity: 0.28,
+  brightness: 1.0,
+  x: 32,
+  y: 22,
+  z: 68,
+};
+const BACKGROUND_PRESETS = [
+  { label: 'Midnight', from: '#0b1220', to: '#1d4ed8' },
+  { label: 'Aurora', from: '#052e2b', to: '#0ea5e9' },
+  { label: 'Sunset', from: '#3b0764', to: '#f97316' },
+  { label: 'Blush', from: '#4c0519', to: '#fb7185' },
+  { label: 'Slate', from: '#0f172a', to: '#64748b' },
+];
+const LIGHTING_SWATCHES = ['#fff4e6', '#ffffff', '#dbeafe', '#ffb36b', '#7fffe0', '#ff8ad8'];
+
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function normalizeBackground(value: unknown): AvatarBackground {
+  if (value && typeof value === 'object') {
+    const raw = value as Record<string, unknown>;
+    if (
+      raw.mode === 'gradient' &&
+      typeof raw.from === 'string' &&
+      HEX_COLOR.test(raw.from) &&
+      typeof raw.to === 'string' &&
+      HEX_COLOR.test(raw.to)
+    ) {
+      return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
+    }
+  }
+  return { ...DEFAULT_BACKGROUND };
+}
+
+function normalizeLighting(value: unknown): AvatarLighting {
+  if (!value || typeof value !== 'object') return { ...DEFAULT_LIGHTING };
+  const raw = value as Record<string, unknown>;
+  return {
+    color: typeof raw.color === 'string' && HEX_COLOR.test(raw.color) ? raw.color.toLowerCase() : DEFAULT_LIGHTING.color,
+    intensity: clampNumber(raw.intensity, 0, 1, DEFAULT_LIGHTING.intensity),
+    brightness: clampNumber(raw.brightness, 0.55, 1.6, DEFAULT_LIGHTING.brightness),
+    x: clampNumber(raw.x, 0, 100, DEFAULT_LIGHTING.x),
+    y: clampNumber(raw.y, 0, 100, DEFAULT_LIGHTING.y),
+    z: clampNumber(raw.z, 0, 100, DEFAULT_LIGHTING.z),
+  };
+}
 
 function need<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -137,6 +203,10 @@ function renderAvatars(): void {
       const label = escapeHtml(row.label);
       const subtitle = escapeHtml(row.subtitle);
       const url = escapeHtml(row.url);
+      const background = normalizeBackground(row.background);
+      const lighting = normalizeLighting(row.lighting);
+      const bgFrom = background.mode === 'gradient' ? background.from : '#0b1220';
+      const bgTo = background.mode === 'gradient' ? background.to : '#1d4ed8';
       return `
         <article class="admin-avatar ${row.is_default ? 'is-default' : ''}" data-id="${id}">
           <div class="admin-avatar-head">
@@ -167,6 +237,59 @@ function renderAvatars(): void {
             <button class="admin-btn admin-btn-small" type="button" data-action="save">Save</button>
             <span class="admin-avatar-url" title="${url}">${url}</span>
           </div>
+          <div class="admin-appearance">
+            <div class="admin-appearance-col">
+              <h3>Default background</h3>
+              <div class="admin-appearance-grid">
+                <label class="admin-field">
+                  <span>Mode</span>
+                  <select data-edit="bg-mode">
+                    <option value="studio" ${background.mode === 'studio' ? 'selected' : ''}>Studio</option>
+                    <option value="gradient" ${background.mode === 'gradient' ? 'selected' : ''}>Gradient</option>
+                  </select>
+                </label>
+                <label class="admin-field">
+                  <span>From</span>
+                  <input type="color" data-edit="bg-from" value="${bgFrom}" />
+                </label>
+                <label class="admin-field">
+                  <span>To</span>
+                  <input type="color" data-edit="bg-to" value="${bgTo}" />
+                </label>
+              </div>
+              <div class="admin-swatches">
+                ${BACKGROUND_PRESETS.map(
+                  (preset) => `<button type="button" class="admin-swatch ${background.mode === 'gradient' && background.from === preset.from && background.to === preset.to ? 'is-active' : ''}" data-swatch="bg" data-bg-from="${preset.from}" data-bg-to="${preset.to}" title="${escapeHtml(preset.label)}" aria-label="${escapeHtml(preset.label)} gradient" style="background: linear-gradient(135deg, ${preset.from}, ${preset.to})"></button>`,
+                ).join('')}
+              </div>
+            </div>
+            <div class="admin-appearance-col">
+              <h3>Default lighting</h3>
+              <div class="admin-appearance-grid">
+                <label class="admin-field">
+                  <span>Color</span>
+                  <input type="color" data-edit="light-color" value="${lighting.color}" />
+                </label>
+                <div class="admin-swatches admin-light-swatches">
+                  ${LIGHTING_SWATCHES.map(
+                    (color) => `<button type="button" class="admin-swatch ${lighting.color === color.toLowerCase() ? 'is-active' : ''}" data-swatch="light" data-light-color="${color}" title="${color}" aria-label="Light color ${color}" style="background: ${color}"></button>`,
+                  ).join('')}
+                </div>
+              </div>
+              <div class="admin-slider-grid">
+                <label class="admin-slider"><span>Brightness</span><input type="range" data-edit="light-brightness" min="0.55" max="1.6" step="0.01" value="${lighting.brightness}" /><output data-out="light-brightness">${Math.round(lighting.brightness * 100)}%</output></label>
+                <label class="admin-slider"><span>Intensity</span><input type="range" data-edit="light-intensity" min="0" max="1" step="0.01" value="${lighting.intensity}" /><output data-out="light-intensity">${Math.round(lighting.intensity * 100)}%</output></label>
+                <label class="admin-slider"><span>X</span><input type="range" data-edit="light-x" min="0" max="100" step="1" value="${Math.round(lighting.x)}" /><output data-out="light-x">${Math.round(lighting.x)}%</output></label>
+                <label class="admin-slider"><span>Y</span><input type="range" data-edit="light-y" min="0" max="100" step="1" value="${Math.round(lighting.y)}" /><output data-out="light-y">${Math.round(lighting.y)}%</output></label>
+                <label class="admin-slider"><span>Z</span><input type="range" data-edit="light-z" min="0" max="100" step="1" value="${Math.round(lighting.z)}" /><output data-out="light-z">${Math.round(lighting.z)}%</output></label>
+              </div>
+            </div>
+            <div class="admin-appearance-actions">
+              <button class="admin-btn admin-btn-small admin-btn-primary" type="button" data-action="save-appearance">Save background &amp; lighting</button>
+              <button class="admin-btn admin-btn-small" type="button" data-action="reset-appearance">Reset to defaults</button>
+              <span class="admin-hint-inline">Loaded automatically in the lab for this avatar; URL params still override.</span>
+            </div>
+          </div>
         </article>
       `;
     })
@@ -184,7 +307,10 @@ async function loadAvatars(): Promise<void> {
     setAppMessage(`Could not load avatars: ${error.message}`, true);
     return;
   }
-  avatars = (data ?? []) as AvatarRow[];
+  avatars = (data ?? []).map((raw) => {
+    const row = raw as Omit<AvatarRow, 'background' | 'lighting'> & { background?: unknown; lighting?: unknown };
+    return { ...row, background: normalizeBackground(row.background), lighting: normalizeLighting(row.lighting) };
+  });
   renderAvatars();
 }
 
@@ -345,9 +471,33 @@ async function moveAvatar(id: string, direction: number): Promise<void> {
 async function handleListClick(event: MouseEvent): Promise<void> {
   if (!supabase) return;
   const target = event.target as HTMLElement;
+  const article = target.closest<HTMLElement>('.admin-avatar');
+  const swatch = target.closest<HTMLButtonElement>('button[data-swatch]');
+  if (swatch && article) {
+    if (swatch.dataset.swatch === 'bg') {
+      const from = swatch.dataset.bgFrom ?? '#0b1220';
+      const to = swatch.dataset.bgTo ?? '#1d4ed8';
+      const modeInput = article.querySelector<HTMLSelectElement>('select[data-edit="bg-mode"]');
+      const fromInput = article.querySelector<HTMLInputElement>('input[data-edit="bg-from"]');
+      const toInput = article.querySelector<HTMLInputElement>('input[data-edit="bg-to"]');
+      if (modeInput) modeInput.value = 'gradient';
+      if (fromInput) fromInput.value = from;
+      if (toInput) toInput.value = to;
+      article.querySelectorAll<HTMLButtonElement>('button[data-swatch="bg"]').forEach((item) => {
+        item.classList.toggle('is-active', item === swatch);
+      });
+    } else if (swatch.dataset.swatch === 'light') {
+      const color = swatch.dataset.lightColor ?? '#fff4e6';
+      const colorInput = article.querySelector<HTMLInputElement>('input[data-edit="light-color"]');
+      if (colorInput) colorInput.value = color;
+      article.querySelectorAll<HTMLButtonElement>('button[data-swatch="light"]').forEach((item) => {
+        item.classList.toggle('is-active', item === swatch);
+      });
+    }
+    return;
+  }
   const button = target.closest<HTMLButtonElement>('button[data-action]');
   if (!button || button.disabled) return;
-  const article = button.closest<HTMLElement>('.admin-avatar');
   const id = article?.dataset.id;
   const row = id ? avatars.find((item) => item.id === id) : undefined;
   if (!id || !row) return;
@@ -383,6 +533,33 @@ async function handleListClick(event: MouseEvent): Promise<void> {
         .eq('id', id);
       if (error) throw error;
       setAppMessage(`Updated ${id}.`);
+    } else if (action === 'save-appearance') {
+      const mode = article?.querySelector<HTMLSelectElement>('select[data-edit="bg-mode"]')?.value === 'gradient' ? 'gradient' : 'studio';
+      const bgFrom = article?.querySelector<HTMLInputElement>('input[data-edit="bg-from"]')?.value ?? '#0b1220';
+      const bgTo = article?.querySelector<HTMLInputElement>('input[data-edit="bg-to"]')?.value ?? '#1d4ed8';
+      const background: AvatarBackground =
+        mode === 'gradient' && HEX_COLOR.test(bgFrom) && HEX_COLOR.test(bgTo)
+          ? { mode: 'gradient', from: bgFrom.toLowerCase(), to: bgTo.toLowerCase() }
+          : { mode: 'studio' };
+      const lightingColor = article?.querySelector<HTMLInputElement>('input[data-edit="light-color"]')?.value ?? DEFAULT_LIGHTING.color;
+      const lighting: AvatarLighting = {
+        color: HEX_COLOR.test(lightingColor) ? lightingColor.toLowerCase() : DEFAULT_LIGHTING.color,
+        intensity: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-intensity"]')?.value, 0, 1, DEFAULT_LIGHTING.intensity),
+        brightness: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-brightness"]')?.value, 0.55, 1.6, DEFAULT_LIGHTING.brightness),
+        x: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-x"]')?.value, 0, 100, DEFAULT_LIGHTING.x),
+        y: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-y"]')?.value, 0, 100, DEFAULT_LIGHTING.y),
+        z: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-z"]')?.value, 0, 100, DEFAULT_LIGHTING.z),
+      };
+      const { error } = await supabase.from('avatars').update({ background, lighting }).eq('id', id);
+      if (error) throw error;
+      setAppMessage(`Saved background & lighting for ${id}.`);
+    } else if (action === 'reset-appearance') {
+      const { error } = await supabase
+        .from('avatars')
+        .update({ background: DEFAULT_BACKGROUND, lighting: DEFAULT_LIGHTING })
+        .eq('id', id);
+      if (error) throw error;
+      setAppMessage(`Reset background & lighting for ${id} to defaults.`);
     } else if (action === 'up' || action === 'down') {
       await moveAvatar(id, action === 'up' ? -1 : 1);
       return;
@@ -428,6 +605,21 @@ function bindEvents(): void {
   });
   avatarList.addEventListener('click', (event) => {
     void handleListClick(event);
+  });
+  avatarList.addEventListener('input', (event) => {
+    const target = event.target as HTMLElement;
+    const input = target.closest<HTMLInputElement>('input[data-edit]');
+    if (!input) return;
+    const field = input.dataset.edit ?? '';
+    const article = input.closest<HTMLElement>('.admin-avatar');
+    if (!article || !field.startsWith('light-')) return;
+    const output = article.querySelector<HTMLOutputElement>(`[data-out="${field}"]`);
+    if (!output) return;
+    const value = Number(input.value);
+    if (!Number.isFinite(value)) return;
+    output.textContent = field === 'light-brightness' || field === 'light-intensity'
+      ? `${Math.round(value * 100)}%`
+      : `${Math.round(value)}%`;
   });
 }
 

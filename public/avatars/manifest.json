@@ -5,7 +5,18 @@
       "id": "elf-me-01-refined",
       "label": "Elf me 01",
       "url": "avatars/elf-me-01-refined.zip",
-      "subtitle": "LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP"
+      "subtitle": "LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP",
+      "background": {
+        "mode": "studio"
+      },
+      "lighting": {
+        "color": "#fff4e6",
+        "intensity": 0.28,
+        "brightness": 1.0,
+        "x": 32,
+        "y": 22,
+        "z": 68
+      }
     }
   ]
 }

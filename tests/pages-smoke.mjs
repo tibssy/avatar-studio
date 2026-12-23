@@ -191,6 +191,8 @@ try {
             label: 'Elf me 01',
             subtitle: 'LAM-20K · remote manifest · 20,018 Gaussians · 4.1 MB ZIP',
             url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+            background: { mode: 'gradient', from: '#052e2b', to: '#0ea5e9' },
+            lighting: { color: '#ffb36b', intensity: 0.6, brightness: 1.1, x: 70, y: 30, z: 75 },
           },
         ],
       }),
@@ -220,6 +222,14 @@ try {
     null,
     { timeout: 60000 },
   );
+  await page.waitForFunction(
+    () => {
+      const bg = window.__gaussianLab?.getBackground?.();
+      return bg && bg.mode === 'gradient' && bg.hasSceneBackground && bg.textureReady;
+    },
+    null,
+    { timeout: 10000 },
+  );
   const info = await page.evaluate(() => {
     const lab = window.__gaussianLab;
     const watermark = document.getElementById('lab-watermark');
@@ -229,6 +239,8 @@ try {
       manifestSource: lab?.manifestSource,
       avatars: lab?.avatars,
       splats: lab?.renderer?.viewer?.gaussianSplatCount,
+      background: lab?.getBackground(),
+      lighting: lab?.getLighting(),
       watermark: watermark?.textContent?.trim() ?? '',
       watermarkVisible: Boolean(watermark && !watermark.hidden && watermark.getBoundingClientRect().width > 0),
       disclosureVisible: Boolean(disclosure && disclosure.getBoundingClientRect().width > 0),
@@ -240,6 +252,24 @@ try {
   assert(supabaseManifestRequests >= 1, 'Supabase manifest RPC was not requested.');
   assert(info.subtitle.includes('LAM-20K') && info.subtitle.includes('remote manifest'), `Unexpected subtitle: ${info.subtitle}`);
   assert(Array.isArray(info.avatars) && info.avatars.length === 1, `Unexpected manifest avatars: ${JSON.stringify(info.avatars)}`);
+  assert(
+    info.background.mode === 'gradient' &&
+      info.background.from === '#052e2b' &&
+      info.background.to === '#0ea5e9' &&
+      info.background.hasSceneBackground &&
+      info.background.textureReady,
+    `Avatar background preset was not applied: ${JSON.stringify(info.background)}`,
+  );
+  assert(
+    info.lighting.color.toLowerCase() === '#ffb36b' &&
+      Math.abs(info.lighting.intensity - 0.6) < 0.01 &&
+      Math.abs(info.lighting.brightness - 1.1) < 0.01 &&
+      Math.round(info.lighting.x) === 70 &&
+      Math.round(info.lighting.y) === 30 &&
+      Math.round(info.lighting.z) === 75 &&
+      info.lighting.shaderLighting === true,
+    `Avatar lighting preset was not applied: ${JSON.stringify(info.lighting)}`,
+  );
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
   await page.screenshot({ path: join(artifactsDir, 'lab-pages.png') });
@@ -313,6 +343,109 @@ try {
   assert(adminInfo.loginVisible, `Admin page should show magic-link login with test Supabase config: ${JSON.stringify(adminInfo)}`);
   await adminPage.screenshot({ path: join(artifactsDir, 'lab-admin.png') });
   await adminPage.close();
+
+  // Mocked authenticated admin: verify per-avatar background/lighting editor
+  // renders and saves the expected JSONB payload.
+  const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  let adminRows = [
+    {
+      id: 'elf-me-01-refined',
+      label: 'Elf me 01',
+      subtitle: 'LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP',
+      url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+      storage_path: null,
+      is_default: true,
+      published: true,
+      sort_order: 0,
+      background: { mode: 'studio' },
+      lighting: { color: '#fff4e6', intensity: 0.28, brightness: 1.0, x: 32, y: 22, z: 68 },
+    },
+  ];
+  const appearancePatches = [];
+  await adminContext.route('https://test.supabase.co/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    if (path.endsWith('/rest/v1/rpc/is_admin')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(adminRows) });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatars') && request.method() === 'PATCH') {
+      const body = JSON.parse(request.postData() || '{}');
+      const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
+      appearancePatches.push({ id, body });
+      adminRows = adminRows.map((row) => (row.id === id ? { ...row, ...body } : row));
+      await route.fulfill({ status: 204, body: '' });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+  });
+  await adminContext.addInitScript(() => {
+    const session = {
+      access_token: 'mock-access-token',
+      token_type: 'bearer',
+      expires_in: 3600,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+      refresh_token: 'mock-refresh-token',
+      user: {
+        id: 'bbba994e-1d21-4109-98a3-475c49219f25',
+        aud: 'authenticated',
+        role: 'authenticated',
+        email: 'norbert.tiborcz@gmail.com',
+        app_metadata: {},
+        user_metadata: {},
+        created_at: '2026-12-23T01:00:51.456Z',
+      },
+    };
+    localStorage.setItem('sb-test-auth-token', JSON.stringify(session));
+  });
+  const adminAppPage = await adminContext.newPage();
+  adminAppPage.on('pageerror', (error) => pageErrors.push(`[admin-app] ${error.message}`));
+  adminAppPage.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`[admin-app] ${message.text()}`);
+  });
+  await adminAppPage.goto(`${origin}${BASE}admin.html`, { waitUntil: 'domcontentloaded' });
+  await adminAppPage.waitForFunction(
+    () => document.getElementById('admin-app')?.hidden === false,
+    null,
+    { timeout: 15000 },
+  );
+  await adminAppPage.click('button[data-swatch="bg"][title="Aurora"]');
+  await adminAppPage.click('button[data-swatch="light"][data-light-color="#ffb36b"]');
+  await adminAppPage.evaluate(() => {
+    const set = (selector, value) => {
+      const input = document.querySelector(selector);
+      input.value = value;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('input[data-edit="light-intensity"]', '0.6');
+    set('input[data-edit="light-brightness"]', '1.1');
+    set('input[data-edit="light-x"]', '70');
+  });
+  await adminAppPage.click('button[data-action="save-appearance"]');
+  await adminAppPage.waitForFunction(
+    () => /Saved background/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(appearancePatches.length === 1, `Expected one appearance PATCH, got ${JSON.stringify(appearancePatches)}`);
+  const saved = appearancePatches[0].body;
+  assert(
+    saved.background?.mode === 'gradient' &&
+      saved.background?.from === '#052e2b' &&
+      saved.background?.to === '#0ea5e9' &&
+      saved.lighting?.color === '#ffb36b' &&
+      Math.abs(saved.lighting?.intensity - 0.6) < 0.001 &&
+      Math.abs(saved.lighting?.brightness - 1.1) < 0.001 &&
+      Math.round(saved.lighting?.x) === 70,
+    `Unexpected appearance payload: ${JSON.stringify(saved)}`,
+  );
+  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-appearance.png'), fullPage: true });
+  await adminContext.close();
 
   const wrongBase = requests.filter((path) => !path.startsWith(BASE));
   assert(wrongBase.length === 0, `Requests escaped the Pages base path: ${wrongBase.join(', ')}`);

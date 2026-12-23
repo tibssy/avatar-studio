@@ -22,11 +22,28 @@ type TrackingModule = typeof import('./lib/avatarTracking');
 
 /* ------------------------------------------------------------------ assets */
 
+interface AvatarBackgroundPreset {
+  mode: 'studio' | 'gradient';
+  from?: string;
+  to?: string;
+}
+
+interface AvatarLightingPreset {
+  color: string;
+  intensity: number;
+  brightness: number;
+  x: number;
+  y: number;
+  z: number;
+}
+
 interface AvatarManifestEntry {
   id: string;
   label?: string;
   url: string;
   subtitle: string;
+  background?: AvatarBackgroundPreset;
+  lighting?: AvatarLightingPreset;
 }
 
 interface AvatarManifest {
@@ -54,27 +71,71 @@ const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
 let manifestSource: 'static' | 'supabase' = 'static';
 
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+
+function normalizeBackgroundPreset(value: unknown): AvatarBackgroundPreset | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  if (raw.mode === 'studio') return { mode: 'studio' };
+  if (
+    raw.mode === 'gradient' &&
+    typeof raw.from === 'string' &&
+    HEX_COLOR.test(raw.from) &&
+    typeof raw.to === 'string' &&
+    HEX_COLOR.test(raw.to)
+  ) {
+    return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
+  }
+  return undefined;
+}
+
+function normalizeLightingPreset(value: unknown): AvatarLightingPreset | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const raw = value as Record<string, unknown>;
+  const number = (input: unknown, min: number, max: number): number | null => {
+    const parsed = Number(input);
+    if (!Number.isFinite(parsed)) return null;
+    return Math.min(max, Math.max(min, parsed));
+  };
+  const color = typeof raw.color === 'string' && HEX_COLOR.test(raw.color) ? raw.color.toLowerCase() : null;
+  const intensity = number(raw.intensity, 0, 1);
+  const brightness = number(raw.brightness, 0.55, 1.6);
+  const x = number(raw.x, 0, 100);
+  const y = number(raw.y, 0, 100);
+  const z = number(raw.z, 0, 100);
+  if (color === null || intensity === null || brightness === null || x === null || y === null || z === null) {
+    return undefined;
+  }
+  return { color, intensity, brightness, x, y, z };
+}
+
+function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (typeof raw.id !== 'string' || typeof raw.url !== 'string' || typeof raw.subtitle !== 'string') return null;
+  const background = normalizeBackgroundPreset(raw.background);
+  const lighting = normalizeLightingPreset(raw.lighting);
+  return {
+    id: raw.id,
+    label: typeof raw.label === 'string' ? raw.label : undefined,
+    url: raw.url,
+    subtitle: raw.subtitle,
+    ...(background ? { background } : {}),
+    ...(lighting ? { lighting } : {}),
+  };
+}
+
 function normalizeManifest(data: unknown): AvatarManifest | null {
   if (!data || typeof data !== 'object') return null;
-  const raw = data as Partial<AvatarManifest>;
+  const raw = data as { default?: unknown; avatars?: unknown };
   const avatars = Array.isArray(raw.avatars)
-    ? raw.avatars
-        .filter(
-          (entry): entry is AvatarManifestEntry =>
-            Boolean(
-              entry &&
-                typeof entry.id === 'string' &&
-                typeof entry.url === 'string' &&
-                typeof entry.subtitle === 'string',
-            ),
-        )
-        .map((entry) => ({
-          ...entry,
-          label: typeof entry.label === 'string' ? entry.label : undefined,
-        }))
+    ? raw.avatars.map(normalizeManifestEntry).filter((entry): entry is AvatarManifestEntry => entry !== null)
     : [];
   if (avatars.length === 0) return null;
-  const defaultId = avatars.some((entry) => entry.id === raw.default) ? raw.default! : avatars[0].id;
+  const defaultId =
+    typeof raw.default === 'string' && avatars.some((entry) => entry.id === raw.default)
+      ? raw.default
+      : avatars[0].id;
   return { default: defaultId, avatars };
 }
 
@@ -1372,6 +1433,37 @@ async function cleanup(): Promise<void> {
   viewer = null;
 }
 
+function applyAvatarAppearance(): void {
+  backgroundMode = 'studio';
+  backgroundTab = 'studio';
+  gradientFrom = '#0b1220';
+  gradientTo = '#1d4ed8';
+  lightColor = LIGHT_DEFAULTS.color;
+  lightIntensity = LIGHT_DEFAULTS.intensity;
+  lightBrightness = LIGHT_DEFAULTS.brightness;
+  lightX = LIGHT_DEFAULTS.x;
+  lightY = LIGHT_DEFAULTS.y;
+  lightZ = LIGHT_DEFAULTS.z;
+
+  const background = avatar.background;
+  if (background?.mode === 'gradient' && background.from && background.to) {
+    backgroundMode = 'gradient';
+    backgroundTab = 'gradient';
+    gradientFrom = background.from;
+    gradientTo = background.to;
+  }
+
+  const lighting = avatar.lighting;
+  if (lighting) {
+    lightColor = lighting.color;
+    lightIntensity = clamp(lighting.intensity, 0, 1);
+    lightBrightness = clamp(lighting.brightness, 0.55, 1.6);
+    lightX = clamp(lighting.x, 0, 100);
+    lightY = clamp(lighting.y, 0, 100);
+    lightZ = clamp(lighting.z, 0, 100);
+  }
+}
+
 async function loadAvatar(): Promise<void> {
   try {
     await resolveAvatar();
@@ -1417,6 +1509,7 @@ async function loadAvatar(): Promise<void> {
     subtitle.textContent = avatar.subtitle;
     statusDirty = true;
     lastStatusAt = 0;
+    applyAvatarAppearance();
     const bgParam = params.get('bg');
     if (bgParam === 'gradient' || bgParam === 'studio') {
       backgroundMode = bgParam;
@@ -1451,6 +1544,8 @@ async function loadAvatar(): Promise<void> {
         label: item.label ?? item.id,
         subtitle: item.subtitle,
         url: resolvePublicUrl(item.url),
+        background: item.background ?? null,
+        lighting: item.lighting ?? null,
       })),
       getExpressionData: () => ({ ...currentWeights }),
       getNeckPose: () => neckPose,
@@ -1475,6 +1570,8 @@ async function loadAvatar(): Promise<void> {
       getBackground: () => ({
         mode: backgroundMode,
         tab: backgroundTab,
+        from: gradientFrom,
+        to: gradientTo,
         hasSceneBackground: Boolean(viewer?.threeScene?.background),
         textureReady: Boolean(backgroundTexture),
       }),
