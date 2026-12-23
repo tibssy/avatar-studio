@@ -2,18 +2,8 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
+import { generateAvatarThumbnail } from './thumbnails';
 import './admin.css';
-
-type AvatarBackground = { mode: 'studio' } | { mode: 'gradient'; from: string; to: string };
-
-interface AvatarLighting {
-  color: string;
-  intensity: number;
-  brightness: number;
-  x: number;
-  y: number;
-  z: number;
-}
 
 interface AvatarRow {
   id: string;
@@ -24,64 +14,45 @@ interface AvatarRow {
   is_default: boolean;
   published: boolean;
   sort_order: number;
-  background: AvatarBackground;
-  lighting: AvatarLighting;
+  is_favorite: boolean;
+  thumbnail_url: string | null;
 }
 
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
-const HEX_COLOR = /^#[0-9a-f]{6}$/i;
-const DEFAULT_BACKGROUND: AvatarBackground = { mode: 'studio' };
-const DEFAULT_LIGHTING: AvatarLighting = {
-  color: '#fff4e6',
-  intensity: 0.28,
-  brightness: 1.0,
-  x: 32,
-  y: 22,
-  z: 68,
-};
-const BACKGROUND_PRESETS = [
-  { label: 'Midnight', from: '#0b1220', to: '#1d4ed8' },
-  { label: 'Aurora', from: '#052e2b', to: '#0ea5e9' },
-  { label: 'Sunset', from: '#3b0764', to: '#f97316' },
-  { label: 'Blush', from: '#4c0519', to: '#fb7185' },
-  { label: 'Slate', from: '#0f172a', to: '#64748b' },
-];
-const LIGHTING_SWATCHES = ['#fff4e6', '#ffffff', '#dbeafe', '#ffb36b', '#7fffe0', '#ff8ad8'];
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed)) return fallback;
-  return Math.min(max, Math.max(min, parsed));
-}
+/* ------------------------------------------------------------------- icons */
 
-function normalizeBackground(value: unknown): AvatarBackground {
-  if (value && typeof value === 'object') {
-    const raw = value as Record<string, unknown>;
-    if (
-      raw.mode === 'gradient' &&
-      typeof raw.from === 'string' &&
-      HEX_COLOR.test(raw.from) &&
-      typeof raw.to === 'string' &&
-      HEX_COLOR.test(raw.to)
-    ) {
-      return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
-    }
-  }
-  return { ...DEFAULT_BACKGROUND };
-}
+type IconName =
+  | 'edit'
+  | 'star'
+  | 'starFilled'
+  | 'default'
+  | 'open'
+  | 'eye'
+  | 'eyeOff'
+  | 'up'
+  | 'down'
+  | 'trash'
+  | 'image';
 
-function normalizeLighting(value: unknown): AvatarLighting {
-  if (!value || typeof value !== 'object') return { ...DEFAULT_LIGHTING };
-  const raw = value as Record<string, unknown>;
-  return {
-    color: typeof raw.color === 'string' && HEX_COLOR.test(raw.color) ? raw.color.toLowerCase() : DEFAULT_LIGHTING.color,
-    intensity: clampNumber(raw.intensity, 0, 1, DEFAULT_LIGHTING.intensity),
-    brightness: clampNumber(raw.brightness, 0.55, 1.6, DEFAULT_LIGHTING.brightness),
-    x: clampNumber(raw.x, 0, 100, DEFAULT_LIGHTING.x),
-    y: clampNumber(raw.y, 0, 100, DEFAULT_LIGHTING.y),
-    z: clampNumber(raw.z, 0, 100, DEFAULT_LIGHTING.z),
+function icon(name: IconName): string {
+  const paths: Record<IconName, string> = {
+    edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z"/>',
+    starFilled: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z" fill="currentColor"/>',
+    default: '<circle cx="12" cy="12" r="9"/><path d="m8 12.2 2.6 2.6L16.2 9"/>',
+    open: '<path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
+    eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
+    eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.2A10.5 10.5 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.1 4.1"/><path d="M6.5 6.9C3.7 8.7 2 12 2 12s3.6 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    up: '<path d="m6 14 6-6 6 6"/>',
+    down: '<path d="m6 10 6 6 6-6"/>',
+    trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/>',
+    image: '<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9.5" r="1.5"/><path d="m21 16-5-5L5 20"/>',
   };
+  return `<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[name]}</svg>`;
 }
+
+/* --------------------------------------------------------------------- dom */
 
 function need<T extends HTMLElement>(id: string): T {
   const element = document.getElementById(id);
@@ -134,6 +105,8 @@ const supabase: SupabaseClient | null = configured
 let avatars: AvatarRow[] = [];
 let authEpoch = 0;
 let uploadBusy = false;
+
+/* ----------------------------------------------------------------- helpers */
 
 function describeError(error: unknown): string {
   if (error && typeof error === 'object' && 'message' in error) {
@@ -194,6 +167,8 @@ function setUploadBusy(busy: boolean): void {
   uploadSubmit.textContent = busy ? 'Uploading…' : 'Upload & save';
 }
 
+/* ------------------------------------------------------------------- cards */
+
 function renderAvatars(): void {
   const sorted = [...avatars].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   emptyEl.hidden = sorted.length > 0;
@@ -202,99 +177,69 @@ function renderAvatars(): void {
       const id = escapeHtml(row.id);
       const label = escapeHtml(row.label);
       const subtitle = escapeHtml(row.subtitle);
-      const url = escapeHtml(row.url);
-      const background = normalizeBackground(row.background);
-      const lighting = normalizeLighting(row.lighting);
-      const bgFrom = background.mode === 'gradient' ? background.from : '#0b1220';
-      const bgTo = background.mode === 'gradient' ? background.to : '#1d4ed8';
+      const idUrl = encodeURIComponent(row.id);
+      const thumb = row.thumbnail_url ? escapeHtml(row.thumbnail_url) : '';
       return `
-        <article class="admin-avatar ${row.is_default ? 'is-default' : ''}" data-id="${id}">
-          <div class="admin-avatar-head">
-            <div class="admin-avatar-title">
-              <strong>${label}</strong>
-              <code>${id}</code>
+        <article class="admin-avatar-card ${row.is_default ? 'is-default' : ''} ${row.is_favorite ? 'is-favorite' : ''}" data-id="${id}">
+          <div class="admin-card-thumb">
+            ${thumb
+              ? `<img src="${thumb}" alt="${label}" loading="lazy" />`
+              : `<div class="admin-card-thumb-fallback">${icon('image')}</div>`}
+            <div class="admin-card-badges">
               ${row.is_default ? '<span class="admin-badge admin-badge-default">Default</span>' : ''}
-              ${row.published ? '<span class="admin-badge">Published</span>' : '<span class="admin-badge admin-badge-muted">Draft</span>'}
+              ${row.published ? '' : '<span class="admin-badge admin-badge-muted">Draft</span>'}
             </div>
-            <div class="admin-avatar-actions">
-              <a class="admin-btn admin-btn-small" href="./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}" target="_blank" rel="noopener">Open in lab</a>
-              <a class="admin-btn admin-btn-small admin-btn-edit" href="./editor.html?avatar=${encodeURIComponent(row.id)}">Edit</a>
-              <button class="admin-btn admin-btn-small" type="button" data-action="default" ${row.is_default ? 'disabled' : ''}>Make default</button>
-              <button class="admin-btn admin-btn-small" type="button" data-action="publish">${row.published ? 'Unpublish' : 'Publish'}</button>
-              <button class="admin-btn admin-btn-small" type="button" data-action="up" ${index === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${id} up">↑</button>
-              <button class="admin-btn admin-btn-small" type="button" data-action="down" ${index === sorted.length - 1 ? 'disabled' : ''} title="Move down" aria-label="Move ${id} down">↓</button>
-              <button class="admin-btn admin-btn-small admin-btn-danger" type="button" data-action="delete">Delete</button>
+            <div class="admin-card-overlay">
+              <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Edit 3D preview, background and lighting" aria-label="Edit ${label} in 3D preview">${icon('edit')}</a>
+              <button class="admin-icon-btn admin-icon-favorite ${row.is_favorite ? 'is-active' : ''}" type="button" data-action="favorite" title="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${row.is_favorite}">${icon(row.is_favorite ? 'starFilled' : 'star')}</button>
+              <button class="admin-icon-btn admin-icon-default ${row.is_default ? 'is-active' : ''}" type="button" data-action="default" title="${row.is_default ? 'Default avatar' : 'Set as default'}" aria-label="${row.is_default ? 'Default avatar' : 'Set as default'}" ${row.is_default ? 'disabled' : ''}>${icon('default')}</button>
             </div>
+            <code class="admin-id-chip" title="${id}">${id}</code>
           </div>
-          <div class="admin-avatar-edit">
-            <label class="admin-field">
-              <span>Label</span>
-              <input data-edit="label" type="text" value="${label}" />
-            </label>
-            <label class="admin-field">
-              <span>Subtitle</span>
-              <input data-edit="subtitle" type="text" value="${subtitle}" />
-            </label>
-            <button class="admin-btn admin-btn-small" type="button" data-action="save">Save</button>
-            <span class="admin-avatar-url" title="${url}">${url}</span>
-          </div>
-          <div class="admin-appearance">
-            <div class="admin-appearance-col">
-              <h3>Default background</h3>
-              <div class="admin-appearance-grid">
-                <label class="admin-field">
-                  <span>Mode</span>
-                  <select data-edit="bg-mode">
-                    <option value="studio" ${background.mode === 'studio' ? 'selected' : ''}>Studio</option>
-                    <option value="gradient" ${background.mode === 'gradient' ? 'selected' : ''}>Gradient</option>
-                  </select>
-                </label>
-                <label class="admin-field">
-                  <span>From</span>
-                  <input type="color" data-edit="bg-from" value="${bgFrom}" />
-                </label>
-                <label class="admin-field">
-                  <span>To</span>
-                  <input type="color" data-edit="bg-to" value="${bgTo}" />
-                </label>
+          <div class="admin-card-body">
+            <input class="admin-name-input" data-edit="label" type="text" value="${label}" aria-label="Avatar name" spellcheck="false" />
+            <input class="admin-subtitle-input" data-edit="subtitle" type="text" value="${subtitle}" aria-label="Avatar subtitle" placeholder="Subtitle" spellcheck="false" />
+            <div class="admin-card-foot">
+              <div class="admin-card-actions">
+                <a class="admin-icon-btn admin-icon-small" href="./gaussian-lab.html?avatar=${idUrl}" target="_blank" rel="noopener" title="Open in lab" aria-label="Open ${label} in the lab">${icon('open')}</a>
+                <button class="admin-icon-btn admin-icon-small" type="button" data-action="publish" title="${row.published ? 'Unpublish' : 'Publish'}" aria-label="${row.published ? 'Unpublish' : 'Publish'} ${label}">${icon(row.published ? 'eye' : 'eyeOff')}</button>
+                <button class="admin-icon-btn admin-icon-small" type="button" data-action="up" title="Move earlier" aria-label="Move ${label} earlier" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
+                <button class="admin-icon-btn admin-icon-small" type="button" data-action="down" title="Move later" aria-label="Move ${label} later" ${index === sorted.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
+                <button class="admin-icon-btn admin-icon-small admin-icon-danger" type="button" data-action="delete" title="Delete" aria-label="Delete ${label}">${icon('trash')}</button>
               </div>
-              <div class="admin-swatches">
-                ${BACKGROUND_PRESETS.map(
-                  (preset) => `<button type="button" class="admin-swatch ${background.mode === 'gradient' && background.from === preset.from && background.to === preset.to ? 'is-active' : ''}" data-swatch="bg" data-bg-from="${preset.from}" data-bg-to="${preset.to}" title="${escapeHtml(preset.label)}" aria-label="${escapeHtml(preset.label)} gradient" style="background: linear-gradient(135deg, ${preset.from}, ${preset.to})"></button>`,
-                ).join('')}
-              </div>
-            </div>
-            <div class="admin-appearance-col">
-              <h3>Default lighting</h3>
-              <div class="admin-appearance-grid">
-                <label class="admin-field">
-                  <span>Color</span>
-                  <input type="color" data-edit="light-color" value="${lighting.color}" />
-                </label>
-                <div class="admin-swatches admin-light-swatches">
-                  ${LIGHTING_SWATCHES.map(
-                    (color) => `<button type="button" class="admin-swatch ${lighting.color === color.toLowerCase() ? 'is-active' : ''}" data-swatch="light" data-light-color="${color}" title="${color}" aria-label="Light color ${color}" style="background: ${color}"></button>`,
-                  ).join('')}
-                </div>
-              </div>
-              <div class="admin-slider-grid">
-                <label class="admin-slider"><span>Brightness</span><input type="range" data-edit="light-brightness" min="0.55" max="1.6" step="0.01" value="${lighting.brightness}" /><output data-out="light-brightness">${Math.round(lighting.brightness * 100)}%</output></label>
-                <label class="admin-slider"><span>Intensity</span><input type="range" data-edit="light-intensity" min="0" max="1" step="0.01" value="${lighting.intensity}" /><output data-out="light-intensity">${Math.round(lighting.intensity * 100)}%</output></label>
-                <label class="admin-slider"><span>X</span><input type="range" data-edit="light-x" min="0" max="100" step="1" value="${Math.round(lighting.x)}" /><output data-out="light-x">${Math.round(lighting.x)}%</output></label>
-                <label class="admin-slider"><span>Y</span><input type="range" data-edit="light-y" min="0" max="100" step="1" value="${Math.round(lighting.y)}" /><output data-out="light-y">${Math.round(lighting.y)}%</output></label>
-                <label class="admin-slider"><span>Z</span><input type="range" data-edit="light-z" min="0" max="100" step="1" value="${Math.round(lighting.z)}" /><output data-out="light-z">${Math.round(lighting.z)}%</output></label>
-              </div>
-            </div>
-            <div class="admin-appearance-actions">
-              <button class="admin-btn admin-btn-small admin-btn-primary" type="button" data-action="save-appearance">Save background &amp; lighting</button>
-              <button class="admin-btn admin-btn-small" type="button" data-action="reset-appearance">Reset to defaults</button>
-              <span class="admin-hint-inline">Loaded automatically in the lab for this avatar; URL params still override.</span>
             </div>
           </div>
         </article>
       `;
     })
     .join('');
+}
+
+async function refreshThumbnail(id: string, publicUrl: string | null): Promise<void> {
+  if (!supabase || !publicUrl) return;
+  try {
+    setAppMessage('Generating thumbnail…');
+    const blob = await generateAvatarThumbnail(id);
+    if (!blob) {
+      setAppMessage('Saved. Thumbnail could not be generated automatically — publish the avatar or use Refresh.');
+      return;
+    }
+    const path = `${id}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from('thumbnails')
+      .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
+    if (uploadError) throw uploadError;
+    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
+    const { error } = await supabase
+      .from('avatars')
+      .update({ thumbnail_url: `${data.publicUrl}?v=${Date.now()}` })
+      .eq('id', id);
+    if (error) throw error;
+    await loadAvatars();
+  } catch (error) {
+    console.warn('[admin] thumbnail refresh failed', error);
+    setAppMessage(`Thumbnail refresh failed: ${describeError(error)}`, true);
+  }
 }
 
 async function loadAvatars(): Promise<void> {
@@ -308,12 +253,11 @@ async function loadAvatars(): Promise<void> {
     setAppMessage(`Could not load avatars: ${error.message}`, true);
     return;
   }
-  avatars = (data ?? []).map((raw) => {
-    const row = raw as Omit<AvatarRow, 'background' | 'lighting'> & { background?: unknown; lighting?: unknown };
-    return { ...row, background: normalizeBackground(row.background), lighting: normalizeLighting(row.lighting) };
-  });
+  avatars = (data ?? []) as AvatarRow[];
   renderAvatars();
 }
+
+/* -------------------------------------------------------------------- auth */
 
 async function handleSession(session: Session | null): Promise<void> {
   const epoch = ++authEpoch;
@@ -370,6 +314,8 @@ async function signOut(): Promise<void> {
   setLoginMessage('Signed out.');
   showView('login');
 }
+
+/* ------------------------------------------------------------------ upload */
 
 async function validateAvatarZip(file: File): Promise<void> {
   if (file.size > MAX_ZIP_BYTES) throw new Error('ZIP is larger than 25 MB.');
@@ -445,12 +391,18 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
     uploadForm.reset();
     uploadPublished.checked = true;
     await loadAvatars();
+    if (published) {
+      await refreshThumbnail(id, url);
+      setAppMessage(`Saved ${id}${existing ? ' (replaced)' : ''} and refreshed its thumbnail.`);
+    }
   } catch (error) {
     setAppMessage(describeError(error), true);
   } finally {
     setUploadBusy(false);
   }
 }
+
+/* ----------------------------------------------------------- card actions */
 
 async function moveAvatar(id: string, direction: number): Promise<void> {
   if (!supabase) return;
@@ -469,45 +421,30 @@ async function moveAvatar(id: string, direction: number): Promise<void> {
   await loadAvatars();
 }
 
-async function handleListClick(event: MouseEvent): Promise<void> {
+async function handleCardClick(event: MouseEvent): Promise<void> {
   if (!supabase) return;
   const target = event.target as HTMLElement;
-  const article = target.closest<HTMLElement>('.admin-avatar');
-  const swatch = target.closest<HTMLButtonElement>('button[data-swatch]');
-  if (swatch && article) {
-    if (swatch.dataset.swatch === 'bg') {
-      const from = swatch.dataset.bgFrom ?? '#0b1220';
-      const to = swatch.dataset.bgTo ?? '#1d4ed8';
-      const modeInput = article.querySelector<HTMLSelectElement>('select[data-edit="bg-mode"]');
-      const fromInput = article.querySelector<HTMLInputElement>('input[data-edit="bg-from"]');
-      const toInput = article.querySelector<HTMLInputElement>('input[data-edit="bg-to"]');
-      if (modeInput) modeInput.value = 'gradient';
-      if (fromInput) fromInput.value = from;
-      if (toInput) toInput.value = to;
-      article.querySelectorAll<HTMLButtonElement>('button[data-swatch="bg"]').forEach((item) => {
-        item.classList.toggle('is-active', item === swatch);
-      });
-    } else if (swatch.dataset.swatch === 'light') {
-      const color = swatch.dataset.lightColor ?? '#fff4e6';
-      const colorInput = article.querySelector<HTMLInputElement>('input[data-edit="light-color"]');
-      if (colorInput) colorInput.value = color;
-      article.querySelectorAll<HTMLButtonElement>('button[data-swatch="light"]').forEach((item) => {
-        item.classList.toggle('is-active', item === swatch);
-      });
-    }
-    return;
-  }
   const button = target.closest<HTMLButtonElement>('button[data-action]');
   if (!button || button.disabled) return;
+  const article = button.closest<HTMLElement>('.admin-avatar-card');
   const id = article?.dataset.id;
   const row = id ? avatars.find((item) => item.id === id) : undefined;
   if (!id || !row) return;
   const action = button.dataset.action;
   try {
+    if (action === 'favorite') {
+      const next = !row.is_favorite;
+      const { error } = await supabase.from('avatars').update({ is_favorite: next }).eq('id', id);
+      if (error) throw error;
+      row.is_favorite = next;
+      renderAvatars();
+      setAppMessage(next ? `${row.label || id} added to favorites.` : `${row.label || id} removed from favorites.`);
+      return;
+    }
     if (action === 'default') {
       const { error } = await supabase.rpc('set_default_avatar', { avatar_id: id });
       if (error) throw error;
-      setAppMessage(`${id} is now the default avatar.`);
+      setAppMessage(`${row.label || id} is now the default avatar.`);
     } else if (action === 'publish') {
       const nextPublished = !row.published;
       const { error } = await supabase
@@ -522,45 +459,7 @@ async function handleListClick(event: MouseEvent): Promise<void> {
           if (defaultError) throw defaultError;
         }
       }
-      setAppMessage(`${id} ${nextPublished ? 'published' : 'unpublished'}.`);
-    } else if (action === 'save') {
-      const labelInput = article?.querySelector<HTMLInputElement>('input[data-edit="label"]');
-      const subtitleInput = article?.querySelector<HTMLInputElement>('input[data-edit="subtitle"]');
-      const label = labelInput?.value.trim() ?? '';
-      if (!label) throw new Error('Label cannot be empty.');
-      const { error } = await supabase
-        .from('avatars')
-        .update({ label, subtitle: subtitleInput?.value.trim() ?? '' })
-        .eq('id', id);
-      if (error) throw error;
-      setAppMessage(`Updated ${id}.`);
-    } else if (action === 'save-appearance') {
-      const mode = article?.querySelector<HTMLSelectElement>('select[data-edit="bg-mode"]')?.value === 'gradient' ? 'gradient' : 'studio';
-      const bgFrom = article?.querySelector<HTMLInputElement>('input[data-edit="bg-from"]')?.value ?? '#0b1220';
-      const bgTo = article?.querySelector<HTMLInputElement>('input[data-edit="bg-to"]')?.value ?? '#1d4ed8';
-      const background: AvatarBackground =
-        mode === 'gradient' && HEX_COLOR.test(bgFrom) && HEX_COLOR.test(bgTo)
-          ? { mode: 'gradient', from: bgFrom.toLowerCase(), to: bgTo.toLowerCase() }
-          : { mode: 'studio' };
-      const lightingColor = article?.querySelector<HTMLInputElement>('input[data-edit="light-color"]')?.value ?? DEFAULT_LIGHTING.color;
-      const lighting: AvatarLighting = {
-        color: HEX_COLOR.test(lightingColor) ? lightingColor.toLowerCase() : DEFAULT_LIGHTING.color,
-        intensity: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-intensity"]')?.value, 0, 1, DEFAULT_LIGHTING.intensity),
-        brightness: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-brightness"]')?.value, 0.55, 1.6, DEFAULT_LIGHTING.brightness),
-        x: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-x"]')?.value, 0, 100, DEFAULT_LIGHTING.x),
-        y: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-y"]')?.value, 0, 100, DEFAULT_LIGHTING.y),
-        z: clampNumber(article?.querySelector<HTMLInputElement>('input[data-edit="light-z"]')?.value, 0, 100, DEFAULT_LIGHTING.z),
-      };
-      const { error } = await supabase.from('avatars').update({ background, lighting }).eq('id', id);
-      if (error) throw error;
-      setAppMessage(`Saved background & lighting for ${id}.`);
-    } else if (action === 'reset-appearance') {
-      const { error } = await supabase
-        .from('avatars')
-        .update({ background: DEFAULT_BACKGROUND, lighting: DEFAULT_LIGHTING })
-        .eq('id', id);
-      if (error) throw error;
-      setAppMessage(`Reset background & lighting for ${id} to defaults.`);
+      setAppMessage(`${row.label || id} ${nextPublished ? 'published' : 'unpublished'}.`);
     } else if (action === 'up' || action === 'down') {
       await moveAvatar(id, action === 'up' ? -1 : 1);
       return;
@@ -570,6 +469,7 @@ async function handleListClick(event: MouseEvent): Promise<void> {
         .from('avatars')
         .remove([row.storage_path || `${id}.zip`]);
       if (storageError) throw storageError;
+      await supabase.storage.from('thumbnails').remove([`${id}.jpg`]).catch(() => {});
       const { error: deleteError } = await supabase.from('avatars').delete().eq('id', id);
       if (deleteError) throw deleteError;
       if (row.is_default) {
@@ -582,10 +482,65 @@ async function handleListClick(event: MouseEvent): Promise<void> {
       setAppMessage(`Deleted ${id}.`);
     }
     await loadAvatars();
+    if (action === 'publish') {
+      const updated = avatars.find((item) => item.id === id);
+      if (updated?.published) {
+        await refreshThumbnail(id, updated.url);
+      }
+    }
   } catch (error) {
     setAppMessage(describeError(error), true);
   }
 }
+
+async function handleFieldChange(event: Event): Promise<void> {
+  if (!supabase) return;
+  const target = event.target as HTMLInputElement;
+  if (!target.matches('input[data-edit]')) return;
+  const article = target.closest<HTMLElement>('.admin-avatar-card');
+  const id = article?.dataset.id;
+  const row = id ? avatars.find((item) => item.id === id) : undefined;
+  if (!id || !row) return;
+  const field = target.dataset.edit === 'label' ? 'label' : 'subtitle';
+  const value = target.value.trim();
+  if (field === 'label' && !value) {
+    target.value = row.label;
+    setAppMessage('Avatar name cannot be empty.', true);
+    return;
+  }
+  if (row[field] === value) return;
+  try {
+    const { error } = await supabase.from('avatars').update({ [field]: value }).eq('id', id);
+    if (error) throw error;
+    row[field] = value;
+    setAppMessage(`Updated ${field} for ${row.id}.`);
+    if (field === 'label') {
+      const img = article?.querySelector<HTMLImageElement>('.admin-card-thumb img');
+      if (img) img.alt = value;
+      renderAvatars();
+    }
+  } catch (error) {
+    target.value = row[field];
+    setAppMessage(describeError(error), true);
+  }
+}
+
+function handleFieldKeydown(event: KeyboardEvent): void {
+  const target = event.target as HTMLInputElement;
+  if (!target.matches('input[data-edit]')) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    target.blur();
+  } else if (event.key === 'Escape') {
+    const article = target.closest<HTMLElement>('.admin-avatar-card');
+    const id = article?.dataset.id;
+    const row = id ? avatars.find((item) => item.id === id) : undefined;
+    if (row) target.value = target.dataset.edit === 'label' ? row.label : row.subtitle;
+    target.blur();
+  }
+}
+
+/* ----------------------------------------------------------------- events */
 
 function bindEvents(): void {
   loginForm.addEventListener('submit', (event) => {
@@ -605,23 +560,12 @@ function bindEvents(): void {
     void loadAvatars().then(() => setAppMessage(''));
   });
   avatarList.addEventListener('click', (event) => {
-    void handleListClick(event);
+    void handleCardClick(event);
   });
-  avatarList.addEventListener('input', (event) => {
-    const target = event.target as HTMLElement;
-    const input = target.closest<HTMLInputElement>('input[data-edit]');
-    if (!input) return;
-    const field = input.dataset.edit ?? '';
-    const article = input.closest<HTMLElement>('.admin-avatar');
-    if (!article || !field.startsWith('light-')) return;
-    const output = article.querySelector<HTMLOutputElement>(`[data-out="${field}"]`);
-    if (!output) return;
-    const value = Number(input.value);
-    if (!Number.isFinite(value)) return;
-    output.textContent = field === 'light-brightness' || field === 'light-intensity'
-      ? `${Math.round(value * 100)}%`
-      : `${Math.round(value)}%`;
+  avatarList.addEventListener('change', (event) => {
+    void handleFieldChange(event);
   });
+  avatarList.addEventListener('keydown', handleFieldKeydown);
 }
 
 async function init(): Promise<void> {

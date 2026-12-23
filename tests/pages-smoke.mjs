@@ -344,8 +344,8 @@ try {
   await adminPage.screenshot({ path: join(artifactsDir, 'lab-admin.png') });
   await adminPage.close();
 
-  // Mocked authenticated admin: verify per-avatar background/lighting editor
-  // renders and saves the expected JSONB payload.
+  // Mocked authenticated admin: verify card UI, thumbnail, inline name editing,
+  // favorite toggle and default selection.
   const adminContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   let adminRows = [
     {
@@ -354,20 +354,30 @@ try {
       subtitle: 'LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP',
       url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
       storage_path: null,
-      is_default: true,
+      is_default: false,
       published: true,
       sort_order: 0,
+      is_favorite: false,
+      thumbnail_url: `${origin}${BASE}favicon.svg`,
       background: { mode: 'studio' },
       lighting: { color: '#fff4e6', intensity: 0.28, brightness: 1.0, x: 32, y: 22, z: 68 },
     },
   ];
-  const appearancePatches = [];
+  const adminPatches = [];
+  const defaultCalls = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname;
     if (path.endsWith('/rest/v1/rpc/is_admin')) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: 'true' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/rpc/set_default_avatar')) {
+      const body = JSON.parse(request.postData() || '{}');
+      defaultCalls.push(body);
+      adminRows = adminRows.map((row) => ({ ...row, is_default: row.id === body.avatar_id }));
+      await route.fulfill({ status: 204, body: '' });
       return;
     }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
@@ -377,7 +387,7 @@ try {
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'PATCH') {
       const body = JSON.parse(request.postData() || '{}');
       const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
-      appearancePatches.push({ id, body });
+      adminPatches.push({ id, body });
       adminRows = adminRows.map((row) => (row.id === id ? { ...row, ...body } : row));
       await route.fulfill({ status: 204, body: '' });
       return;
@@ -416,37 +426,34 @@ try {
   );
   const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
   assert(editLinks >= 1, 'Admin dashboard should link each avatar to the sculpt editor.');
-  await adminAppPage.click('button[data-swatch="bg"][title="Aurora"]');
-  await adminAppPage.click('button[data-swatch="light"][data-light-color="#ffb36b"]');
-  await adminAppPage.evaluate(() => {
-    const set = (selector, value) => {
-      const input = document.querySelector(selector);
-      input.value = value;
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    set('input[data-edit="light-intensity"]', '0.6');
-    set('input[data-edit="light-brightness"]', '1.1');
-    set('input[data-edit="light-x"]', '70');
-  });
-  await adminAppPage.click('button[data-action="save-appearance"]');
+  const cardInfo = await adminAppPage.evaluate(() => ({
+    cards: document.querySelectorAll('.admin-avatar-card').length,
+    thumbSrc: document.querySelector('.admin-card-thumb img')?.getAttribute('src') ?? '',
+    favoriteButtons: document.querySelectorAll('button[data-action="favorite"]').length,
+    defaultButtons: document.querySelectorAll('button[data-action="default"]').length,
+    nameValue: document.querySelector('.admin-name-input')?.value ?? '',
+  }));
+  assert(cardInfo.cards === 1 && cardInfo.favoriteButtons === 1 && cardInfo.defaultButtons === 1, `Admin card controls missing: ${JSON.stringify(cardInfo)}`);
+  assert(cardInfo.thumbSrc.includes('favicon.svg') && cardInfo.nameValue === 'Elf me 01', `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`);
+
+  await adminAppPage.click('button[data-action="favorite"]');
+  await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-favorite'), null, { timeout: 5000 });
+  assert(adminPatches.some((patch) => patch.body.is_favorite === true), `Favorite PATCH missing: ${JSON.stringify(adminPatches)}`);
+
+  await adminAppPage.click('button[data-action="default"]');
+  await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-default'), null, { timeout: 5000 });
+  assert(defaultCalls.length === 1 && defaultCalls[0].avatar_id === 'elf-me-01-refined', `Default RPC missing: ${JSON.stringify(defaultCalls)}`);
+
+  const nameInput = adminAppPage.locator('.admin-name-input');
+  await nameInput.fill('Elf Renamed');
+  await nameInput.press('Enter');
   await adminAppPage.waitForFunction(
-    () => /Saved background/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    () => /Updated label/.test(document.getElementById('admin-message')?.textContent ?? ''),
     null,
     { timeout: 5000 },
   );
-  assert(appearancePatches.length === 1, `Expected one appearance PATCH, got ${JSON.stringify(appearancePatches)}`);
-  const saved = appearancePatches[0].body;
-  assert(
-    saved.background?.mode === 'gradient' &&
-      saved.background?.from === '#052e2b' &&
-      saved.background?.to === '#0ea5e9' &&
-      saved.lighting?.color === '#ffb36b' &&
-      Math.abs(saved.lighting?.intensity - 0.6) < 0.001 &&
-      Math.abs(saved.lighting?.brightness - 1.1) < 0.001 &&
-      Math.round(saved.lighting?.x) === 70,
-    `Unexpected appearance payload: ${JSON.stringify(saved)}`,
-  );
-  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-appearance.png'), fullPage: true });
+  assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
+  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
   await adminContext.close();
 
   const wrongBase = requests.filter((path) => !path.startsWith(BASE));
@@ -460,7 +467,7 @@ try {
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin page, editor route, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin cards/editor route, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);

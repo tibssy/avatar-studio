@@ -23,9 +23,10 @@ type TrackingModule = typeof import('./lib/avatarTracking');
 /* ------------------------------------------------------------------ assets */
 
 interface AvatarBackgroundPreset {
-  mode: 'studio' | 'gradient';
+  mode: 'studio' | 'gradient' | 'image';
   from?: string;
   to?: string;
+  url?: string;
 }
 
 interface AvatarLightingPreset {
@@ -85,6 +86,9 @@ function normalizeBackgroundPreset(value: unknown): AvatarBackgroundPreset | und
     HEX_COLOR.test(raw.to)
   ) {
     return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
+  }
+  if (raw.mode === 'image' && typeof raw.url === 'string' && raw.url.length > 0) {
+    return { mode: 'image', url: raw.url };
   }
   return undefined;
 }
@@ -931,10 +935,32 @@ function loadImageElement(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
     img.decoding = 'async';
+    img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('Image could not be loaded.'));
     img.src = src;
   });
+}
+
+async function applyPresetBackgroundImage(): Promise<void> {
+  const background = avatar.background;
+  const bgParam = params.get('bg');
+  if (bgParam === 'gradient' || bgParam === 'studio') return;
+  if (background?.mode !== 'image' || !background.url) return;
+  try {
+    const image = await loadImageElement(background.url);
+    uploadedImage = image;
+    backgroundMode = 'image';
+    backgroundTab = 'image';
+    bgFileName.textContent = 'Preset background image';
+    void renderBackground();
+  } catch (error) {
+    console.warn('[lab] Preset background image could not be loaded; falling back to Studio.', error);
+    uploadedImage = null;
+    backgroundMode = 'studio';
+    backgroundTab = 'studio';
+    void renderBackground();
+  }
 }
 
 function disposeBackgroundTexture(): void {
@@ -1451,6 +1477,9 @@ function applyAvatarAppearance(): void {
     backgroundTab = 'gradient';
     gradientFrom = background.from;
     gradientTo = background.to;
+  } else if (background?.mode === 'image' && background.url) {
+    backgroundMode = 'image';
+    backgroundTab = 'image';
   }
 
   const lighting = avatar.lighting;
@@ -1533,6 +1562,7 @@ async function loadAvatar(): Promise<void> {
     if (params.has('lightZ') && Number.isFinite(lightZParam)) lightZ = clamp(lightZParam, 0, 100);
     applyLighting();
     void renderBackground();
+    void applyPresetBackgroundImage();
     (window as unknown as { __gaussianLab?: unknown }).__gaussianLab = {
       renderer,
       controls,

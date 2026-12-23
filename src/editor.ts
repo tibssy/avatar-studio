@@ -5,9 +5,24 @@ import JSZip from 'jszip';
 import * as THREE from 'three';
 import { MOUSE, TOUCH } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { generateAvatarThumbnail } from './thumbnails';
 import './editor.css';
 
 /* ------------------------------------------------------------------- types */
+
+type BackgroundPreset =
+  | { mode: 'studio' }
+  | { mode: 'gradient'; from: string; to: string }
+  | { mode: 'image'; url: string };
+
+interface LightingPreset {
+  color: string;
+  intensity: number;
+  brightness: number;
+  x: number;
+  y: number;
+  z: number;
+}
 
 interface AvatarRow {
   id: string;
@@ -17,6 +32,9 @@ interface AvatarRow {
   storage_path: string | null;
   published: boolean;
   is_default: boolean;
+  background?: unknown;
+  lighting?: unknown;
+  thumbnail_url?: string | null;
 }
 
 interface ParsedPly {
@@ -60,6 +78,17 @@ interface StrokeState {
 
 const HEAD_CENTER = new THREE.Vector3(0, 1.67, 0);
 const MAX_UNDO = 24;
+const MAX_BG_BYTES = 10 * 1024 * 1024;
+const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const DEFAULT_BACKGROUND: BackgroundPreset = { mode: 'studio' };
+const LIGHT_DEFAULTS: LightingPreset = {
+  color: '#fff4e6',
+  intensity: 0.28,
+  brightness: 1.0,
+  x: 32,
+  y: 22,
+  z: 68,
+};
 const ELEVATE_SPEED = 0.11; // metres/second at strength 1 and brush centre
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 
@@ -117,6 +146,29 @@ const factSplats = need<HTMLElement>('ed-fact-splats');
 const factEdited = need<HTMLElement>('ed-fact-edited');
 const factPath = need<HTMLElement>('ed-fact-path');
 
+const bgTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#ed-bg-tabs .ed-tab'));
+const bgGradientSection = need<HTMLDivElement>('ed-bg-gradient');
+const bgImageSection = need<HTMLDivElement>('ed-bg-image');
+const bgSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.ed-swatch[data-from]'));
+const bgFromInput = need<HTMLInputElement>('ed-bg-from');
+const bgToInput = need<HTMLInputElement>('ed-bg-to');
+const bgFileInput = need<HTMLInputElement>('ed-bg-file');
+const bgFileName = need<HTMLElement>('ed-bg-file-name');
+const bgClearBtn = need<HTMLButtonElement>('ed-bg-clear');
+const lightSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.ed-swatch[data-light-color]'));
+const lightColorInput = need<HTMLInputElement>('ed-light-color');
+const lightBrightnessInput = need<HTMLInputElement>('ed-light-brightness');
+const lightIntensityInput = need<HTMLInputElement>('ed-light-intensity');
+const lightXInput = need<HTMLInputElement>('ed-light-x');
+const lightYInput = need<HTMLInputElement>('ed-light-y');
+const lightZInput = need<HTMLInputElement>('ed-light-z');
+const lightBrightnessOut = need<HTMLOutputElement>('ed-light-brightness-out');
+const lightIntensityOut = need<HTMLOutputElement>('ed-light-intensity-out');
+const lightXOut = need<HTMLOutputElement>('ed-light-x-out');
+const lightYOut = need<HTMLOutputElement>('ed-light-y-out');
+const lightZOut = need<HTMLOutputElement>('ed-light-z-out');
+const lightResetBtn = need<HTMLButtonElement>('ed-light-reset');
+
 const params = new URLSearchParams(window.location.search);
 const avatarId = (params.get('avatar') ?? '').trim();
 
@@ -157,6 +209,10 @@ let activeTool: Tool = 'orbit';
 let brushRadius = 64;
 let brushStrength = 0.4;
 let depthReach = 0.06;
+let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
+let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
+let pendingBackgroundFile: File | null = null;
+let pendingBackgroundObjectUrl: string | null = null;
 let stroke: StrokeState | null = null;
 let hoverPos: { x: number; y: number } | null = null;
 
@@ -227,6 +283,130 @@ function formatCm(value: number): string {
   return `${(value * 100).toFixed(1)} cm`;
 }
 
+function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, parsed));
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const value = hex.replace('#', '');
+  if (value.length !== 6) return [255, 255, 255];
+  const num = Number.parseInt(value, 16);
+  if (!Number.isFinite(num)) return [255, 255, 255];
+  return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
+}
+
+function normalizeBackground(value: unknown): BackgroundPreset | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  if (raw.mode === 'studio') return { mode: 'studio' };
+  if (
+    raw.mode === 'gradient' &&
+    typeof raw.from === 'string' &&
+    HEX_COLOR.test(raw.from) &&
+    typeof raw.to === 'string' &&
+    HEX_COLOR.test(raw.to)
+  ) {
+    return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
+  }
+  if (raw.mode === 'image' && typeof raw.url === 'string' && raw.url.length > 0) {
+    return { mode: 'image', url: raw.url };
+  }
+  return null;
+}
+
+function normalizeLighting(value: unknown): LightingPreset | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Record<string, unknown>;
+  const color = typeof raw.color === 'string' && HEX_COLOR.test(raw.color) ? raw.color.toLowerCase() : null;
+  const intensity = Number(raw.intensity);
+  const brightness = Number(raw.brightness);
+  const x = Number(raw.x);
+  const y = Number(raw.y);
+  const z = Number(raw.z);
+  if (!color || !Number.isFinite(intensity) || !Number.isFinite(brightness) || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) {
+    return null;
+  }
+  return {
+    color,
+    intensity: Math.min(1, Math.max(0, intensity)),
+    brightness: Math.min(1.6, Math.max(0.55, brightness)),
+    x: Math.min(100, Math.max(0, x)),
+    y: Math.min(100, Math.max(0, y)),
+    z: Math.min(100, Math.max(0, z)),
+  };
+}
+
+function updateAppearanceUI(): void {
+  const mode = backgroundPreset.mode;
+  bgTabs.forEach((tab) => {
+    const active = tab.dataset.bgMode === mode;
+    tab.classList.toggle('is-active', active);
+    tab.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  bgGradientSection.hidden = mode !== 'gradient';
+  bgImageSection.hidden = mode !== 'image';
+  const gradientFrom = mode === 'gradient' ? backgroundPreset.from : '#0b1220';
+  const gradientTo = mode === 'gradient' ? backgroundPreset.to : '#1d4ed8';
+  if (document.activeElement !== bgFromInput) bgFromInput.value = gradientFrom;
+  if (document.activeElement !== bgToInput) bgToInput.value = gradientTo;
+  bgSwatches.forEach((swatch) => {
+    const match =
+      mode === 'gradient' &&
+      swatch.dataset.from?.toLowerCase() === gradientFrom.toLowerCase() &&
+      swatch.dataset.to?.toLowerCase() === gradientTo.toLowerCase();
+    swatch.classList.toggle('is-active', match);
+  });
+  if (pendingBackgroundFile) {
+    bgFileName.textContent = pendingBackgroundFile.name;
+  } else if (mode === 'image' && 'url' in backgroundPreset && backgroundPreset.url) {
+    bgFileName.textContent = 'Current uploaded background image';
+  } else {
+    bgFileName.textContent = 'PNG, JPG or WebP · max 10 MB';
+  }
+  bgClearBtn.hidden = !(mode === 'image' && (pendingBackgroundFile || ('url' in backgroundPreset && backgroundPreset.url)));
+
+  lightSwatches.forEach((swatch) => {
+    swatch.classList.toggle('is-active', swatch.dataset.lightColor?.toLowerCase() === lightingPreset.color.toLowerCase());
+  });
+  if (document.activeElement !== lightColorInput) lightColorInput.value = lightingPreset.color;
+  if (document.activeElement !== lightBrightnessInput) lightBrightnessInput.value = String(lightingPreset.brightness);
+  if (document.activeElement !== lightIntensityInput) lightIntensityInput.value = String(lightingPreset.intensity);
+  if (document.activeElement !== lightXInput) lightXInput.value = String(Math.round(lightingPreset.x));
+  if (document.activeElement !== lightYInput) lightYInput.value = String(Math.round(lightingPreset.y));
+  if (document.activeElement !== lightZInput) lightZInput.value = String(Math.round(lightingPreset.z));
+  lightBrightnessOut.textContent = `${Math.round(lightingPreset.brightness * 100)}%`;
+  lightIntensityOut.textContent = `${Math.round(lightingPreset.intensity * 100)}%`;
+  lightXOut.textContent = `${Math.round(lightingPreset.x)}%`;
+  lightYOut.textContent = `${Math.round(lightingPreset.y)}%`;
+  lightZOut.textContent = `${Math.round(lightingPreset.z)}%`;
+}
+
+function applyAppearancePreview(): void {
+  if (backgroundPreset.mode === 'gradient') {
+    viewport.style.background = `linear-gradient(135deg, ${backgroundPreset.from}, ${backgroundPreset.to})`;
+  } else if (backgroundPreset.mode === 'image' && backgroundPreset.url) {
+    const safeUrl = backgroundPreset.url.replace(/["\\]/g, (char) => (char === '"' ? '%22' : '%5C'));
+    viewport.style.background = `#070c14 url("${safeUrl}") center / cover no-repeat`;
+  } else {
+    viewport.style.background = '';
+  }
+  canvas.style.filter = Math.abs(lightingPreset.brightness - 1) > 0.004
+    ? `brightness(${lightingPreset.brightness.toFixed(2)})`
+    : '';
+  if (material) {
+    const lx = (lightingPreset.x / 100 - 0.5) * 1.7;
+    const ly = HEAD_CENTER.y + (0.5 - lightingPreset.y / 100) * 1.7;
+    const lz = (lightingPreset.z / 100 - 0.5) * 2.2;
+    (material.uniforms.uLightPos.value as THREE.Vector3).set(lx, ly, lz);
+    const [r, g, b] = hexToRgb(lightingPreset.color);
+    (material.uniforms.uLightColor.value as THREE.Vector3).set(r / 255, g / 255, b / 255);
+    material.uniforms.uLightIntensity.value = lightingPreset.intensity;
+  }
+  updateAppearanceUI();
+}
+
 function updateBrushUI(): void {
   activeToolEl.textContent = activeTool.charAt(0).toUpperCase() + activeTool.slice(1);
   toolHelpEl.textContent = TOOL_HELP[activeTool];
@@ -248,7 +428,7 @@ function updateHistoryButtons(): void {
   resetBtn.disabled = !enabled || editedCount === 0;
   downloadBtn.disabled = !enabled;
   saveBtn.disabled = !enabled;
-  saveBtn.textContent = saving ? 'Saving…' : 'Save to database';
+  saveBtn.textContent = saving ? 'Saving…' : 'Save changes';
 }
 
 function updateEditedCount(): void {
@@ -453,6 +633,10 @@ function pointsVertexShader(): string {
     attribute float aOpacity;
     attribute float aSize;
     uniform float uFocal;
+    uniform vec3 uHeadCenter;
+    uniform vec3 uLightPos;
+    uniform vec3 uLightColor;
+    uniform float uLightIntensity;
     varying vec3 vColor;
     varying float vOpacity;
     void main() {
@@ -460,7 +644,15 @@ function pointsVertexShader(): string {
       gl_Position = projectionMatrix * mv;
       float dist = max(0.05, -mv.z);
       gl_PointSize = clamp(aSize * uFocal / dist, 1.0, 260.0);
-      vColor = aColor;
+      vec3 n = normalize(position - uHeadCenter + vec3(0.0, 0.0, 0.0001));
+      vec3 lightVec = uLightPos - position;
+      float lightDist = length(lightVec);
+      vec3 lightDir = lightVec / max(lightDist, 0.0001);
+      float ndl = max(dot(n, lightDir), 0.0);
+      float atten = 1.0 / (1.0 + 0.28 * lightDist * lightDist);
+      float ambient = 0.64 + 0.36 * (1.0 - uLightIntensity);
+      float direct = ndl * atten * uLightIntensity * 1.35;
+      vColor = clamp(aColor * (ambient + direct * uLightColor), 0.0, 1.0);
       vOpacity = aOpacity;
     }
   `;
@@ -567,7 +759,13 @@ function buildPreviewGeometry(): void {
   if (!scene || !camera) return;
   if (!material) {
     material = new THREE.ShaderMaterial({
-      uniforms: { uFocal: { value: 1000 } },
+      uniforms: {
+        uFocal: { value: 1000 },
+        uHeadCenter: { value: HEAD_CENTER.clone() },
+        uLightPos: { value: new THREE.Vector3(-0.3, 2.15, 0.7) },
+        uLightColor: { value: new THREE.Vector3(1, 0.96, 0.9) },
+        uLightIntensity: { value: lightingPreset.intensity },
+      },
       vertexShader: pointsVertexShader(),
       fragmentShader: pointsFragmentShader(),
       transparent: true,
@@ -1056,6 +1254,13 @@ async function loadAvatar(): Promise<void> {
     if (error) throw error;
     if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
     row = data as AvatarRow;
+    backgroundPreset = normalizeBackground(row.background) ?? { ...DEFAULT_BACKGROUND };
+    lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
+    if (pendingBackgroundObjectUrl) {
+      URL.revokeObjectURL(pendingBackgroundObjectUrl);
+      pendingBackgroundObjectUrl = null;
+    }
+    pendingBackgroundFile = null;
     subtitleEl.textContent = `${row.label} · ${row.id}`;
     labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
     document.title = `${row.id} — Avatar Sculpt Editor`;
@@ -1121,6 +1326,7 @@ async function loadAvatar(): Promise<void> {
     resizePreview();
     setTool('orbit');
     updateBrushUI();
+    applyAppearancePreview();
     updateEditedCount();
     applyPreviewToolState();
     setMessage(`Loaded ${vertexCount.toLocaleString('en-US')} splats. Pick a brush to sculpt.`);
@@ -1170,34 +1376,96 @@ async function buildEditedZip(): Promise<{ blob: Blob; ply: Uint8Array }> {
   return { blob, ply };
 }
 
+async function refreshAvatarThumbnail(): Promise<void> {
+  if (!supabase || !row || !row.published) return;
+  try {
+    const blob = await generateAvatarThumbnail(row.id);
+    if (!blob) return;
+    const path = `${row.id}.jpg`;
+    const { error: uploadError } = await supabase.storage
+      .from('thumbnails')
+      .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
+    if (uploadError) throw uploadError;
+    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
+    const thumbnailUrl = `${data.publicUrl}?v=${Date.now()}`;
+    const { error } = await supabase.from('avatars').update({ thumbnail_url: thumbnailUrl }).eq('id', row.id);
+    if (error) throw error;
+    row.thumbnail_url = thumbnailUrl;
+  } catch (error) {
+    console.warn('[editor] thumbnail refresh failed', error);
+  }
+}
+
 async function saveToDatabase(): Promise<void> {
   if (!supabase || !row || saving || loading) return;
   saving = true;
   updateHistoryButtons();
-  setMessage('Building edited ZIP…');
+  setMessage('Preparing changes…');
   try {
-    const { blob, ply } = await buildEditedZip();
-    if (blob.size > MAX_ZIP_BYTES) throw new Error('Edited ZIP is larger than 25 MB.');
-    const path = storagePath || `${row.id}.zip`;
-    setMessage('Uploading edited ZIP to Supabase Storage…');
-    const { error: uploadError } = await supabase.storage
-      .from('avatars')
-      .upload(path, blob, { upsert: true, contentType: 'application/zip' });
-    if (uploadError) throw uploadError;
-    const { data: publicData } = supabase.storage.from('avatars').getPublicUrl(path);
-    const { error: updateError } = await supabase
-      .from('avatars')
-      .update({ url: publicData.publicUrl, storage_path: path })
-      .eq('id', row.id);
+    let backgroundToSave: BackgroundPreset = { ...backgroundPreset };
+    if (backgroundToSave.mode === 'image') {
+      if (pendingBackgroundFile) {
+        const ext = (pendingBackgroundFile.name.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
+        const bgPath = `${row.id}-${Date.now()}.${ext}`;
+        setMessage('Uploading background image…');
+        const { error: bgUploadError } = await supabase.storage
+          .from('backgrounds')
+          .upload(bgPath, pendingBackgroundFile, {
+            upsert: false,
+            contentType: pendingBackgroundFile.type || 'image/jpeg',
+          });
+        if (bgUploadError) throw bgUploadError;
+        const { data: bgUrl } = supabase.storage.from('backgrounds').getPublicUrl(bgPath);
+        backgroundToSave = { mode: 'image', url: bgUrl.publicUrl };
+      } else if (!backgroundToSave.url) {
+        backgroundToSave = { mode: 'studio' };
+      }
+    }
+
+    const updates: Record<string, unknown> = {
+      background: backgroundToSave,
+      lighting: { ...lightingPreset },
+    };
+
+    if (editedCount > 0) {
+      setMessage('Building edited ZIP…');
+      const { blob, ply } = await buildEditedZip();
+      if (blob.size > MAX_ZIP_BYTES) throw new Error('Edited ZIP is larger than 25 MB.');
+      const path = storagePath || `${row.id}.zip`;
+      setMessage('Uploading edited ZIP to Supabase Storage…');
+      const { error: uploadError } = await supabase.storage
+        .from('avatars')
+        .upload(path, blob, { upsert: true, contentType: 'application/zip' });
+      if (uploadError) throw uploadError;
+      const { data: publicData } = supabase.storage.from('avatars').getPublicUrl(path);
+      updates.url = publicData.publicUrl;
+      updates.storage_path = path;
+      row.url = publicData.publicUrl;
+      row.storage_path = path;
+      storagePath = path;
+      factPath.textContent = path;
+      factPath.title = path;
+      plyBytes = ply;
+      baselineCenters = centers.slice();
+      undoStack.length = 0;
+      redoStack.length = 0;
+    }
+
+    setMessage('Saving avatar settings…');
+    const { error: updateError } = await supabase.from('avatars').update(updates).eq('id', row.id);
     if (updateError) throw updateError;
-    row.url = publicData.publicUrl;
-    row.storage_path = path;
-    plyBytes = ply;
-    baselineCenters = centers.slice();
-    undoStack.length = 0;
-    redoStack.length = 0;
+    row.background = backgroundToSave;
+    row.lighting = { ...lightingPreset };
+    backgroundPreset = { ...backgroundToSave };
+    if (pendingBackgroundObjectUrl) {
+      URL.revokeObjectURL(pendingBackgroundObjectUrl);
+      pendingBackgroundObjectUrl = null;
+    }
+    pendingBackgroundFile = null;
+    applyAppearancePreview();
     updateEditedCount();
-    setMessage(`Saved to database (${storagePath}). Open the lab to preview it.`);
+    setMessage(editedCount === 0 && !updates.url ? 'Saved background & lighting.' : `Saved to database (${storagePath}). Open the lab to preview it.`);
+    void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[editor] save failed', error);
     setMessage(`Save failed: ${describeError(error)}`, true);
@@ -1258,6 +1526,117 @@ function bindEvents(): void {
   saveBtn.addEventListener('click', () => {
     void saveToDatabase();
   });
+
+  bgTabs.forEach((tab) => {
+    tab.addEventListener('click', () => {
+      const mode = tab.dataset.bgMode;
+      if (mode === 'gradient') {
+        backgroundPreset = backgroundPreset.mode === 'gradient'
+          ? backgroundPreset
+          : { mode: 'gradient', from: '#0b1220', to: '#1d4ed8' };
+      } else if (mode === 'studio') {
+        backgroundPreset = { mode: 'studio' };
+      } else if (mode === 'image') {
+        if (pendingBackgroundObjectUrl) {
+          backgroundPreset = { mode: 'image', url: pendingBackgroundObjectUrl };
+        } else if (backgroundPreset.mode !== 'image') {
+          backgroundPreset = { mode: 'image', url: '' };
+        }
+      }
+      applyAppearancePreview();
+    });
+  });
+  bgSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      backgroundPreset = {
+        mode: 'gradient',
+        from: swatch.dataset.from ?? '#0b1220',
+        to: swatch.dataset.to ?? '#1d4ed8',
+      };
+      applyAppearancePreview();
+    });
+  });
+  bgFromInput.addEventListener('input', () => {
+    const from = HEX_COLOR.test(bgFromInput.value) ? bgFromInput.value.toLowerCase() : '#0b1220';
+    const to = HEX_COLOR.test(bgToInput.value) ? bgToInput.value.toLowerCase() : '#1d4ed8';
+    backgroundPreset = { mode: 'gradient', from, to };
+    applyAppearancePreview();
+  });
+  bgToInput.addEventListener('input', () => {
+    const from = HEX_COLOR.test(bgFromInput.value) ? bgFromInput.value.toLowerCase() : '#0b1220';
+    const to = HEX_COLOR.test(bgToInput.value) ? bgToInput.value.toLowerCase() : '#1d4ed8';
+    backgroundPreset = { mode: 'gradient', from, to };
+    applyAppearancePreview();
+  });
+  bgFileInput.addEventListener('change', () => {
+    const file = bgFileInput.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      setMessage('Please choose an image file (PNG, JPG or WebP).', true);
+      bgFileInput.value = '';
+      return;
+    }
+    if (file.size > MAX_BG_BYTES) {
+      setMessage('Background image is larger than 10 MB.', true);
+      bgFileInput.value = '';
+      return;
+    }
+    if (pendingBackgroundObjectUrl) URL.revokeObjectURL(pendingBackgroundObjectUrl);
+    pendingBackgroundFile = file;
+    pendingBackgroundObjectUrl = URL.createObjectURL(file);
+    backgroundPreset = { mode: 'image', url: pendingBackgroundObjectUrl };
+    applyAppearancePreview();
+    setMessage(`Background image selected: ${file.name}. Save to upload it.`);
+  });
+  bgClearBtn.addEventListener('click', () => {
+    if (pendingBackgroundObjectUrl) {
+      URL.revokeObjectURL(pendingBackgroundObjectUrl);
+      pendingBackgroundObjectUrl = null;
+    }
+    pendingBackgroundFile = null;
+    bgFileInput.value = '';
+    backgroundPreset = { ...DEFAULT_BACKGROUND };
+    applyAppearancePreview();
+    setMessage('Background image removed — using Studio.');
+  });
+  lightSwatches.forEach((swatch) => {
+    swatch.addEventListener('click', () => {
+      const color = swatch.dataset.lightColor;
+      if (!color || !HEX_COLOR.test(color)) return;
+      lightingPreset = { ...lightingPreset, color: color.toLowerCase() };
+      applyAppearancePreview();
+    });
+  });
+  lightColorInput.addEventListener('input', () => {
+    if (!HEX_COLOR.test(lightColorInput.value)) return;
+    lightingPreset = { ...lightingPreset, color: lightColorInput.value.toLowerCase() };
+    applyAppearancePreview();
+  });
+  lightBrightnessInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, brightness: clampNumber(lightBrightnessInput.value, 0.55, 1.6, LIGHT_DEFAULTS.brightness) };
+    applyAppearancePreview();
+  });
+  lightIntensityInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, intensity: clampNumber(lightIntensityInput.value, 0, 1, LIGHT_DEFAULTS.intensity) };
+    applyAppearancePreview();
+  });
+  lightXInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, x: clampNumber(lightXInput.value, 0, 100, LIGHT_DEFAULTS.x) };
+    applyAppearancePreview();
+  });
+  lightYInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, y: clampNumber(lightYInput.value, 0, 100, LIGHT_DEFAULTS.y) };
+    applyAppearancePreview();
+  });
+  lightZInput.addEventListener('input', () => {
+    lightingPreset = { ...lightingPreset, z: clampNumber(lightZInput.value, 0, 100, LIGHT_DEFAULTS.z) };
+    applyAppearancePreview();
+  });
+  lightResetBtn.addEventListener('click', () => {
+    lightingPreset = { ...LIGHT_DEFAULTS };
+    applyAppearancePreview();
+  });
+
   window.addEventListener('keydown', (event) => {
     const target = event.target as HTMLElement | null;
     if (target && (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA')) return;
@@ -1307,6 +1686,9 @@ function exposeDebugApi(): void {
       message: messageEl.textContent,
       storagePath,
       folderName,
+      background: backgroundPreset,
+      lighting: lightingPreset,
+      hasPendingBackground: Boolean(pendingBackgroundFile),
       centers: vertexCount > 0 ? Array.from(centers.subarray(0, Math.min(centsLengthForDebug(), centers.length))) : [],
     }),
     getCenter: (index: number) => {

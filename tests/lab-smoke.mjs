@@ -441,12 +441,24 @@ try {
       null,
       { timeout: 15000 },
     );
-    const recenterResult = await page.evaluate(() => {
+    const recenterResult = await page.evaluate(async () => {
       const lab = window.__gaussianLab;
-      const before = lab.getTrackingState();
-      document.getElementById('lab-recenter-btn').click();
-      const after = lab.getTrackingState();
-      return { before, after };
+      const clickNow = () => {
+        const before = lab.getTrackingState();
+        document.getElementById('lab-recenter-btn').click();
+        const after = lab.getTrackingState();
+        return { before, after };
+      };
+      // Click on a frame where the moving face is clearly off-neutral so the
+      // baseline shift is deterministic (the synthetic feed keeps moving).
+      for (let i = 0; i < 360; i += 1) {
+        const state = lab?.getTrackingState?.();
+        if (state && (Math.abs(state.offset.x) > 0.04 || Math.abs(state.offset.y) > 0.04)) {
+          return clickNow();
+        }
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      return clickNow();
     });
     const { before: beforeRecenter, after: afterRecenter } = recenterResult;
     assert(

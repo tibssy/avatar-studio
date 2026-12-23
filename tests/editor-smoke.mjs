@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
@@ -10,6 +10,7 @@ import { join } from 'node:path';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
+mkdirSync(resolve(root, 'test-artifacts'), { recursive: true });
 process.env.VITE_SUPABASE_URL = 'https://test.supabase.co';
 process.env.VITE_SUPABASE_ANON_KEY = 'test-publishable-key';
 
@@ -83,9 +84,23 @@ try {
     storage_path: 'elf-editor-test.zip',
     published: true,
     is_default: false,
+    is_favorite: false,
+    thumbnail_url: null,
+    background: { mode: 'studio' },
+    lighting: { color: '#fff4e6', intensity: 0.28, brightness: 1.0, x: 32, y: 22, z: 68 },
   };
   await context.route('**/rest/v1/rpc/is_admin', (route) =>
     route.fulfill({ status: 200, contentType: 'application/json', body: 'true' }),
+  );
+  await context.route('**/rest/v1/rpc/get_avatar_manifest', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        default: 'elf-me-01-refined-v2',
+        avatars: [{ id: 'elf-me-01-refined-v2', label: row.label, subtitle: row.subtitle, url: `${origin}/avatars/elf-me-01-refined.zip` }],
+      }),
+    }),
   );
   await context.route('**/rest/v1/avatars**', async (route) => {
     const request = route.request();
@@ -106,6 +121,25 @@ try {
       body: JSON.stringify({ Key: 'avatars/elf-editor-test.zip' }),
     });
   });
+  let uploadedBackground = null;
+  await context.route('**/storage/v1/object/backgrounds/**', async (route) => {
+    uploadedBackground = Buffer.from(route.request().postDataBuffer() ?? []);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ Key: 'backgrounds/bg.jpg' }),
+    });
+  });
+  await context.route('**/storage/v1/object/thumbnails/**', (route) =>
+    route.fulfill({ status: 200, contentType: 'application/json', body: '{}' }),
+  );
+  await context.route('**/storage/v1/object/public/backgrounds/**', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'image/jpeg',
+      body: readFileSync(resolve(root, 'tests/fixtures/source-portrait.jpg')),
+    }),
+  );
   await context.addInitScript(() => {
     const session = {
       access_token: 'mock-access-token',
@@ -198,6 +232,37 @@ try {
   const undoReset = await state();
   assert(undoReset.editedCount === pushed.editedCount, `Undo reset failed: ${JSON.stringify(undoReset)}`);
 
+  // Appearance controls: gradient + lighting + uploaded background image.
+  await page.click('#ed-bg-tabs .ed-tab[data-bg-mode="gradient"]');
+  await page.click('.ed-swatch[data-from="#052e2b"]');
+  await page.click('.ed-swatch[data-light-color="#ffb36b"]');
+  await page.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('ed-light-brightness', '1.1');
+    set('ed-light-intensity', '0.6');
+    set('ed-light-x', '70');
+  });
+  const appearance = await state();
+  assert(
+    appearance.background.mode === 'gradient' &&
+      appearance.background.from === '#052e2b' &&
+      appearance.background.to === '#0ea5e9' &&
+      appearance.lighting.color.toLowerCase() === '#ffb36b' &&
+      Math.abs(appearance.lighting.intensity - 0.6) < 0.01 &&
+      Math.abs(appearance.lighting.brightness - 1.1) < 0.01 &&
+      Math.round(appearance.lighting.x) === 70,
+    `Editor appearance controls did not update: ${JSON.stringify({ bg: appearance.background, light: appearance.lighting })}`,
+  );
+  await page.setInputFiles('#ed-bg-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
+  await page.waitForFunction(() => {
+    const s = window.__avatarEditor.getState();
+    return s.background.mode === 'image' && s.hasPendingBackground === true;
+  }, null, { timeout: 5000 });
+
   // Apply one more brush stroke and save (mock Supabase storage + row update).
   await page.click('.ed-tool[data-tool="elevate"]');
   await page.mouse.move(cx - 10, cy + 15);
@@ -212,8 +277,19 @@ try {
     { timeout: 60000 },
   );
   assert(uploadedZip && uploadedZip.length > 3_000_000, `Edited ZIP was not uploaded or is too small: ${uploadedZip?.length}`);
-  assert(patches.length === 1, `Expected one avatars UPDATE, got ${patches.length}`);
-  assert(patches[0].storage_path === 'elf-editor-test.zip' && String(patches[0].url).endsWith('/avatars/elf-editor-test.zip'), `Unexpected row update: ${JSON.stringify(patches[0])}`);
+  assert(uploadedBackground && uploadedBackground.length > 0, `Background image was not uploaded: ${uploadedBackground?.length}`);
+  const savedPatch = patches.find((patch) => 'background' in patch || 'storage_path' in patch);
+  assert(savedPatch, `No avatars UPDATE was sent: ${JSON.stringify(patches)}`);
+  assert(savedPatch.storage_path === 'elf-editor-test.zip' && String(savedPatch.url).endsWith('/avatars/elf-editor-test.zip'), `Unexpected row update: ${JSON.stringify(savedPatch)}`);
+  assert(
+    savedPatch.background?.mode === 'image' &&
+      String(savedPatch.background?.url).includes('/storage/v1/object/public/backgrounds/') &&
+      savedPatch.lighting?.color?.toLowerCase() === '#ffb36b' &&
+      Math.abs(savedPatch.lighting?.intensity - 0.6) < 0.01 &&
+      Math.abs(savedPatch.lighting?.brightness - 1.1) < 0.01 &&
+      Math.round(savedPatch.lighting?.x) === 70,
+    `Unexpected background/lighting save payload: ${JSON.stringify(savedPatch)}`,
+  );
 
   const savedZip = await JSZip.loadAsync(uploadedZip);
   const names = Object.keys(savedZip.files).filter((name) => !savedZip.files[name].dir).sort();
@@ -242,7 +318,7 @@ try {
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
-  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, ${changedRows} edited offsets, ZIP repack + Supabase save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
+  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting/image upload, ${changedRows} edited offsets, ZIP repack + Supabase save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
 } catch (error) {
   console.error('[editor-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[editor-smoke] page errors:', pageErrors);

@@ -82,11 +82,17 @@ Supabase for the published manifest (`get_avatar_manifest` RPC) and falls back t
 The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and Storage**:
 
 - sign in with the admin email (one-time magic link);
+- **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
+  (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
+  after upload/editor save), an **editable-in-place name** (and subtitle), an **Edit** icon that
+  opens the 3D preview/editor, a **favorite star** (multiple avatars can be favorites — stored as
+  `is_favorite`, exposed as `favorite` in the manifest for a future favorites shelf), a **default**
+  icon, plus open-in-lab, publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- edit label/subtitle, set the default avatar, publish/unpublish, reorder and delete avatars;
-- configure **per-avatar default background and lighting presets** (Studio or Gradient with
-  From/To colors, plus light color, brightness, intensity and X/Y/Z position);
+- on the editor's 3D preview, configure **per-avatar default background and lighting presets**:
+  Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the public
+  `backgrounds` bucket, max 10 MB), plus light color, brightness, intensity and X/Y/Z position;
 - open the **sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin row) to edit
   existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
@@ -106,11 +112,12 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
 
 Setup (already applied to the `avatar-studio` project, documented for reproductions):
 
-1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` and
-   `0002_avatar_appearance.sql` in the SQL Editor (in order). They create `public.avatars`
-   (including `background`/`lighting` JSONB presets), `public.admins`, RLS policies, the
-   `get_avatar_manifest()` and `set_default_avatar()` RPCs, and the public `avatars` storage bucket
-   with admin-only writes.
+1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql`,
+   `0002_avatar_appearance.sql` and `0003_avatar_favorites_backgrounds_thumbnails.sql` in the SQL
+   Editor (in order). They create `public.avatars` (including `background`/`lighting` JSONB presets,
+   `is_favorite` and `thumbnail_url`), `public.admins`, RLS policies, the `get_avatar_manifest()`
+   and `set_default_avatar()` RPCs, and the public `avatars`, `backgrounds` and `thumbnails` storage
+   buckets with admin-only writes.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -218,8 +225,9 @@ src/
   gaussian-lab.css
   admin.ts                     Supabase magic-link auth, uploads, manifest editing
   admin.css
-  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
+  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, background/lighting, ZIP export/save)
   editor.css
+  thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
   copy-mediapipe-assets.mjs    asset sync for dev/build
@@ -238,6 +246,7 @@ tests/
   fixtures/                    public-domain NASA test portrait/clips
 supabase/migrations/0001_avatars.sql  Supabase schema, RLS, RPCs, storage bucket
 supabase/migrations/0002_avatar_appearance.sql  per-avatar background/lighting presets
+supabase/migrations/0003_avatar_favorites_backgrounds_thumbnails.sql  favorites, thumbnails, background image bucket
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)

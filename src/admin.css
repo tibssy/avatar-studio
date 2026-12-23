@@ -317,42 +317,90 @@ a:hover {
   font-size: 0.82rem;
 }
 
+@media (max-width: 720px) {
+  .admin-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .admin-header {
+    padding: 12px;
+  }
+
+  .admin-main {
+    padding: 16px 12px 48px;
+  }
+
+  .admin-card {
+    padding: 16px;
+  }
+}
+
+/* --------------------------------------------------------------- avatar cards */
+
 .admin-avatar-list {
   display: grid;
-  gap: 12px;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  align-items: start;
+  gap: 14px;
 }
 
-.admin-avatar {
-  padding: 14px;
+.admin-avatar-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: rgba(7, 12, 21, 0.42);
+  border-radius: 14px;
+  background: rgba(7, 12, 21, 0.55);
+  transition: border-color 0.16s ease, transform 0.16s ease;
+}
+
+.admin-avatar-card:hover {
+  border-color: rgba(148, 163, 184, 0.36);
+  transform: translateY(-1px);
+}
+
+.admin-avatar-card.is-default {
+  border-color: rgba(94, 234, 212, 0.42);
+  box-shadow: 0 0 0 1px rgba(94, 234, 212, 0.12);
+}
+
+.admin-card-thumb {
+  position: relative;
+  aspect-ratio: 1 / 1;
+  background:
+    radial-gradient(circle at 50% 38%, rgba(51, 65, 85, 0.55), transparent 60%),
+    #0a111c;
+}
+
+.admin-card-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.admin-card-thumb-fallback {
   display: grid;
-  gap: 12px;
+  place-items: center;
+  width: 100%;
+  height: 100%;
+  color: rgba(148, 163, 184, 0.5);
 }
 
-.admin-avatar.is-default {
-  border-color: rgba(94, 234, 212, 0.4);
+.admin-card-thumb-fallback svg {
+  width: 44px;
+  height: 44px;
+  stroke-width: 1.3;
 }
 
-.admin-avatar-head {
+.admin-card-badges {
+  position: absolute;
+  left: 8px;
+  top: 8px;
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.admin-avatar-title {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.admin-avatar-title strong {
-  font-size: 0.9rem;
+  gap: 5px;
+  pointer-events: none;
 }
 
 .admin-badge {
@@ -375,194 +423,156 @@ a:hover {
   color: var(--muted);
 }
 
-.admin-avatar-actions {
+.admin-card-overlay {
+  position: absolute;
+  right: 7px;
+  top: 7px;
+  display: flex;
+  gap: 5px;
+}
+
+.admin-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  background: rgba(7, 12, 21, 0.74);
+  color: #dbe7f5;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.admin-icon-btn:hover {
+  background: rgba(30, 41, 59, 0.92);
+  border-color: rgba(148, 163, 184, 0.5);
+  color: #f8fafc;
+  text-decoration: none;
+}
+
+.admin-icon-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.admin-icon-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.admin-icon-btn.is-active {
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.55);
+  background: rgba(120, 53, 15, 0.55);
+}
+
+.admin-icon-edit {
+  color: #c9fbf0;
+  border-color: rgba(94, 234, 212, 0.36);
+  background: rgba(13, 60, 58, 0.74);
+}
+
+.admin-icon-edit:hover {
+  background: rgba(20, 83, 78, 0.9);
+  border-color: rgba(94, 234, 212, 0.65);
+}
+
+.admin-icon-default.is-active {
+  color: var(--accent);
+  border-color: rgba(94, 234, 212, 0.55);
+  background: rgba(13, 60, 58, 0.55);
+}
+
+.admin-icon-danger:hover {
+  color: var(--danger);
+  border-color: rgba(251, 113, 133, 0.5);
+  background: rgba(127, 29, 42, 0.45);
+}
+
+.admin-icon-small {
+  width: 22px;
+  height: 22px;
+}
+
+.admin-icon-small svg {
+  width: 12px;
+  height: 12px;
+}
+
+.admin-card-body {
+  display: grid;
+  gap: 5px;
+  padding: 9px 11px 11px;
+}
+
+.admin-name-input,
+.admin-subtitle-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.admin-name-input {
+  font-size: 0.86rem;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.admin-subtitle-input {
+  color: var(--muted);
+  font-size: 0.68rem;
+  text-overflow: ellipsis;
+}
+
+.admin-name-input:hover,
+.admin-subtitle-input:hover {
+  background: rgba(148, 163, 184, 0.07);
+}
+
+.admin-name-input:focus,
+.admin-subtitle-input:focus {
+  outline: none;
+  border-color: rgba(94, 234, 212, 0.45);
+  background: rgba(7, 12, 21, 0.75);
+}
+
+.admin-card-foot {
+  margin-top: 4px;
+}
+
+.admin-card-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px;
 }
 
-.admin-avatar-edit {
-  display: grid;
-  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr) auto;
-  align-items: end;
-  gap: 10px;
-}
-
-.admin-avatar-url {
-  grid-column: 1 / -1;
+.admin-id-chip {
+  position: absolute;
+  left: 7px;
+  bottom: 7px;
+  max-width: calc(100% - 14px);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--muted);
-  font-family: 'JetBrains Mono Variable', ui-monospace, monospace;
-  font-size: 0.68rem;
-}
-
-@media (max-width: 720px) {
-  .admin-grid,
-  .admin-avatar-edit {
-    grid-template-columns: 1fr;
-  }
-
-  .admin-header {
-    padding: 12px;
-  }
-
-  .admin-main {
-    padding: 16px 12px 48px;
-  }
-
-  .admin-card {
-    padding: 16px;
-  }
-}
-
-/* ------------------------------------------------- avatar appearance presets */
-
-.admin-field select {
-  width: 100%;
-  min-width: 0;
-  height: 36px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(7, 12, 21, 0.65);
-  color: var(--text);
-  font: inherit;
-  font-size: 0.82rem;
-}
-
-.admin-field input[type='color'] {
-  width: 100%;
-  height: 36px;
-  padding: 3px;
-  border: 1px solid var(--line);
-  border-radius: 9px;
-  background: rgba(7, 12, 21, 0.65);
-  cursor: pointer;
-}
-
-.admin-appearance {
-  display: grid;
-  gap: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
-}
-
-.admin-appearance-col {
-  display: grid;
-  gap: 8px;
-}
-
-.admin-appearance-col h3 {
-  margin: 0;
-  color: var(--muted);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
-.admin-appearance-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
-  align-items: end;
-}
-
-.admin-swatches {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.admin-swatch {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 1px solid rgba(148, 163, 184, 0.28);
+  padding: 2px 6px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
   border-radius: 999px;
-  cursor: pointer;
-  box-shadow: inset 0 0 0 1px rgba(7, 12, 21, 0.25);
-}
-
-.admin-swatch:hover {
-  border-color: rgba(226, 232, 240, 0.7);
-}
-
-.admin-swatch.is-active {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 2px rgba(94, 234, 212, 0.28);
-}
-
-.admin-light-swatches {
-  padding-bottom: 8px;
-}
-
-.admin-slider-grid {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 8px;
-}
-
-.admin-slider {
-  display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 4px 6px;
-  min-width: 0;
-}
-
-.admin-slider span {
-  grid-column: 1 / -1;
-  color: var(--muted);
-  font-size: 0.68rem;
-  font-weight: 600;
-}
-
-.admin-slider input[type='range'] {
-  width: 100%;
-  min-width: 0;
-  margin: 0;
-  accent-color: var(--accent);
-}
-
-.admin-slider output {
+  background: rgba(7, 12, 21, 0.72);
   color: #cbd5e1;
-  font-family: 'JetBrains Mono Variable', ui-monospace, monospace;
-  font-size: 0.66rem;
-}
-
-.admin-appearance-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-}
-
-.admin-hint-inline {
-  color: var(--muted);
-  font-size: 0.7rem;
-}
-
-@media (max-width: 720px) {
-  .admin-appearance-grid,
-  .admin-slider-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .admin-appearance-grid {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-  }
-}
-
-.admin-btn-edit {
-  border-color: rgba(94, 234, 212, 0.35);
-  background: rgba(94, 234, 212, 0.1);
-  color: #c9fbf0;
-}
-
-.admin-btn-edit:hover {
-  background: rgba(94, 234, 212, 0.2);
+  font-size: 0.6rem;
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  pointer-events: none;
 }
