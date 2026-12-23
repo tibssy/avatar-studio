@@ -1,25 +1,26 @@
-# avatar-studio — Gaussian Avatar Lab
+# avatar-studio — Gaussian Avatar Live
 
 **Live demo:** https://tibssy.github.io/avatar-studio/
 
-A lightweight, orbitable **3D Gaussian head avatar** rendered and animated entirely in a static web
-page. **20,018 splats**, a **~4 MB** avatar ZIP, 52 ARKit blendshapes, live camera **face-position
-following** (eyes + slight head movement, with Recenter), manual idle/smile/talk/blink controls,
-lighting (dynamic face relighting, X/Y/Z position), backgrounds (Studio, gradients, local image
-upload), orbit/zoom, mobile layout, and an always-visible "AI Generated" badge with non-commercial
-research disclosure.
+**Gaussian Avatar Live** (topbar: **Avatar Live**) is a lightweight, orbitable **3D Gaussian head
+avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
+ZIP, 52 ARKit blendshapes, live camera **face-position following** (eyes + slight head movement,
+with Recenter), manual idle/smile/talk/blink controls, orbit/zoom, mobile layout, and an
+always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
+presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
+exposes avatar interaction, not scene editing.
 
 The browser runtime is fully static: no backend, no CDN, no uploads. Avatar creation happens
 offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
 quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
-> **Research demo — non-commercial use only.** The lab uses LAM-20K (CC BY-NC 4.0) and a
+> **Research demo — non-commercial use only.** The demo uses LAM-20K (CC BY-NC 4.0) and a
 > FLAME-derived rig (non-commercial). The default avatar is an AI-generated 3D reconstruction, not a
 > photo/video of the person. See [Licensing](#licensing) and [public/notices.html](public/notices.html).
 
 ## Current avatar
 
-The deployed lab serves one default avatar: **Elf me 01** (`public/avatars/elf-me-01-refined.zip`),
+The deployed app serves one default avatar: **Elf me 01** (`public/avatars/elf-me-01-refined.zip`),
 built offline with LAM-20K from the project author's own transformed portrait, then jaw/likeness
 refined (`scripts/refine_avatar.py`) and given blink/eyeball occlusion metadata
 (`scripts/iris_occlusion.py`). Source photos are not distributed.
@@ -47,7 +48,7 @@ in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared Z
 ## Camera face following
 
 When the camera is on, MediaPipe tracks only **where your face is in the frame** (landmarks; no
-expression or head-rotation copying). During the first ~0.8 s the lab averages your neutral face
+expression or head-rotation copying). During the first ~0.8 s the app averages your neutral face
 position, then:
 
 - moving left/right/up/down makes the avatar's **eyes** look toward your position (renderer
@@ -77,9 +78,9 @@ Supabase for the published manifest (`get_avatar_manifest` RPC) and falls back t
 `public/avatars/manifest.json` when Supabase is not configured, empty, or unreachable. Absolute
 `https://` URLs are accepted for `url`, so avatar ZIPs can live in Supabase Storage or any CDN.
 
-## Supabase admin page
+## Gaussian Avatar Studio (Supabase admin)
 
-The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and Storage**:
+The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth (magic link), Postgres and Storage**:
 
 - sign in with the admin email (one-time magic link);
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
@@ -90,7 +91,7 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
     extraction or editable splat mesh);
   - **Sculpt avatar** icon → `/editor.html?avatar=<id>` — full splat sculpt editor;
   plus a **favorite star** (multiple avatars can be favorites — stored as `is_favorite`, exposed as
-  `favorite` in the manifest for a future favorites shelf), a **default** icon, and open-in-lab,
+  `favorite` in the manifest for a future favorites shelf), a **default** icon, and open-in-Avatar-Live,
   publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
@@ -111,10 +112,11 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
     to Supabase Storage and updates the avatar URL);
   - edits are rig-safe (same 20,018 anchors/order; the rig mesh is never modified) and cannot add
     new geometry or hands — the editor preview is a lightweight browser Gaussian approximation,
-    while the lab uses the full renderer;
-- the public lab then loads the manifest from Supabase, applies the selected avatar's background
-  and lighting preset automatically, and still lets URL params (`?bg=...&lightColor=...`)
-  override it; the static `manifest.json` stays as a fallback.
+    while Avatar Live uses the full renderer;
+- **Gaussian Avatar Live** (the public page) loads the manifest from Supabase and applies the
+  selected avatar's background and lighting preset automatically. It has no background/lighting
+  editing controls: visitors only interact with the avatar. URL params (`?bg=...&lightColor=...`)
+  can still override the preset for shared links, and the static `manifest.json` stays as a fallback.
 
 Setup (already applied to the `avatar-studio` project, documented for reproductions):
 
@@ -139,8 +141,8 @@ Setup (already applied to the `avatar-studio` project, documented for reproducti
 
 Security notes: the publishable key is public by design; RLS restricts avatar writes and storage
 uploads to users listed in `public.admins`. Uploaded avatars are stored in a public bucket because
-the lab is public — never upload source photos, and keep the non-commercial/AI-generated notices.
-If Supabase env vars are missing, `/admin.html` shows a setup message and the lab uses the static
+the app is public — never upload source photos, and keep the non-commercial/AI-generated notices.
+If Supabase env vars are missing, `/admin.html` shows a setup message and Avatar Live uses the static
 manifest.
 
 ## Run locally
@@ -156,13 +158,13 @@ pnpm dev
 Build, stage the Pages artifact and run smoke tests:
 
 ```bash
-pnpm build          # production build into dist/ (lab only)
-pnpm stage:pages    # minimal Pages artifact in dist-pages/ (lab at index.html, ~22 MB)
-pnpm test           # lab smoke test + subpath Pages smoke test (headless Chromium)
+pnpm build          # production build into dist/ (public app + Studio pages)
+pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~22 MB)
+pnpm test           # public app + Pages + editor smoke tests (headless Chromium)
 ```
 
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
-expressions, orbit, lighting, backgrounds, fake-camera face-position following (moving-face feed +
+expressions, orbit, absence of main-page scene editing controls, fake-camera face-position following (moving-face feed +
 direction signs + Recenter) and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
 lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
@@ -177,9 +179,9 @@ The repo includes `.github/workflows/deploy-pages.yml`:
 
 1. Push the repo to GitHub (default branch `main`).
 2. In **Settings → Pages**, set **Source** to **GitHub Actions**.
-3. The workflow builds the lab with the Pages base path from `actions/configure-pages`, stages
-   only the lab runtime + manifest-declared avatars + notices/licence files, and deploys the
-   artifact. Site root serves the lab (`index.html`).
+3. The workflow builds the app with the Pages base path from `actions/configure-pages`, stages
+   only the runtime + manifest-declared avatars + notices/licence files, and deploys the
+   artifact. Site root serves Gaussian Avatar Live (`index.html`).
 
 The staged artifact contains no personal avatars, no source photos, no model weights, no ffmpeg,
 and no old mesh POC. It includes MediaPipe WASM/model, fonts, one avatar ZIP, `notices.html`,
@@ -217,10 +219,10 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 ## Project layout
 
 ```text
-gaussian-lab.html              lab page (built as Pages index.html)
-admin.html                     Supabase admin page (magic link, uploads, manifest editing)
-editor.html                    admin avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
-scene-editor.html              admin scene editor (background/lighting presets on the lab renderer; no ZIP extraction)
+gaussian-lab.html              Gaussian Avatar Live public page (topbar: Avatar Live; built as Pages index.html)
+admin.html                     Gaussian Avatar Studio page (magic link, uploads, cards, manifest editing)
+editor.html                    Studio avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
+scene-editor.html              Studio scene editor (background/lighting presets on the lab renderer; no ZIP extraction)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle

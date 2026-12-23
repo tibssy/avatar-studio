@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#070c14" />
     <meta name="robots" content="noindex,nofollow" />
-    <meta name="description" content="Admin sculpt editor for Gaussian Avatar Lab — elevate, push, smooth and flatten Gaussian splats in the browser." />
+    <meta name="description" content="Avatar sculpt editor for Gaussian Avatar Studio — elevate, push, smooth and flatten Gaussian splats in the browser." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Editor — Gaussian Avatar Lab</title>
+    <title>Avatar Sculpt Editor — Gaussian Avatar Studio</title>
   </head>
   <body>
     <div id="editor-root">
@@ -20,8 +20,8 @@
           </div>
         </div>
         <div class="ed-header-actions">
-          <a class="ed-btn" href="./admin.html">← Admin</a>
-          <a id="ed-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open lab ↗</a>
+          <a class="ed-btn" href="./admin.html">← Studio</a>
+          <a id="ed-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open Avatar Live ↗</a>
           <button id="ed-undo" class="ed-btn" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
           <button id="ed-redo" class="ed-btn" type="button" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
           <button id="ed-reset" class="ed-btn" type="button" disabled title="Reset brush edits">Reset</button>
@@ -38,14 +38,14 @@
 
         <section id="ed-auth" class="ed-card ed-message-card" hidden>
           <h1>Admin sign-in required</h1>
-          <p>Open the <a href="./admin.html">Admin page</a>, sign in with your magic link, then click the <strong>Sculpt avatar</strong> (pencil) icon on an avatar.</p>
+          <p>Open <a href="./admin.html">Gaussian Avatar Studio</a>, sign in with your magic link, then click the <strong>Sculpt avatar</strong> (pencil) icon on an avatar.</p>
           <a class="ed-btn ed-btn-primary" href="./admin.html">Go to Admin</a>
         </section>
 
         <section id="ed-unauthorized" class="ed-card ed-message-card" hidden>
           <h1>Not authorized</h1>
           <p>This account is signed in but is not listed in <code>public.admins</code>.</p>
-          <a class="ed-btn" href="./admin.html">Back to Admin</a>
+          <a class="ed-btn" href="./admin.html">Back to Studio</a>
         </section>
 
         <section id="ed-loading" class="ed-card ed-message-card" hidden>
@@ -56,7 +56,7 @@
         <section id="ed-error" class="ed-card ed-message-card ed-message-error" hidden>
           <h1>Could not load the editor</h1>
           <p id="ed-error-message"></p>
-          <a class="ed-btn" href="./admin.html">Back to Admin</a>
+          <a class="ed-btn" href="./admin.html">Back to Studio</a>
         </section>
 
         <section id="ed-app" class="ed-app" hidden>

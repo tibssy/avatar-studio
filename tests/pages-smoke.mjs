@@ -272,6 +272,16 @@ try {
   );
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
+  assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
+  const sceneControlIds = await page.evaluate(() =>
+    ['lab-bg-btn', 'lab-bg-panel', 'lab-bg-file', 'lab-light-btn', 'lab-light-panel'].filter(
+      (id) => document.getElementById(id) !== null,
+    ),
+  );
+  assert(
+    sceneControlIds.length === 0,
+    `Public main page should not expose scene editor controls: ${sceneControlIds.join(', ')}`,
+  );
   await page.screenshot({ path: join(artifactsDir, 'lab-pages.png') });
 
   const notices = await page.request.get(`${origin}${BASE}notices.html`);
@@ -337,7 +347,7 @@ try {
     appHidden: document.getElementById('admin-app')?.hidden === true,
     hasEmailInput: Boolean(document.getElementById('admin-email')),
   }));
-  assert(adminInfo.title.includes('Admin'), `Unexpected admin title: ${adminInfo.title}`);
+  assert(adminInfo.title.includes('Studio'), `Unexpected studio title: ${adminInfo.title}`);
   assert(adminInfo.appHidden, 'Admin app shell should be hidden before authentication.');
   assert(adminInfo.hasEmailInput, 'Admin magic-link email input is missing.');
   assert(adminInfo.loginVisible, `Admin page should show magic-link login with test Supabase config: ${JSON.stringify(adminInfo)}`);
@@ -634,7 +644,7 @@ try {
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin cards/avatar editor/scene editor, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin/avatar editor/scene editor, clean main page, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);

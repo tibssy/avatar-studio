@@ -1,6 +1,6 @@
 # Third-party notices
 
-This repository contains the Gaussian Avatar Lab. Project **source code** is licensed under the
+This repository contains Gaussian Avatar Live and the Gaussian Avatar Studio tooling (research notes use the name Gaussian Avatar Lab). Project **source code** is licensed under the
 [MIT License](LICENSE). That license does **not** cover avatar bundles, LAM/FLAME-derived assets, or
 third-party components; those remain under the licenses below.
 

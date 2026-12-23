@@ -1330,7 +1330,7 @@ async function loadAvatar(): Promise<void> {
     return;
   }
   if (!avatarId) {
-    showError('No avatar ID was given. Open the avatar editor from the Admin page with the Sculpt avatar icon.');
+    showError('No avatar ID was given. Open the avatar editor from Gaussian Avatar Studio with the Sculpt avatar icon.');
     return;
   }
   try {
@@ -1366,7 +1366,7 @@ async function loadAvatar(): Promise<void> {
     previewImageCache.clear();
     subtitleEl.textContent = `${row.label} · ${row.id}`;
     labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
-    document.title = `${row.id} — Avatar Sculpt Editor`;
+    document.title = `${row.id} — Avatar Sculpt Editor — Gaussian Avatar Studio`;
 
     const response = await fetch(row.url);
     if (!response.ok) throw new Error(`Avatar ZIP download failed (HTTP ${response.status}).`);

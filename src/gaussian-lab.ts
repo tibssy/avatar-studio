@@ -326,35 +326,8 @@ const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
-const bgBtn = need<HTMLButtonElement>('lab-bg-btn');
-const bgPanel = need<HTMLDivElement>('lab-bg-panel');
-const bgClose = need<HTMLButtonElement>('lab-bg-close');
-const bgTabs = Array.from(document.querySelectorAll<HTMLButtonElement>('#lab-bg-panel .lab-bg-tab'));
-const bgGradientSection = need<HTMLDivElement>('lab-bg-gradient');
-const bgImageSection = need<HTMLDivElement>('lab-bg-image');
-const bgFrom = need<HTMLInputElement>('lab-bg-from');
-const bgTo = need<HTMLInputElement>('lab-bg-to');
-const bgSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.lab-swatch'));
-const bgFile = need<HTMLInputElement>('lab-bg-file');
-const bgFileName = need<HTMLSpanElement>('lab-bg-file-name');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
 const lightOverlayShadow = need<HTMLDivElement>('lab-light-shadow');
-const lightBtn = need<HTMLButtonElement>('lab-light-btn');
-const lightPanel = need<HTMLDivElement>('lab-light-panel');
-const lightClose = need<HTMLButtonElement>('lab-light-close');
-const lightSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.lab-light-swatch'));
-const lightColorInput = need<HTMLInputElement>('lab-light-color');
-const lightBrightnessInput = need<HTMLInputElement>('lab-light-brightness');
-const lightIntensityInput = need<HTMLInputElement>('lab-light-intensity');
-const lightXInput = need<HTMLInputElement>('lab-light-x');
-const lightYInput = need<HTMLInputElement>('lab-light-y');
-const lightZInput = need<HTMLInputElement>('lab-light-z');
-const lightBrightnessOut = need<HTMLOutputElement>('lab-light-brightness-val');
-const lightIntensityOut = need<HTMLOutputElement>('lab-light-intensity-val');
-const lightXOut = need<HTMLOutputElement>('lab-light-x-val');
-const lightYOut = need<HTMLOutputElement>('lab-light-y-val');
-const lightZOut = need<HTMLOutputElement>('lab-light-z-val');
-const lightResetBtn = need<HTMLButtonElement>('lab-light-reset');
 
 const params = new URLSearchParams(window.location.search);
 const EMBEDDED = params.get('embed') === '1';
@@ -396,7 +369,7 @@ async function resolveAvatar(): Promise<void> {
     avatar = { ...entry, url: resolvePublicUrl(entry.url) };
   }
   subtitle.textContent = avatar.subtitle;
-  document.title = avatar.label ? `Gaussian Avatar Lab — ${avatar.label}` : 'Gaussian Avatar Lab — 3DGS';
+  document.title = avatar.label ? `Gaussian Avatar Live — ${avatar.label}` : 'Gaussian Avatar Live — 3DGS';
 }
 
 /* -------------------------------------------------------------------- state */
@@ -989,9 +962,6 @@ async function applyPresetBackgroundImage(): Promise<void> {
     presetGhostEdges = background.ghost ?? null;
     backgroundMode = 'image';
     backgroundTab = 'image';
-    bgFileName.textContent = background.ghost?.enabled
-      ? 'Preset background image (ghost edges)'
-      : 'Preset background image';
     void renderBackground();
   } catch (error) {
     if (token !== appearanceRequestToken) return;
@@ -1055,9 +1025,6 @@ async function setSceneAppearance(
       presetGhostEdges = normalizeGhostEdges(background.ghost);
       backgroundMode = 'image';
       backgroundTab = 'image';
-      bgFileName.textContent = presetGhostEdges?.enabled
-        ? 'Preset background image (ghost edges)'
-        : 'Preset background image';
       await renderBackground();
       updateBackgroundUI();
     } catch (error) {
@@ -1090,22 +1057,6 @@ function disposeBackgroundTexture(): void {
 }
 
 function updateBackgroundUI(): void {
-  bgTabs.forEach((tab) => {
-    const active = tab.dataset.bg === backgroundTab;
-    tab.classList.toggle('is-active', active);
-    tab.setAttribute('aria-selected', active ? 'true' : 'false');
-  });
-  bgGradientSection.hidden = backgroundTab !== 'gradient';
-  bgImageSection.hidden = backgroundTab !== 'image';
-  bgSwatches.forEach((swatch) => {
-    const match = swatch.dataset.from?.toLowerCase() === gradientFrom.toLowerCase()
-      && swatch.dataset.to?.toLowerCase() === gradientTo.toLowerCase();
-    swatch.classList.toggle('is-active', match);
-  });
-  if (document.activeElement !== bgFrom) bgFrom.value = gradientFrom;
-  if (document.activeElement !== bgTo) bgTo.value = gradientTo;
-  updateToggle(bgBtn, backgroundMode !== 'studio');
-  bgBtn.setAttribute('aria-expanded', bgPanel.hidden ? 'false' : 'true');
   root.classList.toggle('has-scene-bg', backgroundMode !== 'studio' && Boolean(backgroundTexture));
 }
 
@@ -1190,109 +1141,9 @@ async function renderBackground(): Promise<void> {
   updateBackgroundUI();
 }
 
-function selectBackgroundTab(tab: BackgroundMode): void {
-  backgroundTab = tab;
-  if (tab === 'image') {
-    updateBackgroundUI();
-    if (uploadedImage) {
-      backgroundMode = 'image';
-      void renderBackground();
-    }
-    return;
-  }
-  backgroundMode = tab;
-  void renderBackground();
-}
-
-function closeBackgroundPanel(): void {
-  bgPanel.hidden = true;
-  updateBackgroundUI();
-}
-
-function bindBackgroundControls(): void {
-  bgBtn.addEventListener('click', () => {
-    bgPanel.hidden = !bgPanel.hidden;
-    if (!bgPanel.hidden) {
-      if (!lightPanel.hidden) {
-        lightPanel.hidden = true;
-        updateLightingUI();
-      }
-      backgroundTab = backgroundMode === 'image' && !uploadedImage ? 'image' : backgroundMode;
-    }
-    updateBackgroundUI();
-  });
-  bgClose.addEventListener('click', closeBackgroundPanel);
-  bgTabs.forEach((tab) => {
-    tab.addEventListener('click', () => {
-      selectBackgroundTab((tab.dataset.bg ?? 'studio') as BackgroundMode);
-    });
-  });
-  bgSwatches.forEach((swatch) => {
-    swatch.addEventListener('click', () => {
-      gradientFrom = swatch.dataset.from ?? '#0b1220';
-      gradientTo = swatch.dataset.to ?? '#1d4ed8';
-      backgroundTab = 'gradient';
-      backgroundMode = 'gradient';
-      updateBackgroundUI();
-      scheduleBackgroundRender();
-    });
-  });
-  bgFrom.addEventListener('input', () => {
-    gradientFrom = bgFrom.value;
-    backgroundTab = 'gradient';
-    backgroundMode = 'gradient';
-    updateBackgroundUI();
-    scheduleBackgroundRender();
-  });
-  bgTo.addEventListener('input', () => {
-    gradientTo = bgTo.value;
-    backgroundTab = 'gradient';
-    backgroundMode = 'gradient';
-    updateBackgroundUI();
-    scheduleBackgroundRender();
-  });
-  bgFile.addEventListener('change', () => {
-    const file = bgFile.files?.[0];
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      bgFileName.textContent = 'Please choose an image file (PNG, JPG or WebP).';
-      return;
-    }
-    const objectUrl = URL.createObjectURL(file);
-    const token = ++appearanceRequestToken;
-    void loadImageElement(objectUrl)
-      .then((img) => {
-        URL.revokeObjectURL(objectUrl);
-        if (token !== appearanceRequestToken) return;
-        uploadedImage = img;
-        backgroundImageUrl = '';
-        presetGhostEdges = null;
-        bgFileName.textContent = file.name;
-        backgroundTab = 'image';
-        backgroundMode = 'image';
-        void renderBackground();
-      })
-      .catch((error: unknown) => {
-        URL.revokeObjectURL(objectUrl);
-        console.warn('[lab] Background image could not be loaded.', error);
-        bgFileName.textContent = 'That image could not be loaded. Try PNG, JPG or WebP.';
-      });
-  });
-  document.addEventListener('pointerdown', (event) => {
-    if (bgPanel.hidden) return;
-    const target = event.target as Node | null;
-    if (target && !bgPanel.contains(target) && !bgBtn.contains(target)) closeBackgroundPanel();
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
-    if (!bgPanel.hidden) closeBackgroundPanel();
-    if (!lightPanel.hidden) closeLightPanel();
-  });
-  window.addEventListener('resize', () => {
-    if (backgroundMode !== 'studio') scheduleBackgroundRender();
-  });
-  updateBackgroundUI();
-}
+window.addEventListener('resize', () => {
+  if (backgroundMode !== 'studio') scheduleBackgroundRender();
+});
 
 /* --------------------------------------------------------------- lighting */
 
@@ -1302,34 +1153,6 @@ function hexToRgb(hex: string): [number, number, number] {
   const num = Number.parseInt(value, 16);
   if (!Number.isFinite(num)) return [255, 255, 255];
   return [(num >> 16) & 255, (num >> 8) & 255, num & 255];
-}
-
-function lightingModified(): boolean {
-  return lightColor.toLowerCase() !== LIGHT_DEFAULTS.color
-    || Math.abs(lightIntensity - LIGHT_DEFAULTS.intensity) > 0.004
-    || Math.abs(lightBrightness - LIGHT_DEFAULTS.brightness) > 0.004
-    || Math.round(lightX) !== LIGHT_DEFAULTS.x
-    || Math.round(lightY) !== LIGHT_DEFAULTS.y
-    || Math.round(lightZ) !== LIGHT_DEFAULTS.z;
-}
-
-function updateLightingUI(): void {
-  lightBrightnessOut.textContent = `${Math.round(lightBrightness * 100)}%`;
-  lightIntensityOut.textContent = `${Math.round(lightIntensity * 100)}%`;
-  lightXOut.textContent = `${Math.round(lightX)}%`;
-  lightYOut.textContent = `${Math.round(lightY)}%`;
-  lightZOut.textContent = `${Math.round(lightZ)}%`;
-  if (document.activeElement !== lightBrightnessInput) lightBrightnessInput.value = String(lightBrightness);
-  if (document.activeElement !== lightIntensityInput) lightIntensityInput.value = String(lightIntensity);
-  if (document.activeElement !== lightXInput) lightXInput.value = String(lightX);
-  if (document.activeElement !== lightYInput) lightYInput.value = String(lightY);
-  if (document.activeElement !== lightZInput) lightZInput.value = String(lightZ);
-  if (document.activeElement !== lightColorInput) lightColorInput.value = lightColor;
-  lightSwatches.forEach((swatch) => {
-    swatch.classList.toggle('is-active', swatch.dataset.color?.toLowerCase() === lightColor.toLowerCase());
-  });
-  updateToggle(lightBtn, lightingModified());
-  lightBtn.setAttribute('aria-expanded', lightPanel.hidden ? 'false' : 'true');
 }
 
 function installDynamicLighting(): void {
@@ -1407,71 +1230,6 @@ function applyLighting(): void {
       `radial-gradient(ellipse 95% 95% at ${lightX.toFixed(1)}% ${lightY.toFixed(1)}%, ` +
       `rgba(0, 0, 0, 0) 24%, rgba(0, 0, 0, ${lo.toFixed(3)}) 100%)`;
   }
-  updateLightingUI();
-}
-
-function closeLightPanel(): void {
-  lightPanel.hidden = true;
-  updateLightingUI();
-}
-
-function bindLightingControls(): void {
-  lightBtn.addEventListener('click', () => {
-    lightPanel.hidden = !lightPanel.hidden;
-    if (!lightPanel.hidden) {
-      if (!bgPanel.hidden) {
-        bgPanel.hidden = true;
-        updateBackgroundUI();
-      }
-    }
-    updateLightingUI();
-  });
-  lightClose.addEventListener('click', closeLightPanel);
-  lightSwatches.forEach((swatch) => {
-    swatch.addEventListener('click', () => {
-      lightColor = swatch.dataset.color ?? LIGHT_DEFAULTS.color;
-      applyLighting();
-    });
-  });
-  lightColorInput.addEventListener('input', () => {
-    lightColor = lightColorInput.value;
-    applyLighting();
-  });
-  lightBrightnessInput.addEventListener('input', () => {
-    lightBrightness = clamp(Number(lightBrightnessInput.value), 0.55, 1.6);
-    applyLighting();
-  });
-  lightIntensityInput.addEventListener('input', () => {
-    lightIntensity = clamp(Number(lightIntensityInput.value), 0, 1);
-    applyLighting();
-  });
-  lightXInput.addEventListener('input', () => {
-    lightX = clamp(Number(lightXInput.value), 0, 100);
-    applyLighting();
-  });
-  lightYInput.addEventListener('input', () => {
-    lightY = clamp(Number(lightYInput.value), 0, 100);
-    applyLighting();
-  });
-  lightZInput.addEventListener('input', () => {
-    lightZ = clamp(Number(lightZInput.value), 0, 100);
-    applyLighting();
-  });
-  lightResetBtn.addEventListener('click', () => {
-    lightColor = LIGHT_DEFAULTS.color;
-    lightIntensity = LIGHT_DEFAULTS.intensity;
-    lightBrightness = LIGHT_DEFAULTS.brightness;
-    lightX = LIGHT_DEFAULTS.x;
-    lightY = LIGHT_DEFAULTS.y;
-    lightZ = LIGHT_DEFAULTS.z;
-    applyLighting();
-  });
-  document.addEventListener('pointerdown', (event) => {
-    if (lightPanel.hidden) return;
-    const target = event.target as Node | null;
-    if (target && !lightPanel.contains(target) && !lightBtn.contains(target)) closeLightPanel();
-  });
-  updateLightingUI();
 }
 
 function resetView(): void {
@@ -1769,8 +1527,6 @@ async function loadAvatar(): Promise<void> {
 }
 
 bindControls();
-bindBackgroundControls();
-bindLightingControls();
 window.addEventListener('pagehide', () => {
   void cleanup();
 });

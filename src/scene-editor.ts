@@ -506,7 +506,7 @@ async function loadScene(): Promise<void> {
     return;
   }
   if (!avatarId) {
-    showError('No avatar ID was given. Open the Scene editor from the Admin page with a Scene icon.');
+    showError('No avatar ID was given. Open the Scene editor from Gaussian Avatar Studio with a Scene icon.');
     return;
   }
   try {
@@ -539,7 +539,7 @@ async function loadScene(): Promise<void> {
     labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
     sculptLink.href = `./editor.html?avatar=${encodeURIComponent(row.id)}`;
     sculptLink.hidden = false;
-    document.title = `${row.id} — Scene Editor — Gaussian Avatar Lab`;
+    document.title = `${row.id} — Scene Editor — Gaussian Avatar Studio`;
 
     showView('app');
     updateAppearanceUI();

@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#070c14" />
     <meta name="robots" content="noindex,nofollow" />
-    <meta name="description" content="Admin page for the Gaussian Avatar Lab — upload avatar ZIPs and manage the public avatar manifest." />
+    <meta name="description" content="Gaussian Avatar Studio — upload avatar ZIPs, edit scene/sculpt and manage the public Avatar Live manifest." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Admin — Gaussian Avatar Lab</title>
+    <title>Gaussian Avatar Studio</title>
   </head>
   <body>
     <div id="admin-root">
@@ -15,12 +15,12 @@
         <div class="admin-brand">
           <span class="admin-dot"></span>
           <div>
-            <strong>Gaussian Avatar Admin</strong>
+            <strong>Gaussian Avatar Studio</strong>
             <span>Upload, sculpt, edit presets and publish avatars</span>
           </div>
         </div>
         <div class="admin-header-actions">
-          <a class="admin-btn" href="./">← View lab</a>
+          <a class="admin-btn" href="./">← View Avatar Live</a>
           <span id="admin-user-email" class="admin-user" hidden></span>
           <button id="admin-sign-out" class="admin-btn" type="button" hidden>Sign out</button>
         </div>
@@ -34,7 +34,7 @@
         <section id="admin-config-missing" class="admin-card" hidden>
           <h1>Supabase is not configured</h1>
           <p>
-            This admin page needs <code>VITE_SUPABASE_URL</code> and
+            This studio page needs <code>VITE_SUPABASE_URL</code> and
             <code>VITE_SUPABASE_ANON_KEY</code> at build time (or in <code>.env.local</code> for local dev).
             The public lab still works using the static manifest.
           </p>

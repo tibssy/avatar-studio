@@ -273,83 +273,45 @@ try {
     `Reset view did not restore the camera: ${JSON.stringify(afterReset.position)}`,
   );
 
-  // 6. Background selector (Studio / Gradient / Image) and lighting controls.
+  // 6. Main page exposes avatar interaction only — no background/lighting
+  // scene-editing controls. Presets still drive rendering internally.
   const bgState = () => page.evaluate(() => window.__gaussianLab.getBackground());
   const lightState = () => page.evaluate(() => window.__gaussianLab.getLighting());
-  await page.click('#lab-bg-btn');
-  assert(await page.locator('#lab-bg-panel').isVisible(), 'Background panel should open.');
-  const bgTabCount = await page.locator('#lab-bg-panel .lab-bg-tab').count();
-  assert(bgTabCount === 3, `Expected 3 background tabs (Studio, Gradient, Image), got ${bgTabCount}`);
-  await page.click('#lab-bg-panel .lab-bg-tab[data-bg="gradient"]');
-  await page.click('.lab-swatch[data-label="Sunset"]');
-  await page.waitForFunction(
-    () => {
-      const bg = window.__gaussianLab.getBackground();
-      return bg.mode === 'gradient' && bg.hasSceneBackground && bg.textureReady;
-    },
-    null,
-    { timeout: 10000 },
-  );
-  await page.waitForTimeout(600);
-  await page.screenshot({ path: join(artifactsDir, 'lab-bg-gradient.png') });
-  await page.click('#lab-bg-panel .lab-bg-tab[data-bg="image"]');
-  await page.setInputFiles('#lab-bg-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
-  await page.waitForFunction(
-    () => {
-      const bg = window.__gaussianLab.getBackground();
-      return bg.mode === 'image' && bg.hasSceneBackground && bg.textureReady;
-    },
-    null,
-    { timeout: 10000 },
-  );
-  await page.waitForTimeout(700);
-  await page.screenshot({ path: join(artifactsDir, 'lab-bg-image.png') });
-  await page.click('#lab-bg-panel .lab-bg-tab[data-bg="studio"]');
-  await page.waitForFunction(
-    () => {
-      const bg = window.__gaussianLab.getBackground();
-      return bg.mode === 'studio' && !bg.hasSceneBackground;
-    },
-    null,
-    { timeout: 10000 },
-  );
-  await page.click('#lab-bg-close');
-  assert(await page.locator('#lab-bg-panel').isHidden(), 'Background panel should close.');
-  assert((await bgState()).mode === 'studio', 'Studio background should be restored.');
-
-  await page.click('#lab-light-btn');
-  assert(await page.locator('#lab-light-panel').isVisible(), 'Lighting panel should open.');
-  assert(await page.locator('#lab-bg-panel').isHidden(), 'Opening lighting should close the background panel.');
-  await page.click('.lab-light-swatch[data-color="#ffb36b"]');
-  await page.evaluate(() => {
-    const set = (id, value) => {
-      const el = document.getElementById(id);
-      el.value = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    set('lab-light-brightness', '1.2');
-    set('lab-light-intensity', '0.65');
-    set('lab-light-x', '72');
-    set('lab-light-y', '24');
-    set('lab-light-z', '82');
-  });
-  const lighting = await lightState();
-  assert(lighting.color.toLowerCase() === '#ffb36b', `Light color did not update: ${JSON.stringify(lighting)}`);
-  assert(Math.abs(lighting.intensity - 0.65) < 0.01 && Math.abs(lighting.brightness - 1.2) < 0.01, `Lighting sliders did not update: ${JSON.stringify(lighting)}`);
-  assert(Math.round(lighting.x) === 72 && Math.round(lighting.y) === 24 && Math.round(lighting.z) === 82, `Light position did not update: ${JSON.stringify(lighting)}`);
-  assert(lighting.canvasFilter === 'brightness(1.2)', `Canvas brightness filter mismatch: ${lighting.canvasFilter}`);
-  assert(lighting.shaderLighting === true, 'Dynamic face relighting shader was not installed.');
-  await page.waitForTimeout(500);
-  await page.screenshot({ path: join(artifactsDir, 'lab-lighting.png') });
-  await page.click('#lab-light-reset');
-  const resetLighting = await lightState();
+  const sceneControls = await page.evaluate(() => ({
+    removedIds: [
+      'lab-bg-btn',
+      'lab-bg-panel',
+      'lab-bg-file',
+      'lab-bg-tabs',
+      'lab-light-btn',
+      'lab-light-panel',
+      'lab-light-color',
+    ].filter((id) => document.getElementById(id) !== null),
+    dockLabels: Array.from(document.querySelectorAll('.lab-dock button')).map((button) => button.textContent?.trim() ?? ''),
+  }));
   assert(
-    resetLighting.color.toLowerCase() === '#fff4e6' && Math.abs(resetLighting.intensity - 0.28) < 0.01
-      && Math.abs(resetLighting.z - 68) < 0.01 && resetLighting.canvasFilter === '' && resetLighting.shaderLighting === true,
-    `Lighting reset failed: ${JSON.stringify(resetLighting)}`,
+    sceneControls.removedIds.length === 0,
+    `Main page should not contain background/lighting editor controls: ${sceneControls.removedIds.join(', ')}`,
   );
-  await page.click('#lab-light-close');
-  assert(await page.locator('#lab-light-panel').isHidden(), 'Lighting panel should close.');
+  assert(
+    !sceneControls.dockLabels.some((label) => /lighting|background/i.test(label)),
+    `Main page dock should not offer scene editing: ${JSON.stringify(sceneControls.dockLabels)}`,
+  );
+  const initialBg = await bgState();
+  const initialLighting = await lightState();
+  assert(
+    initialBg.mode === 'studio' && !initialBg.hasSceneBackground,
+    `Default Studio background state mismatch: ${JSON.stringify(initialBg)}`,
+  );
+  assert(
+    initialLighting.color.toLowerCase() === '#fff4e6' &&
+      Math.abs(initialLighting.intensity - 0.28) < 0.01 &&
+      Math.abs(initialLighting.brightness - 1) < 0.01 &&
+      initialLighting.shaderLighting === true,
+    `Default lighting state mismatch: ${JSON.stringify(initialLighting)}`,
+  );
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: join(artifactsDir, 'lab-main.png') });
 
   // 7. Camera face-position following (eyes + slight head); expressions stay manual.
   if (fakeCamera) {
@@ -570,7 +532,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, backgrounds (gradient/image/studio), lighting controls, buttons, orbit, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, orbit, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {
