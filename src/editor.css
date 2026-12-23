@@ -215,6 +215,19 @@ a:hover {
   outline: none;
 }
 
+.ed-viewport .ed-bg-preview {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  touch-action: auto;
+}
+
+.ed-viewport #ed-canvas {
+  position: relative;
+  z-index: 1;
+}
+
 .ed-brush-ring {
   position: absolute;
   left: 0;
@@ -601,4 +614,64 @@ a:hover {
   padding: 0 9px;
   border-radius: 7px;
   font-size: 0.7rem;
+}
+
+
+/* --------------------------------------------------- background ghost edges */
+
+.ed-ghost {
+  display: grid;
+  gap: 8px;
+  margin-top: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+
+.ed-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.ed-check input[type='checkbox'] {
+  margin: 2px 0 0;
+  accent-color: var(--accent);
+}
+
+.ed-check span {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ed-check strong {
+  color: #dbe7f5;
+  font-size: 0.72rem;
+  font-weight: 650;
+}
+
+.ed-check small {
+  color: var(--muted);
+  font-size: 0.64rem;
+  line-height: 1.35;
+}
+
+.ed-ghost-controls {
+  display: grid;
+  gap: 6px;
+}
+
+.ed-ghost-controls[hidden] {
+  display: none;
+}
+
+.ed-ghost-controls .ed-btn {
+  justify-self: start;
+}
+
+.ed-ghost-help {
+  margin: 2px 0 0;
+  font-size: 0.64rem;
+  line-height: 1.4;
 }

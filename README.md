@@ -92,7 +92,9 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
 - on the editor's 3D preview, configure **per-avatar default background and lighting presets**:
   Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the public
-  `backgrounds` bucket, max 10 MB), plus light color, brightness, intensity and X/Y/Z position;
+  `backgrounds` bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade
+  the image edges to transparency like the avatar's Gaussian splat silhouette — plus light color,
+  brightness, intensity and X/Y/Z position;
 - open the **sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin row) to edit
   existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
@@ -100,8 +102,8 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
   - **Smooth** — relax/smooth neighbouring splats;
   - **Flatten** — pull a patch toward its average plane;
   - brush radius, strength and front-surface depth reach controls; right-drag orbits, wheel zooms;
-  - undo/redo (24 steps), reset to last loaded/saved state, download edited ZIP, and **Save to
-    database** (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads
+  - undo/redo (24 steps), reset to last loaded/saved state, download edited ZIP, and **Save changes**
+    (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads
     to Supabase Storage and updates the avatar URL);
   - edits are rig-safe (same 20,018 anchors/order; the rig mesh is never modified) and cannot add
     new geometry or hands — the editor preview is a lightweight browser Gaussian approximation,

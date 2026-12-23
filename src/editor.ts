@@ -6,6 +6,13 @@ import * as THREE from 'three';
 import { MOUSE, TOUCH } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { generateAvatarThumbnail } from './thumbnails';
+import {
+  GHOST_EDGE_DEFAULTS,
+  GHOST_EDGE_LIMITS,
+  normalizeGhostEdges,
+  renderBackgroundImageLayer,
+  type GhostEdgeSettings,
+} from './backgroundGhost';
 import './editor.css';
 
 /* ------------------------------------------------------------------- types */
@@ -13,7 +20,7 @@ import './editor.css';
 type BackgroundPreset =
   | { mode: 'studio' }
   | { mode: 'gradient'; from: string; to: string }
-  | { mode: 'image'; url: string };
+  | { mode: 'image'; url: string; ghost?: GhostEdgeSettings };
 
 interface LightingPreset {
   color: string;
@@ -155,6 +162,16 @@ const bgToInput = need<HTMLInputElement>('ed-bg-to');
 const bgFileInput = need<HTMLInputElement>('ed-bg-file');
 const bgFileName = need<HTMLElement>('ed-bg-file-name');
 const bgClearBtn = need<HTMLButtonElement>('ed-bg-clear');
+const bgPreviewCanvas = need<HTMLCanvasElement>('ed-bg-preview');
+const ghostEnabledInput = need<HTMLInputElement>('ed-bg-ghost-enabled');
+const ghostControls = need<HTMLDivElement>('ed-bg-ghost-controls');
+const ghostRadiusInput = need<HTMLInputElement>('ed-bg-ghost-radius');
+const ghostBlurInput = need<HTMLInputElement>('ed-bg-ghost-blur');
+const ghostMarginInput = need<HTMLInputElement>('ed-bg-ghost-margin');
+const ghostRadiusOut = need<HTMLOutputElement>('ed-bg-ghost-radius-out');
+const ghostBlurOut = need<HTMLOutputElement>('ed-bg-ghost-blur-out');
+const ghostMarginOut = need<HTMLOutputElement>('ed-bg-ghost-margin-out');
+const ghostResetBtn = need<HTMLButtonElement>('ed-bg-ghost-reset');
 const lightSwatches = Array.from(document.querySelectorAll<HTMLButtonElement>('.ed-swatch[data-light-color]'));
 const lightColorInput = need<HTMLInputElement>('ed-light-color');
 const lightBrightnessInput = need<HTMLInputElement>('ed-light-brightness');
@@ -211,8 +228,11 @@ let brushStrength = 0.4;
 let depthReach = 0.06;
 let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
 let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
+let ghostEdges: GhostEdgeSettings = { ...GHOST_EDGE_DEFAULTS };
 let pendingBackgroundFile: File | null = null;
 let pendingBackgroundObjectUrl: string | null = null;
+const previewImageCache = new Map<string, HTMLImageElement>();
+let previewBackgroundToken = 0;
 let stroke: StrokeState | null = null;
 let hoverPos: { x: number; y: number } | null = null;
 
@@ -311,7 +331,8 @@ function normalizeBackground(value: unknown): BackgroundPreset | null {
     return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
   }
   if (raw.mode === 'image' && typeof raw.url === 'string' && raw.url.length > 0) {
-    return { mode: 'image', url: raw.url };
+    const ghost = normalizeGhostEdges(raw.ghost);
+    return { mode: 'image', url: raw.url, ...(ghost ? { ghost } : {}) };
   }
   return null;
 }
@@ -367,6 +388,15 @@ function updateAppearanceUI(): void {
   }
   bgClearBtn.hidden = !(mode === 'image' && (pendingBackgroundFile || ('url' in backgroundPreset && backgroundPreset.url)));
 
+  ghostEnabledInput.checked = ghostEdges.enabled;
+  ghostControls.hidden = !ghostEdges.enabled;
+  if (document.activeElement !== ghostRadiusInput) ghostRadiusInput.value = String(Math.round(ghostEdges.radius));
+  if (document.activeElement !== ghostBlurInput) ghostBlurInput.value = String(Math.round(ghostEdges.blur));
+  if (document.activeElement !== ghostMarginInput) ghostMarginInput.value = String(Math.round(ghostEdges.margin));
+  ghostRadiusOut.textContent = `${Math.round(ghostEdges.radius)}%`;
+  ghostBlurOut.textContent = `${Math.round(ghostEdges.blur)}%`;
+  ghostMarginOut.textContent = `${Math.round(ghostEdges.margin)}%`;
+
   lightSwatches.forEach((swatch) => {
     swatch.classList.toggle('is-active', swatch.dataset.lightColor?.toLowerCase() === lightingPreset.color.toLowerCase());
   });
@@ -383,15 +413,82 @@ function updateAppearanceUI(): void {
   lightZOut.textContent = `${Math.round(lightingPreset.z)}%`;
 }
 
+function previewBackgroundCanvasSize(): [number, number] {
+  const rect = viewport.getBoundingClientRect();
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  return [
+    Math.max(1, Math.round(Math.max(1, rect.width) * dpr)),
+    Math.max(1, Math.round(Math.max(1, rect.height) * dpr)),
+  ];
+}
+
+function clearBackgroundPreview(): void {
+  const ctx = bgPreviewCanvas.getContext('2d');
+  if (ctx) ctx.clearRect(0, 0, bgPreviewCanvas.width, bgPreviewCanvas.height);
+}
+
+function drawBackgroundPreview(image: HTMLImageElement, url: string): void {
+  if (backgroundPreset.mode !== 'image' || backgroundPreset.url !== url) return;
+  const [pw, ph] = previewBackgroundCanvasSize();
+  if (bgPreviewCanvas.width !== pw) bgPreviewCanvas.width = pw;
+  if (bgPreviewCanvas.height !== ph) bgPreviewCanvas.height = ph;
+  const ctx = bgPreviewCanvas.getContext('2d');
+  if (!ctx) return;
+  ctx.clearRect(0, 0, pw, ph);
+  const layer = renderBackgroundImageLayer(image, pw, ph, ghostEdges.enabled ? ghostEdges : null);
+  ctx.drawImage(layer, 0, 0);
+}
+
+function loadPreviewImage(url: string): Promise<HTMLImageElement> {
+  const cached = previewImageCache.get(url);
+  if (cached) return Promise.resolve(cached);
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = () => {
+      previewImageCache.set(url, image);
+      resolve(image);
+    };
+    image.onerror = () => reject(new Error('Background image could not be loaded for preview.'));
+    image.src = url;
+  });
+}
+
+function renderBackgroundPreview(): void {
+  const token = ++previewBackgroundToken;
+  if (backgroundPreset.mode !== 'image' || !backgroundPreset.url) {
+    clearBackgroundPreview();
+    return;
+  }
+  const url = backgroundPreset.url;
+  const [pw, ph] = previewBackgroundCanvasSize();
+  if (bgPreviewCanvas.width !== pw) bgPreviewCanvas.width = pw;
+  if (bgPreviewCanvas.height !== ph) bgPreviewCanvas.height = ph;
+  const cached = previewImageCache.get(url);
+  if (cached) {
+    drawBackgroundPreview(cached, url);
+    return;
+  }
+  clearBackgroundPreview();
+  void loadPreviewImage(url)
+    .then((image) => {
+      if (token !== previewBackgroundToken) return;
+      drawBackgroundPreview(image, url);
+    })
+    .catch((error: unknown) => {
+      if (token === previewBackgroundToken) {
+        console.warn('[editor] Background preview failed.', error);
+      }
+    });
+}
+
 function applyAppearancePreview(): void {
   if (backgroundPreset.mode === 'gradient') {
     viewport.style.background = `linear-gradient(135deg, ${backgroundPreset.from}, ${backgroundPreset.to})`;
-  } else if (backgroundPreset.mode === 'image' && backgroundPreset.url) {
-    const safeUrl = backgroundPreset.url.replace(/["\\]/g, (char) => (char === '"' ? '%22' : '%5C'));
-    viewport.style.background = `#070c14 url("${safeUrl}") center / cover no-repeat`;
   } else {
     viewport.style.background = '';
   }
+  renderBackgroundPreview();
   canvas.style.filter = Math.abs(lightingPreset.brightness - 1) > 0.004
     ? `brightness(${lightingPreset.brightness.toFixed(2)})`
     : '';
@@ -692,6 +789,7 @@ function resizePreview(): void {
   camera.updateProjectionMatrix();
   updateFocal();
   sortDirty = true;
+  if (backgroundPreset.mode === 'image') renderBackgroundPreview();
 }
 
 function initPreview(): void {
@@ -1255,12 +1353,17 @@ async function loadAvatar(): Promise<void> {
     if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
     row = data as AvatarRow;
     backgroundPreset = normalizeBackground(row.background) ?? { ...DEFAULT_BACKGROUND };
+    ghostEdges = backgroundPreset.mode === 'image'
+      ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
+      : { ...GHOST_EDGE_DEFAULTS };
     lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
     if (pendingBackgroundObjectUrl) {
+      previewImageCache.delete(pendingBackgroundObjectUrl);
       URL.revokeObjectURL(pendingBackgroundObjectUrl);
       pendingBackgroundObjectUrl = null;
     }
     pendingBackgroundFile = null;
+    previewImageCache.clear();
     subtitleEl.textContent = `${row.label} · ${row.id}`;
     labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
     document.title = `${row.id} — Avatar Sculpt Editor`;
@@ -1416,9 +1519,11 @@ async function saveToDatabase(): Promise<void> {
           });
         if (bgUploadError) throw bgUploadError;
         const { data: bgUrl } = supabase.storage.from('backgrounds').getPublicUrl(bgPath);
-        backgroundToSave = { mode: 'image', url: bgUrl.publicUrl };
+        backgroundToSave = { mode: 'image', url: bgUrl.publicUrl, ghost: { ...ghostEdges } };
       } else if (!backgroundToSave.url) {
         backgroundToSave = { mode: 'studio' };
+      } else {
+        backgroundToSave = { ...backgroundToSave, ghost: { ...ghostEdges } };
       }
     }
 
@@ -1458,6 +1563,7 @@ async function saveToDatabase(): Promise<void> {
     row.lighting = { ...lightingPreset };
     backgroundPreset = { ...backgroundToSave };
     if (pendingBackgroundObjectUrl) {
+      previewImageCache.delete(pendingBackgroundObjectUrl);
       URL.revokeObjectURL(pendingBackgroundObjectUrl);
       pendingBackgroundObjectUrl = null;
     }
@@ -1581,7 +1687,10 @@ function bindEvents(): void {
       bgFileInput.value = '';
       return;
     }
-    if (pendingBackgroundObjectUrl) URL.revokeObjectURL(pendingBackgroundObjectUrl);
+    if (pendingBackgroundObjectUrl) {
+      previewImageCache.delete(pendingBackgroundObjectUrl);
+      URL.revokeObjectURL(pendingBackgroundObjectUrl);
+    }
     pendingBackgroundFile = file;
     pendingBackgroundObjectUrl = URL.createObjectURL(file);
     backgroundPreset = { mode: 'image', url: pendingBackgroundObjectUrl };
@@ -1590,14 +1699,60 @@ function bindEvents(): void {
   });
   bgClearBtn.addEventListener('click', () => {
     if (pendingBackgroundObjectUrl) {
+      previewImageCache.delete(pendingBackgroundObjectUrl);
       URL.revokeObjectURL(pendingBackgroundObjectUrl);
       pendingBackgroundObjectUrl = null;
     }
     pendingBackgroundFile = null;
     bgFileInput.value = '';
+    ghostEdges = { ...GHOST_EDGE_DEFAULTS };
     backgroundPreset = { ...DEFAULT_BACKGROUND };
     applyAppearancePreview();
     setMessage('Background image removed — using Studio.');
+  });
+  ghostEnabledInput.addEventListener('change', () => {
+    ghostEdges = { ...ghostEdges, enabled: ghostEnabledInput.checked };
+    applyAppearancePreview();
+  });
+  ghostRadiusInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      radius: clampNumber(
+        ghostRadiusInput.value,
+        GHOST_EDGE_LIMITS.radius.min,
+        GHOST_EDGE_LIMITS.radius.max,
+        GHOST_EDGE_DEFAULTS.radius,
+      ),
+    };
+    applyAppearancePreview();
+  });
+  ghostBlurInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      blur: clampNumber(
+        ghostBlurInput.value,
+        GHOST_EDGE_LIMITS.blur.min,
+        GHOST_EDGE_LIMITS.blur.max,
+        GHOST_EDGE_DEFAULTS.blur,
+      ),
+    };
+    applyAppearancePreview();
+  });
+  ghostMarginInput.addEventListener('input', () => {
+    ghostEdges = {
+      ...ghostEdges,
+      margin: clampNumber(
+        ghostMarginInput.value,
+        GHOST_EDGE_LIMITS.margin.min,
+        GHOST_EDGE_LIMITS.margin.max,
+        GHOST_EDGE_DEFAULTS.margin,
+      ),
+    };
+    applyAppearancePreview();
+  });
+  ghostResetBtn.addEventListener('click', () => {
+    ghostEdges = { ...GHOST_EDGE_DEFAULTS, enabled: true };
+    applyAppearancePreview();
   });
   lightSwatches.forEach((swatch) => {
     swatch.addEventListener('click', () => {
@@ -1687,6 +1842,7 @@ function exposeDebugApi(): void {
       storagePath,
       folderName,
       background: backgroundPreset,
+      ghost: ghostEdges,
       lighting: lightingPreset,
       hasPendingBackground: Boolean(pendingBackgroundFile),
       centers: vertexCount > 0 ? Array.from(centers.subarray(0, Math.min(centsLengthForDebug(), centers.length))) : [],

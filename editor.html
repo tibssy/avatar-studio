@@ -62,6 +62,7 @@
         <section id="ed-app" class="ed-app" hidden>
           <div class="ed-viewport-wrap">
             <div id="ed-viewport" class="ed-viewport">
+              <canvas id="ed-bg-preview" class="ed-bg-preview" aria-hidden="true"></canvas>
               <canvas id="ed-canvas" aria-label="Editable 3D Gaussian splat preview"></canvas>
               <div id="ed-brush-ring" class="ed-brush-ring" aria-hidden="true" hidden></div>
             </div>
@@ -129,6 +130,22 @@
                 </label>
                 <span id="ed-bg-file-name" class="ed-file-name">PNG, JPG or WebP · max 10 MB</span>
                 <button id="ed-bg-clear" class="ed-btn ed-btn-small" type="button" hidden>Remove image</button>
+                <div class="ed-ghost">
+                  <label class="ed-check">
+                    <input id="ed-bg-ghost-enabled" type="checkbox" />
+                    <span>
+                      <strong>Ghost edges</strong>
+                      <small>Fade the image edges to transparency like the avatar's Gaussian splat edge</small>
+                    </span>
+                  </label>
+                  <div id="ed-bg-ghost-controls" class="ed-ghost-controls" hidden>
+                    <label class="ed-mini-slider"><span>Radius</span><input id="ed-bg-ghost-radius" type="range" min="0" max="50" step="1" value="16" /><output id="ed-bg-ghost-radius-out">16%</output></label>
+                    <label class="ed-mini-slider"><span>Blur</span><input id="ed-bg-ghost-blur" type="range" min="0" max="30" step="1" value="10" /><output id="ed-bg-ghost-blur-out">10%</output></label>
+                    <label class="ed-mini-slider"><span>Margin</span><input id="ed-bg-ghost-margin" type="range" min="0" max="30" step="1" value="0" /><output id="ed-bg-ghost-margin-out">0%</output></label>
+                    <button id="ed-bg-ghost-reset" class="ed-btn ed-btn-small" type="button">Reset ghost edges</button>
+                    <p class="ed-help ed-ghost-help">Radius rounds the mask corners, Blur softens the inward alpha fade, and Margin insets the image from the frame. Percentages are relative to the smaller viewport side.</p>
+                  </div>
+                </div>
               </div>
             </section>
 

@@ -16,6 +16,12 @@ import {
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { AvatarFaceEngine, FaceTarget } from './lib/avatarTracking';
+import {
+  drawStudioBackdrop,
+  normalizeGhostEdges,
+  renderBackgroundImageLayer,
+  type GhostEdgeSettings,
+} from './backgroundGhost';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -27,6 +33,7 @@ interface AvatarBackgroundPreset {
   from?: string;
   to?: string;
   url?: string;
+  ghost?: GhostEdgeSettings;
 }
 
 interface AvatarLightingPreset {
@@ -88,7 +95,8 @@ function normalizeBackgroundPreset(value: unknown): AvatarBackgroundPreset | und
     return { mode: 'gradient', from: raw.from.toLowerCase(), to: raw.to.toLowerCase() };
   }
   if (raw.mode === 'image' && typeof raw.url === 'string' && raw.url.length > 0) {
-    return { mode: 'image', url: raw.url };
+    const ghost = normalizeGhostEdges(raw.ghost);
+    return { mode: 'image', url: raw.url, ...(ghost ? { ghost } : {}) };
   }
   return undefined;
 }
@@ -432,6 +440,7 @@ let backgroundTab: BackgroundMode = 'studio';
 let gradientFrom = '#0b1220';
 let gradientTo = '#1d4ed8';
 let uploadedImage: HTMLImageElement | null = null;
+let presetGhostEdges: GhostEdgeSettings | null = null;
 let backgroundTexture: CanvasTexture | null = null;
 let backgroundRenderToken = 0;
 let backgroundRaf = 0;
@@ -950,13 +959,17 @@ async function applyPresetBackgroundImage(): Promise<void> {
   try {
     const image = await loadImageElement(background.url);
     uploadedImage = image;
+    presetGhostEdges = background.ghost ?? null;
     backgroundMode = 'image';
     backgroundTab = 'image';
-    bgFileName.textContent = 'Preset background image';
+    bgFileName.textContent = background.ghost?.enabled
+      ? 'Preset background image (ghost edges)'
+      : 'Preset background image';
     void renderBackground();
   } catch (error) {
     console.warn('[lab] Preset background image could not be loaded; falling back to Studio.', error);
     uploadedImage = null;
+    presetGhostEdges = null;
     backgroundMode = 'studio';
     backgroundTab = 'studio';
     void renderBackground();
@@ -968,16 +981,6 @@ function disposeBackgroundTexture(): void {
     backgroundTexture.dispose();
     backgroundTexture = null;
   }
-}
-
-function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, width: number, height: number): void {
-  const iw = img.naturalWidth || img.width;
-  const ih = img.naturalHeight || img.height;
-  if (!iw || !ih) return;
-  const scale = Math.max(width / iw, height / ih);
-  const dw = iw * scale;
-  const dh = ih * scale;
-  ctx.drawImage(img, (width - dw) / 2, (height - dh) / 2, dw, dh);
 }
 
 function updateBackgroundUI(): void {
@@ -1055,24 +1058,16 @@ async function renderBackground(): Promise<void> {
     ctx.fillStyle = light;
     ctx.fillRect(0, 0, width, height);
   } else if (image) {
-    drawCover(ctx, image, width, height);
-    // Dim and vignette so the avatar and glass UI stay readable on any photo.
-    ctx.fillStyle = 'rgba(4, 8, 16, 0.24)';
-    ctx.fillRect(0, 0, width, height);
-    const vignette = ctx.createRadialGradient(
-      width * 0.5, height * 0.44, Math.min(width, height) * 0.14,
-      width * 0.5, height * 0.5, Math.max(width, height) * 0.72,
-    );
-    vignette.addColorStop(0, 'rgba(4, 8, 16, 0)');
-    vignette.addColorStop(0.62, 'rgba(4, 8, 16, 0.14)');
-    vignette.addColorStop(1, 'rgba(4, 8, 16, 0.62)');
-    ctx.fillStyle = vignette;
-    ctx.fillRect(0, 0, width, height);
-    const bottom = ctx.createLinearGradient(0, height * 0.62, 0, height);
-    bottom.addColorStop(0, 'rgba(4, 8, 16, 0)');
-    bottom.addColorStop(1, 'rgba(4, 8, 16, 0.55)');
-    ctx.fillStyle = bottom;
-    ctx.fillRect(0, 0, width, height);
+    if (presetGhostEdges?.enabled) {
+      // Ghost edges: fade the image into the dark studio backdrop instead of
+      // showing a hard rectangular photo edge.
+      drawStudioBackdrop(ctx, width, height);
+      const layer = renderBackgroundImageLayer(image, width, height, presetGhostEdges);
+      ctx.drawImage(layer, 0, 0);
+    } else {
+      const layer = renderBackgroundImageLayer(image, width, height, null);
+      ctx.drawImage(layer, 0, 0);
+    }
   }
 
   const texture = new CanvasTexture(canvas);
@@ -1161,6 +1156,7 @@ function bindBackgroundControls(): void {
     void loadImageElement(objectUrl)
       .then((img) => {
         uploadedImage = img;
+        presetGhostEdges = null;
         URL.revokeObjectURL(objectUrl);
         bgFileName.textContent = file.name;
         backgroundTab = 'image';
@@ -1462,6 +1458,7 @@ async function cleanup(): Promise<void> {
 function applyAvatarAppearance(): void {
   backgroundMode = 'studio';
   backgroundTab = 'studio';
+  presetGhostEdges = null;
   gradientFrom = '#0b1220';
   gradientTo = '#1d4ed8';
   lightColor = LIGHT_DEFAULTS.color;
@@ -1602,6 +1599,7 @@ async function loadAvatar(): Promise<void> {
         tab: backgroundTab,
         from: gradientFrom,
         to: gradientTo,
+        ghost: presetGhostEdges ? { ...presetGhostEdges } : null,
         hasSceneBackground: Boolean(viewer?.threeScene?.background),
         textureReady: Boolean(backgroundTexture),
       }),

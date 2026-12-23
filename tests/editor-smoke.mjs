@@ -263,6 +263,30 @@ try {
     return s.background.mode === 'image' && s.hasPendingBackground === true;
   }, null, { timeout: 5000 });
 
+  // Ghost edges: soft transparent background image edges with radius/blur/margin.
+  await page.check('#ed-bg-ghost-enabled');
+  await page.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('ed-bg-ghost-radius', '24');
+    set('ed-bg-ghost-blur', '14');
+    set('ed-bg-ghost-margin', '8');
+  });
+  await page.waitForFunction(() => {
+    const s = window.__avatarEditor.getState();
+    if (!s.ghost?.enabled || s.background.mode !== 'image') return false;
+    if (Math.round(s.ghost.radius) !== 24 || Math.round(s.ghost.blur) !== 14 || Math.round(s.ghost.margin) !== 8) return false;
+    const c = document.getElementById('ed-bg-preview');
+    if (!c || c.width < 10) return false;
+    const ctx = c.getContext('2d');
+    const center = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data[3];
+    const corner = ctx.getImageData(2, 2, 1, 1).data[3];
+    return center > 200 && corner < 30;
+  }, null, { timeout: 10000 });
+
   // Apply one more brush stroke and save (mock Supabase storage + row update).
   await page.click('.ed-tool[data-tool="elevate"]');
   await page.mouse.move(cx - 10, cy + 15);
@@ -284,6 +308,10 @@ try {
   assert(
     savedPatch.background?.mode === 'image' &&
       String(savedPatch.background?.url).includes('/storage/v1/object/public/backgrounds/') &&
+      savedPatch.background?.ghost?.enabled === true &&
+      Math.round(savedPatch.background?.ghost?.radius) === 24 &&
+      Math.round(savedPatch.background?.ghost?.blur) === 14 &&
+      Math.round(savedPatch.background?.ghost?.margin) === 8 &&
       savedPatch.lighting?.color?.toLowerCase() === '#ffb36b' &&
       Math.abs(savedPatch.lighting?.intensity - 0.6) < 0.01 &&
       Math.abs(savedPatch.lighting?.brightness - 1.1) < 0.01 &&
@@ -318,7 +346,7 @@ try {
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
-  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting/image upload, ${changedRows} edited offsets, ZIP repack + Supabase save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
+  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting/image upload + ghost edges, ${changedRows} edited offsets, ZIP repack + Supabase save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
 } catch (error) {
   console.error('[editor-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[editor-smoke] page errors:', pageErrors);
