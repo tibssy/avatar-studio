@@ -87,6 +87,19 @@ The static `/admin.html` page uses **Supabase Auth (magic link), Postgres and St
 - edit label/subtitle, set the default avatar, publish/unpublish, reorder and delete avatars;
 - configure **per-avatar default background and lighting presets** (Studio or Gradient with
   From/To colors, plus light color, brightness, intensity and X/Y/Z position);
+- open the **sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin row) to edit
+  existing Gaussian splats with MeshMixer-style brushes:
+  - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
+  - **Push** — press on a patch and drag it across the view plane;
+  - **Smooth** — relax/smooth neighbouring splats;
+  - **Flatten** — pull a patch toward its average plane;
+  - brush radius, strength and front-surface depth reach controls; right-drag orbits, wheel zooms;
+  - undo/redo (24 steps), reset to last loaded/saved state, download edited ZIP, and **Save to
+    database** (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads
+    to Supabase Storage and updates the avatar URL);
+  - edits are rig-safe (same 20,018 anchors/order; the rig mesh is never modified) and cannot add
+    new geometry or hands — the editor preview is a lightweight browser Gaussian approximation,
+    while the lab uses the full renderer;
 - the public lab then loads the manifest from Supabase, applies the selected avatar's background
   and lighting preset automatically, and still lets URL params (`?bg=...&lightColor=...`)
   override it; the static `manifest.json` stays as a fallback.
@@ -140,7 +153,8 @@ expressions, orbit, lighting, backgrounds, fake-camera face-position following (
 direction signs + Recenter) and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
 lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
-watermark/disclosure and MediaPipe/model subpath requests.
+watermark/disclosure and MediaPipe/model subpath requests. `pnpm test:editor` mocks Supabase
+auth/storage and verifies brush edits, undo/redo/reset, rig-preserving ZIP repack and save.
 
 ## Deploying to GitHub Pages
 
@@ -192,6 +206,7 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 ```text
 gaussian-lab.html              lab page (built as Pages index.html)
 admin.html                     Supabase admin page (magic link, uploads, manifest editing)
+editor.html                    admin sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle
@@ -203,6 +218,8 @@ src/
   gaussian-lab.css
   admin.ts                     Supabase magic-link auth, uploads, manifest editing
   admin.css
+  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
+  editor.css
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
 scripts/
   copy-mediapipe-assets.mjs    asset sync for dev/build
@@ -217,6 +234,7 @@ scripts/
 tests/
   lab-smoke.mjs                full lab Playwright smoke test
   pages-smoke.mjs              subpath Pages staging smoke test
+  editor-smoke.mjs             mock-Supabase sculpt editor test (brushes, undo/redo, ZIP save)
   fixtures/                    public-domain NASA test portrait/clips
 supabase/migrations/0001_avatars.sql  Supabase schema, RLS, RPCs, storage bucket
 supabase/migrations/0002_avatar_appearance.sql  per-avatar background/lighting presets

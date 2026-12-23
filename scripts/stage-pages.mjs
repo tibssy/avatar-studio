@@ -82,6 +82,10 @@ if (!existsSync(join(out, 'admin.html'))) {
   console.error('[pages] dist/admin.html is missing.');
   process.exit(1);
 }
+if (!existsSync(join(out, 'editor.html'))) {
+  console.error('[pages] dist/editor.html is missing.');
+  process.exit(1);
+}
 if (!existsSync(join(out, 'avatars', 'manifest.json'))) {
   console.error('[pages] dist/avatars/manifest.json is missing.');
   process.exit(1);

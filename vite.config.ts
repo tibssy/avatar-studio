@@ -23,6 +23,7 @@ export default defineConfig({
       input: {
         'gaussian-lab': page('gaussian-lab.html'),
         admin: page('admin.html'),
+        editor: page('editor.html'),
       },
     },
   },

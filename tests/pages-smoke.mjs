@@ -146,7 +146,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -414,6 +414,8 @@ try {
     null,
     { timeout: 15000 },
   );
+  const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
+  assert(editLinks >= 1, 'Admin dashboard should link each avatar to the sculpt editor.');
   await adminAppPage.click('button[data-swatch="bg"][title="Aurora"]');
   await adminAppPage.click('button[data-swatch="light"][data-light-color="#ffb36b"]');
   await adminAppPage.evaluate(() => {
@@ -458,7 +460,7 @@ try {
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
   assert(badResponses.length === 0, `HTTP errors: ${badResponses.join(' | ')}`);
 
-  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin page, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
+  console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin page, editor route, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
   console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);

@@ -218,6 +218,7 @@ function renderAvatars(): void {
             </div>
             <div class="admin-avatar-actions">
               <a class="admin-btn admin-btn-small" href="./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}" target="_blank" rel="noopener">Open in lab</a>
+              <a class="admin-btn admin-btn-small admin-btn-edit" href="./editor.html?avatar=${encodeURIComponent(row.id)}">Edit</a>
               <button class="admin-btn admin-btn-small" type="button" data-action="default" ${row.is_default ? 'disabled' : ''}>Make default</button>
               <button class="admin-btn admin-btn-small" type="button" data-action="publish">${row.published ? 'Unpublish' : 'Publish'}</button>
               <button class="admin-btn admin-btn-small" type="button" data-action="up" ${index === 0 ? 'disabled' : ''} title="Move up" aria-label="Move ${id} up">↑</button>

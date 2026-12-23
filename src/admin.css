@@ -556,3 +556,13 @@ a:hover {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
+
+.admin-btn-edit {
+  border-color: rgba(94, 234, 212, 0.35);
+  background: rgba(94, 234, 212, 0.1);
+  color: #c9fbf0;
+}
+
+.admin-btn-edit:hover {
+  background: rgba(94, 234, 212, 0.2);
+}
