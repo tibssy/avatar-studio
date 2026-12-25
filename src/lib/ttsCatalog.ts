@@ -97,3 +97,20 @@ export function normalizeAvatarTts(value: unknown): AvatarTtsConfig | undefined 
   const voice = typeof raw.voice === 'string' ? raw.voice.trim() : '';
   return { engine, voice: engine === 'off' ? '' : normalizeBuiltinVoice(engine, voice) };
 }
+
+export function normalizePocketVoiceAssets(value: unknown): PocketVoiceAsset[] {
+  if (!Array.isArray(value)) return [];
+  const out: PocketVoiceAsset[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    if (typeof raw.id !== 'string' || typeof raw.url !== 'string') continue;
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(raw.id)) continue;
+    out.push({
+      id: raw.id,
+      label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : raw.id,
+      url: raw.url,
+    });
+  }
+  return out;
+}

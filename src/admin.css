@@ -574,53 +574,15 @@ a:hover {
   margin-top: 4px;
 }
 
-.admin-tts-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 6px;
-  margin-top: 2px;
-}
-
-.admin-tts-field {
-  display: grid;
-  gap: 3px;
-  min-width: 0;
-}
-
-.admin-tts-field span {
-  color: var(--muted);
-  font-size: 0.58rem;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.admin-tts-field select {
-  width: 100%;
-  min-width: 0;
-  height: 28px;
-  padding: 0 6px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: rgba(7, 12, 21, 0.72);
-  color: #dbe7f5;
-  font: inherit;
-  font-size: 0.68rem;
-}
-
-.admin-tts-field select:focus {
-  outline: 2px solid rgba(94, 234, 212, 0.55);
-  outline-offset: 1px;
-}
-
-.admin-tts-field select:disabled {
-  opacity: 0.45;
-}
-
 .admin-voice-list {
   display: grid;
   gap: 8px;
   margin-top: 12px;
+}
+
+.admin-error-note {
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
 }
 
 .admin-voice-item {

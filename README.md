@@ -63,7 +63,9 @@ position, then:
 
 ## Voice (TTS)
 
-Each avatar can select a **MediaPipe TTS engine and voice** from Avatar Studio:
+Each avatar can select a **MediaPipe TTS engine and voice** in the Studio **Scene editor**
+(`/scene-editor.html?avatar=<id>`) and click **Test voice** to hear the unsaved selection on the live
+preview:
 
 | Engine | Runtime | Voices |
 |---|---|---|
@@ -83,8 +85,10 @@ testing.
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
 format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in Avatar Studio →
 **PocketTTS cloned voices** (stored in the public `pocket-voices` bucket, max 25 MB); they appear as
-`clone:<id>` voices for PocketTTS avatars. Built-in MediaPipe PocketTTS voices run on CPU; cloned
-voices are synthesized locally by the 65 MB 4-bit ONNX WebGPU Pocket runner in a Worker.
+`clone:<id>` voices in the Scene editor's **Avatar voice** selector for PocketTTS avatars. Use
+**Refresh cloned voices** there if the editor was already open while uploading. Built-in MediaPipe
+PocketTTS voices run on CPU; cloned voices are synthesized locally by the 65 MB 4-bit ONNX WebGPU
+Pocket runner in a Worker.
 
 Local model assets stay gitignored under `my_avatars/` and are served in dev via
 `/__local-models/...` (`mediapipe-tts/`, `pocket-tts-webgpu/`). Production builds can point
@@ -123,9 +127,7 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 - sign in with the admin email (one-time magic link);
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
   (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
-  after upload/editor save), an **editable-in-place name** (and subtitle), **per-avatar TTS Engine
-  and Voice selectors** (PocketTTS-100M built-in/cloned voices, Phonon-31M, Kokoro-82M, or Off),
-  two separate edit actions:
+  after upload/editor save), an **editable-in-place name** (and subtitle), two separate edit actions:
   - **Scene** icon → `/scene-editor.html?avatar=<id>` — lightweight scene editor for background,
     lighting and **avatar position / size / orientation** that previews through the real lab
     renderer (streams the ZIP for display only; no ZIP extraction or editable splat mesh);
@@ -137,8 +139,12 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
 - upload **PocketTTS cloned voices** as `.safetensors` voice-state files (validated for current
   Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the public `pocket-voices`
-  bucket; uploaded voices are listed and deletable, and appear as `clone:<id>` choices in every
-  PocketTTS avatar's voice selector;
+  bucket; uploaded voices are listed and deletable, and appear as `clone:<id>` choices in the Scene
+  editor's **Avatar voice** selector for PocketTTS avatars;
+- in the **Scene editor**, choose the avatar's **TTS engine** (`PocketTTS-100M`, `Phonon-31M`,
+  `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), then use **Test voice** to synthesize
+  the test line on the embedded live preview before saving `tts_engine`/`tts_voice` with the scene
+  presets;
 - in the scene editor, configure **per-avatar default background and lighting presets**: Studio,
   Gradient (From/To + swatches) or **uploaded background image** (stored in the public `backgrounds`
   bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image

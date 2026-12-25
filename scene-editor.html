@@ -77,10 +77,29 @@
             <section class="ed-panel">
               <h2>Scene editor</h2>
               <p class="ed-help">
-                Change the avatar's default background, lighting, position, size and orientation here. The live preview
-                uses the lightweight lab renderer (no ZIP extraction or editable splat mesh); use <strong>Sculpt avatar</strong>
-                for splat edits.
+                Change the avatar's default background, lighting, position, size, orientation and voice here. The live
+                preview uses the lightweight lab renderer (no ZIP extraction or editable splat mesh); use
+                <strong>Sculpt avatar</strong> for splat edits.
               </p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Avatar voice (TTS)</h2>
+              <div class="ed-voice-row">
+                <label class="ed-voice-field">
+                  <span>Engine</span>
+                  <select id="sc-tts-engine" aria-label="TTS engine"></select>
+                </label>
+                <label class="ed-voice-field">
+                  <span>Voice</span>
+                  <select id="sc-tts-voice" aria-label="TTS voice"></select>
+                </label>
+              </div>
+              <div class="ed-voice-actions">
+                <button id="sc-tts-test" class="ed-btn ed-btn-small" type="button" disabled>Test voice</button>
+                <button id="sc-tts-refresh-voices" class="ed-btn ed-btn-small" type="button">Refresh cloned voices</button>
+              </div>
+              <p id="sc-tts-note" class="ed-help">Select an engine and voice, then use Test voice to hear it on the preview.</p>
             </section>
 
             <section class="ed-panel">

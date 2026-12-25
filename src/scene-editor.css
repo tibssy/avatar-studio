@@ -34,6 +34,59 @@
   line-height: 1.5;
 }
 
+.ed-voice-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+}
+
+.ed-voice-field {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ed-voice-field span {
+  color: var(--muted);
+  font-size: 0.64rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.ed-voice-field select {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(7, 12, 21, 0.72);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.76rem;
+}
+
+.ed-voice-field select:focus {
+  outline: 2px solid rgba(94, 234, 212, 0.55);
+  outline-offset: 1px;
+}
+
+.ed-voice-field select:disabled {
+  opacity: 0.45;
+}
+
+.ed-voice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 10px 0 8px;
+}
+
+#sc-tts-note.is-error {
+  color: var(--danger);
+}
+
 .sc-spinner {
   width: 18px;
   height: 18px;

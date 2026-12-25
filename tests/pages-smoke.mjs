@@ -574,33 +574,10 @@ try {
     { timeout: 5000 },
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
+  const cardSelects = await adminAppPage.locator('.admin-avatar-card select').count();
+  assert(cardSelects === 0, `TTS selectors should live in the Scene editor, not avatar cards (found ${cardSelects}).`);
 
-  // Per-avatar TTS engine/voice selectors in the admin card.
-  const engineSelect = adminAppPage.locator('select[data-tts-edit="engine"]').first();
-  const voiceSelect = adminAppPage.locator('select[data-tts-edit="voice"]').first();
-  await engineSelect.selectOption('phonon');
-  await adminAppPage.waitForFunction(
-    () => /Phonon-31M/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 5000 },
-  );
-  assert(
-    adminPatches.some((patch) => patch.body.tts_engine === 'phonon' && patch.body.tts_voice === 'freya'),
-    `TTS engine PATCH missing: ${JSON.stringify(adminPatches)}`,
-  );
-  assert((await voiceSelect.inputValue()) === 'freya', 'Changing engine should select its default voice.');
-  await voiceSelect.selectOption('lukas');
-  await adminAppPage.waitForFunction(
-    () => /lukas/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 5000 },
-  );
-  assert(
-    adminPatches.some((patch) => patch.body.tts_engine === 'phonon' && patch.body.tts_voice === 'lukas'),
-    `TTS voice PATCH missing: ${JSON.stringify(adminPatches)}`,
-  );
-
-  // Upload a cloned PocketTTS voice-state safetensors and select it.
+  // Upload a cloned PocketTTS voice-state safetensors.
   const voiceHeader = {};
   for (let layer = 0; layer < 6; layer += 1) {
     voiceHeader[`transformer.layers.${layer}.self_attn/cache`] = {
@@ -637,27 +614,6 @@ try {
     null,
     { timeout: 5000 },
   );
-  await adminAppPage.locator('select[data-tts-edit="engine"]').first().selectOption('pocket');
-  await adminAppPage.waitForFunction(
-    () => /PocketTTS-100M/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 5000 },
-  );
-  const clonedOptionValue = 'clone:cloned-test';
-  const clonedOptions = await adminAppPage.locator('select[data-tts-edit="voice"]').first().locator('option').evaluateAll(
-    (options) => options.map((option) => option.value),
-  );
-  assert(clonedOptions.includes(clonedOptionValue), `Cloned voice missing from PocketTTS selector: ${JSON.stringify(clonedOptions)}`);
-  await adminAppPage.locator('select[data-tts-edit="voice"]').first().selectOption(clonedOptionValue);
-  await adminAppPage.waitForFunction(
-    () => /Cloned Test/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 5000 },
-  );
-  assert(
-    adminPatches.some((patch) => patch.body.tts_engine === 'pocket' && patch.body.tts_voice === clonedOptionValue),
-    `Cloned PocketTTS voice selection PATCH missing: ${JSON.stringify(adminPatches)}`,
-  );
   await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
 
   // Scene editor: loads background/lighting metadata only and previews the
@@ -690,6 +646,50 @@ try {
       sceneReady.avatarId === 'elf-me-01-refined',
     `Scene editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
   );
+  assert(
+    sceneReady.ttsEngine === 'pocket' &&
+      sceneReady.ttsVoice === 'alba' &&
+      sceneReady.pocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
+    `Scene editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+  );
+  const sceneTtsState = await scenePage.evaluate(() => {
+    const engine = document.getElementById('sc-tts-engine');
+    const voice = document.getElementById('sc-tts-voice');
+    const test = document.getElementById('sc-tts-test');
+    return {
+      engine: engine?.value ?? '',
+      voice: voice?.value ?? '',
+      options: Array.from(voice?.options ?? []).map((option) => option.value),
+      testDisabled: test?.disabled ?? true,
+      testText: test?.textContent ?? '',
+    };
+  });
+  assert(
+    sceneTtsState.engine === 'pocket' &&
+      sceneTtsState.voice === 'alba' &&
+      sceneTtsState.options.includes('clone:cloned-test') &&
+      sceneTtsState.testDisabled === false &&
+      /Test voice/.test(sceneTtsState.testText),
+    `Scene editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
+  );
+  await scenePage.selectOption('#sc-tts-engine', 'phonon');
+  const phononOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
+    (options) => options.map((option) => option.value),
+  );
+  assert(
+    phononOptions.includes('lukas') && !phononOptions.includes('clone:cloned-test'),
+    `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
+  );
+  await scenePage.selectOption('#sc-tts-engine', 'pocket');
+  await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
+  await scenePage.evaluate(() => document.getElementById('sc-tts-refresh-voices')?.click());
+  await scenePage.waitForFunction(
+    () => /Cloned voices refreshed/.test(document.getElementById('sc-message')?.textContent ?? ''),
+    null,
+    { timeout: 10000 },
+  );
+  const refreshedVoice = await scenePage.locator('#sc-tts-voice').inputValue();
+  assert(refreshedVoice === 'clone:cloned-test', `Refreshing cloned voices lost the selected cloned voice: ${refreshedVoice}`);
   const sceneEditableState = await scenePage.evaluate(() => ({
     hasBrushTools: Boolean(document.querySelector('.ed-tool')),
     hasCanvas: Boolean(document.getElementById('ed-canvas')),
@@ -800,6 +800,10 @@ try {
   assert(
     !('storage_path' in scenePatch.body) && !('url' in scenePatch.body) && !('label' in scenePatch.body),
     `Scene editor should only update appearance fields: ${JSON.stringify(scenePatch.body)}`,
+  );
+  assert(
+    scenePatch.body.tts_engine === 'pocket' && scenePatch.body.tts_voice === 'clone:cloned-test',
+    `Scene editor did not save the selected TTS engine/voice: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(
     scenePatch.body.background?.mode === 'image' &&

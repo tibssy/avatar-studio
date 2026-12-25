@@ -3,14 +3,6 @@ import '@fontsource-variable/jetbrains-mono';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
 import { validatePocketVoiceSafetensors } from './lib/pocket/safetensors';
-import {
-  BUILTIN_VOICES,
-  CLONED_VOICE_PREFIX,
-  TTS_ENGINES,
-  defaultVoiceFor,
-  parseTtsEngine,
-  type TtsEngineId,
-} from './lib/ttsCatalog';
 import { generateAvatarThumbnail } from './thumbnails';
 import './admin.css';
 
@@ -132,6 +124,7 @@ const supabase: SupabaseClient | null = configured
 
 let avatars: AvatarRow[] = [];
 let pocketVoices: PocketVoiceRow[] = [];
+let pocketVoicesError = '';
 let authEpoch = 0;
 let uploadBusy = false;
 let voiceUploadBusy = false;
@@ -203,50 +196,6 @@ function setVoiceUploadBusy(busy: boolean): void {
   voiceSubmit.textContent = busy ? 'Uploading…' : 'Upload voice';
 }
 
-function engineLabel(engine: TtsEngineId): string {
-  return TTS_ENGINES.find((item) => item.id === engine)?.label ?? engine;
-}
-
-function renderVoiceOptions(row: AvatarRow): string {
-  const engine = parseTtsEngine(row.tts_engine) ?? 'pocket';
-  if (engine === 'off') {
-    return '<option value="">—</option>';
-  }
-  const selected = row.tts_voice || defaultVoiceFor(engine);
-  const builtin = BUILTIN_VOICES[engine].map(
-    (voice) => `<option value="${escapeHtml(voice)}" ${voice === selected ? 'selected' : ''}>${escapeHtml(voice)}</option>`,
-  );
-  let html = '';
-  if (engine === 'pocket') {
-    html += `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
-    if (pocketVoices.length > 0) {
-      html += `<optgroup label="Cloned voices">${pocketVoices
-        .map((voice) => {
-          const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
-          return `<option value="${escapeHtml(value)}" ${value === selected ? 'selected' : ''}>${escapeHtml(voice.label)} (cloned)</option>`;
-        })
-        .join('')}</optgroup>`;
-    }
-  } else {
-    html = builtin.join('');
-  }
-  const known = engine === 'pocket'
-    ? builtin.length > 0 && (BUILTIN_VOICES.pocket.includes(selected) || selected.startsWith(CLONED_VOICE_PREFIX) && pocketVoices.some((v) => `${CLONED_VOICE_PREFIX}${v.id}` === selected))
-    : BUILTIN_VOICES[engine].includes(selected);
-  if (!known && selected) {
-    html += `<option value="${escapeHtml(selected)}" selected>${escapeHtml(selected)} (missing)</option>`;
-  }
-  return html;
-}
-
-function renderEngineOptions(row: AvatarRow): string {
-  const engine = parseTtsEngine(row.tts_engine) ?? 'pocket';
-  return TTS_ENGINES.map((item) => {
-    const selected = item.id === engine ? 'selected' : '';
-    return `<option value="${item.id}" ${selected} title="${escapeHtml(item.description)}">${escapeHtml(item.label)}</option>`;
-  }).join('');
-}
-
 /* ------------------------------------------------------------------- cards */
 
 function renderAvatars(): void {
@@ -280,16 +229,6 @@ function renderAvatars(): void {
           <div class="admin-card-body">
             <input class="admin-name-input" data-edit="label" type="text" value="${label}" aria-label="Avatar name" spellcheck="false" />
             <input class="admin-subtitle-input" data-edit="subtitle" type="text" value="${subtitle}" aria-label="Avatar subtitle" placeholder="Subtitle" spellcheck="false" />
-            <div class="admin-tts-row">
-              <label class="admin-tts-field">
-                <span>Engine</span>
-                <select data-tts-edit="engine" aria-label="TTS engine for ${label}">${renderEngineOptions(row)}</select>
-              </label>
-              <label class="admin-tts-field">
-                <span>Voice</span>
-                <select data-tts-edit="voice" aria-label="TTS voice for ${label}" ${parseTtsEngine(row.tts_engine) === 'off' ? 'disabled' : ''}>${renderVoiceOptions(row)}</select>
-              </label>
-            </div>
             <div class="admin-card-foot">
               <div class="admin-card-actions">
                 <a class="admin-icon-btn admin-icon-small" href="./gaussian-lab.html?avatar=${idUrl}" target="_blank" rel="noopener" title="Open in lab" aria-label="Open ${label} in the lab">${icon('open')}</a>
@@ -307,6 +246,10 @@ function renderAvatars(): void {
 }
 
 function renderPocketVoices(): void {
+  if (pocketVoicesError) {
+    voiceList.innerHTML = `<div class="admin-empty admin-error-note">PocketTTS cloned voices could not load: ${escapeHtml(pocketVoicesError)}. Apply <code>supabase/migrations/0005_avatar_tts_voices.sql</code> in Supabase if you have not yet.</div>`;
+    return;
+  }
   if (pocketVoices.length === 0) {
     voiceList.innerHTML = '<div class="admin-empty">No cloned PocketTTS voices uploaded yet.</div>';
     return;
@@ -366,13 +309,13 @@ async function loadPocketVoices(): Promise<void> {
   if (error) {
     console.warn('[admin] Could not load pocket voices', error);
     pocketVoices = [];
+    pocketVoicesError = describeError(error);
     renderPocketVoices();
-    renderAvatars();
     return;
   }
   pocketVoices = (data ?? []) as PocketVoiceRow[];
+  pocketVoicesError = '';
   renderPocketVoices();
-  renderAvatars();
 }
 
 async function loadAvatars(): Promise<void> {
@@ -595,9 +538,11 @@ async function handleVoiceUpload(event: SubmitEvent): Promise<void> {
     voiceForm.reset();
     setAppMessage(`Saved cloned PocketTTS voice "${label}" (${info.frames} frames).`);
     await loadPocketVoices();
-    renderAvatars();
   } catch (error) {
-    setAppMessage(describeError(error), true);
+    setAppMessage(
+      `${describeError(error)}. If this is the first time, apply supabase/migrations/0005_avatar_tts_voices.sql in the Supabase SQL Editor.`,
+      true,
+    );
   } finally {
     setVoiceUploadBusy(false);
   }
@@ -622,7 +567,6 @@ async function handleVoiceListClick(event: MouseEvent): Promise<void> {
     if (deleteError) throw deleteError;
     setAppMessage(`Deleted cloned PocketTTS voice "${voice.label}".`);
     await loadPocketVoices();
-    renderAvatars();
   } catch (error) {
     setAppMessage(describeError(error), true);
   }
@@ -751,43 +695,6 @@ async function handleFieldChange(event: Event): Promise<void> {
   }
 }
 
-async function handleTtsChange(event: Event): Promise<void> {
-  if (!supabase) return;
-  const target = event.target as HTMLSelectElement;
-  if (!target.matches('select[data-tts-edit]')) return;
-  const article = target.closest<HTMLElement>('.admin-avatar-card');
-  const id = article?.dataset.id;
-  const row = id ? avatars.find((item) => item.id === id) : undefined;
-  if (!id || !row) return;
-  const field = target.dataset.ttsEdit;
-  let engine: TtsEngineId = parseTtsEngine(row.tts_engine) ?? 'pocket';
-  let voice = row.tts_voice || '';
-  if (field === 'engine') {
-    engine = parseTtsEngine(target.value) ?? 'pocket';
-    voice = engine === 'off' ? '' : defaultVoiceFor(engine);
-  } else if (field === 'voice') {
-    voice = target.value;
-  }
-  try {
-    const { error } = await supabase
-      .from('avatars')
-      .update({ tts_engine: engine, tts_voice: voice })
-      .eq('id', id);
-    if (error) throw error;
-    row.tts_engine = engine;
-    row.tts_voice = voice;
-    renderAvatars();
-    setAppMessage(
-      engine === 'off'
-        ? `${row.label || id}: TTS off.`
-        : `${row.label || id}: ${engineLabel(engine)} · ${voice.startsWith(CLONED_VOICE_PREFIX) ? pocketVoices.find((item) => `${CLONED_VOICE_PREFIX}${item.id}` === voice)?.label ?? voice : voice}.`,
-    );
-  } catch (error) {
-    setAppMessage(describeError(error), true);
-    renderAvatars();
-  }
-}
-
 function handleFieldKeydown(event: KeyboardEvent): void {
   const target = event.target as HTMLInputElement;
   if (!target.matches('input[data-edit]')) return;
@@ -832,9 +739,7 @@ function bindEvents(): void {
     void handleCardClick(event);
   });
   avatarList.addEventListener('change', (event) => {
-    const target = event.target as HTMLElement;
-    if (target.matches('select[data-tts-edit]')) void handleTtsChange(event);
-    else void handleFieldChange(event);
+    void handleFieldChange(event);
   });
   avatarList.addEventListener('keydown', handleFieldKeydown);
 }
