@@ -99,12 +99,12 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- in the scene editor (and sculpt editor), configure **per-avatar default background and lighting
-  presets**: Studio, Gradient (From/To + swatches) or **uploaded background image** (stored in the
-  public `backgrounds` bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin)
-  that fade the image edges to transparency like the avatar's Gaussian splat silhouette — plus light
-  color, brightness, intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene
-  metres), **size** (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre;
+- in the scene editor, configure **per-avatar default background and lighting presets**: Studio,
+  Gradient (From/To + swatches) or **uploaded background image** (stored in the public `backgrounds`
+  bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
+  edges to transparency like the avatar's Gaussian splat silhouette — plus light color, brightness,
+  intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene metres), **size**
+  (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre;
 - open the **avatar sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin card) to
   edit existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
@@ -114,7 +114,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   - brush radius, strength and front-surface depth reach controls; right-drag orbits, wheel zooms;
   - undo/redo (24 steps), reset to last loaded/saved state, download edited ZIP, and **Save changes**
     (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads
-    to Supabase Storage and updates the avatar URL);
+    to Supabase Storage and updates the avatar URL with a new `?v=` cache-buster so Avatar Live and
+    its HTTP cache immediately load the replaced ZIP); background, lighting and transform controls
+    live exclusively in the Scene Editor;
   - edits are rig-safe (same 20,018 anchors/order; the rig mesh is never modified) and cannot add
     new geometry or hands — the editor preview is a lightweight browser Gaussian approximation,
     while Avatar Live uses the full renderer;
@@ -240,7 +242,7 @@ src/
   gaussian-lab.css
   admin.ts                     Supabase magic-link auth, uploads, manifest editing
   admin.css
-  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, background/lighting, ZIP export/save)
+  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
   editor.css
   scene-editor.ts              lightweight admin scene editor (embedded lab preview, background/lighting save, image upload)
   scene-editor.css

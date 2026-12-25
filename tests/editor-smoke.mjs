@@ -173,6 +173,14 @@ try {
   assert(initial.splats === 20018, `Expected 20,018 splats, got ${initial.splats}`);
   assert(initial.editedCount === 0, `Expected clean initial state, got ${initial.editedCount}`);
   assert(initial.storagePath === 'elf-editor-test.zip', `Unexpected storage path: ${initial.storagePath}`);
+  const removedUi = await page.evaluate(() => ({
+    ids: ['ed-bg-tabs', 'ed-bg-file', 'ed-bg-preview', 'ed-light-color', 'ed-light-brightness', 'ed-light-reset'].filter(
+      (id) => document.getElementById(id) !== null,
+    ),
+    saveDisabled: document.getElementById('ed-save')?.disabled === true,
+  }));
+  assert(removedUi.ids.length === 0, `Avatar editor should not expose background/lighting controls: ${removedUi.ids.join(', ')}`);
+  assert(removedUi.saveDisabled, 'Save should be disabled until there are sculpt edits.');
 
   const box = await page.locator('#ed-viewport').boundingBox();
   assert(box && box.width > 200 && box.height > 200, `Viewport has no size: ${JSON.stringify(box)}`);
@@ -232,61 +240,6 @@ try {
   const undoReset = await state();
   assert(undoReset.editedCount === pushed.editedCount, `Undo reset failed: ${JSON.stringify(undoReset)}`);
 
-  // Appearance controls: gradient + lighting + uploaded background image.
-  await page.click('#ed-bg-tabs .ed-tab[data-bg-mode="gradient"]');
-  await page.click('.ed-swatch[data-from="#052e2b"]');
-  await page.click('.ed-swatch[data-light-color="#ffb36b"]');
-  await page.evaluate(() => {
-    const set = (id, value) => {
-      const el = document.getElementById(id);
-      el.value = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    set('ed-light-brightness', '1.1');
-    set('ed-light-intensity', '0.6');
-    set('ed-light-x', '70');
-  });
-  const appearance = await state();
-  assert(
-    appearance.background.mode === 'gradient' &&
-      appearance.background.from === '#052e2b' &&
-      appearance.background.to === '#0ea5e9' &&
-      appearance.lighting.color.toLowerCase() === '#ffb36b' &&
-      Math.abs(appearance.lighting.intensity - 0.6) < 0.01 &&
-      Math.abs(appearance.lighting.brightness - 1.1) < 0.01 &&
-      Math.round(appearance.lighting.x) === 70,
-    `Editor appearance controls did not update: ${JSON.stringify({ bg: appearance.background, light: appearance.lighting })}`,
-  );
-  await page.setInputFiles('#ed-bg-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
-  await page.waitForFunction(() => {
-    const s = window.__avatarEditor.getState();
-    return s.background.mode === 'image' && s.hasPendingBackground === true;
-  }, null, { timeout: 5000 });
-
-  // Ghost edges: soft transparent background image edges with radius/blur/margin.
-  await page.check('#ed-bg-ghost-enabled');
-  await page.evaluate(() => {
-    const set = (id, value) => {
-      const el = document.getElementById(id);
-      el.value = value;
-      el.dispatchEvent(new Event('input', { bubbles: true }));
-    };
-    set('ed-bg-ghost-radius', '24');
-    set('ed-bg-ghost-blur', '14');
-    set('ed-bg-ghost-margin', '8');
-  });
-  await page.waitForFunction(() => {
-    const s = window.__avatarEditor.getState();
-    if (!s.ghost?.enabled || s.background.mode !== 'image') return false;
-    if (Math.round(s.ghost.radius) !== 24 || Math.round(s.ghost.blur) !== 14 || Math.round(s.ghost.margin) !== 8) return false;
-    const c = document.getElementById('ed-bg-preview');
-    if (!c || c.width < 10) return false;
-    const ctx = c.getContext('2d');
-    const center = ctx.getImageData(Math.floor(c.width / 2), Math.floor(c.height / 2), 1, 1).data[3];
-    const corner = ctx.getImageData(2, 2, 1, 1).data[3];
-    return center > 200 && corner < 30;
-  }, null, { timeout: 10000 });
-
   // Apply one more brush stroke and save (mock Supabase storage + row update).
   await page.click('.ed-tool[data-tool="elevate"]');
   await page.mouse.move(cx - 10, cy + 15);
@@ -301,22 +254,18 @@ try {
     { timeout: 60000 },
   );
   assert(uploadedZip && uploadedZip.length > 3_000_000, `Edited ZIP was not uploaded or is too small: ${uploadedZip?.length}`);
-  assert(uploadedBackground && uploadedBackground.length > 0, `Background image was not uploaded: ${uploadedBackground?.length}`);
-  const savedPatch = patches.find((patch) => 'background' in patch || 'storage_path' in patch);
+  assert(!uploadedBackground, 'Avatar sculpt editor must not upload background images.');
+  const savedPatch = patches.find((patch) => 'storage_path' in patch);
   assert(savedPatch, `No avatars UPDATE was sent: ${JSON.stringify(patches)}`);
-  assert(savedPatch.storage_path === 'elf-editor-test.zip' && String(savedPatch.url).endsWith('/avatars/elf-editor-test.zip'), `Unexpected row update: ${JSON.stringify(savedPatch)}`);
   assert(
-    savedPatch.background?.mode === 'image' &&
-      String(savedPatch.background?.url).includes('/storage/v1/object/public/backgrounds/') &&
-      savedPatch.background?.ghost?.enabled === true &&
-      Math.round(savedPatch.background?.ghost?.radius) === 24 &&
-      Math.round(savedPatch.background?.ghost?.blur) === 14 &&
-      Math.round(savedPatch.background?.ghost?.margin) === 8 &&
-      savedPatch.lighting?.color?.toLowerCase() === '#ffb36b' &&
-      Math.abs(savedPatch.lighting?.intensity - 0.6) < 0.01 &&
-      Math.abs(savedPatch.lighting?.brightness - 1.1) < 0.01 &&
-      Math.round(savedPatch.lighting?.x) === 70,
-    `Unexpected background/lighting save payload: ${JSON.stringify(savedPatch)}`,
+    Object.keys(savedPatch).sort().join(',') === 'storage_path,url',
+    `Avatar editor should only update url/storage_path: ${JSON.stringify(savedPatch)}`,
+  );
+  assert(savedPatch.storage_path === 'elf-editor-test.zip', `Unexpected storage path: ${JSON.stringify(savedPatch)}`);
+  const savedUrl = new URL(savedPatch.url);
+  assert(
+    savedUrl.pathname.endsWith('/avatars/elf-editor-test.zip') && savedUrl.searchParams.has('v'),
+    `Saved ZIP URL must be cache-busted with a version query: ${savedPatch.url}`,
   );
 
   const savedZip = await JSZip.loadAsync(uploadedZip);
@@ -346,7 +295,7 @@ try {
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
-  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting/image upload + ghost edges, ${changedRows} edited offsets, ZIP repack + Supabase save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
+  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting UI removed, ${changedRows} edited offsets, ZIP repack + versioned URL save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
 } catch (error) {
   console.error('[editor-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[editor-smoke] page errors:', pageErrors);

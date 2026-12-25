@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, extname, join, resolve, sep } from 'node:path';
@@ -198,6 +198,14 @@ try {
               scale: 0.9,
               orientation: { yaw: 12, pitch: 0, roll: 0 },
             },
+            tts: { engine: 'phonon', voice: 'claire' },
+          },
+        ],
+        pocketVoices: [
+          {
+            id: 'remote-clone',
+            label: 'Remote clone',
+            url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
           },
         ],
       }),
@@ -251,6 +259,8 @@ try {
       watermarkVisible: Boolean(watermark && !watermark.hidden && watermark.getBoundingClientRect().width > 0),
       disclosureVisible: Boolean(disclosure && disclosure.getBoundingClientRect().width > 0),
       subtitle: document.getElementById('lab-subtitle')?.textContent ?? '',
+      tts: lab?.getTtsState?.(),
+      pocketVoices: lab?.pocketVoices,
     };
   });
   assert(info.avatar === 'elf-me-01-refined' && info.splats === 20018, `Pages avatar failed to load: ${JSON.stringify(info)}`);
@@ -288,6 +298,15 @@ try {
   );
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
+  assert(
+    info.tts?.configuredEngine === 'phonon' && info.tts?.voice === 'claire' && info.tts?.ttsSource === 'avatar',
+    `Per-avatar TTS config from manifest was not applied: ${JSON.stringify(info.tts)}`,
+  );
+  assert(
+    Array.isArray(info.pocketVoices) && info.pocketVoices.length === 1 && info.pocketVoices[0].id === 'remote-clone' &&
+      info.pocketVoices[0].url.startsWith(origin),
+    `PocketTTS cloned voices from manifest were not normalized: ${JSON.stringify(info.pocketVoices)}`,
+  );
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
   const sceneControlIds = await page.evaluate(() =>
     ['lab-bg-btn', 'lab-bg-panel', 'lab-bg-file', 'lab-light-btn', 'lab-light-panel'].filter(
@@ -392,11 +411,16 @@ try {
         scale: 1,
         orientation: { yaw: 0, pitch: 0, roll: 0 },
       },
+      tts_engine: 'pocket',
+      tts_voice: 'alba',
     },
   ];
+  let adminPocketVoices = [];
   const adminPatches = [];
   const defaultCalls = [];
   const uploadedBackgrounds = [];
+  const uploadedVoices = [];
+  const deletedVoices = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -439,6 +463,32 @@ try {
     }
     if (path.includes('/storage/v1/object/thumbnails/')) {
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.includes('/storage/v1/object/pocket-voices/') || path.includes('/storage/v1/object/public/pocket-voices/')) {
+      uploadedVoices.push({ path, method: request.method(), data: Buffer.from(request.postDataBuffer() ?? []) });
+      if (request.method() === 'DELETE') deletedVoices.push(path);
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/pocket_voices') && request.method() === 'GET') {
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(adminPocketVoices) });
+      return;
+    }
+    if (path.endsWith('/rest/v1/pocket_voices') && (request.method() === 'POST' || request.method() === 'PATCH')) {
+      const body = JSON.parse(request.postData() || '{}');
+      const incoming = Array.isArray(body) ? body : [body];
+      for (const item of incoming) {
+        adminPocketVoices = adminPocketVoices.filter((row) => row.id !== item.id);
+        adminPocketVoices.push(item);
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+      return;
+    }
+    if (path.endsWith('/rest/v1/pocket_voices') && request.method() === 'DELETE') {
+      const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
+      adminPocketVoices = adminPocketVoices.filter((row) => row.id !== id);
+      await route.fulfill({ status: 204, body: '' });
       return;
     }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
@@ -524,6 +574,90 @@ try {
     { timeout: 5000 },
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
+
+  // Per-avatar TTS engine/voice selectors in the admin card.
+  const engineSelect = adminAppPage.locator('select[data-tts-edit="engine"]').first();
+  const voiceSelect = adminAppPage.locator('select[data-tts-edit="voice"]').first();
+  await engineSelect.selectOption('phonon');
+  await adminAppPage.waitForFunction(
+    () => /Phonon-31M/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    adminPatches.some((patch) => patch.body.tts_engine === 'phonon' && patch.body.tts_voice === 'freya'),
+    `TTS engine PATCH missing: ${JSON.stringify(adminPatches)}`,
+  );
+  assert((await voiceSelect.inputValue()) === 'freya', 'Changing engine should select its default voice.');
+  await voiceSelect.selectOption('lukas');
+  await adminAppPage.waitForFunction(
+    () => /lukas/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    adminPatches.some((patch) => patch.body.tts_engine === 'phonon' && patch.body.tts_voice === 'lukas'),
+    `TTS voice PATCH missing: ${JSON.stringify(adminPatches)}`,
+  );
+
+  // Upload a cloned PocketTTS voice-state safetensors and select it.
+  const voiceHeader = {};
+  for (let layer = 0; layer < 6; layer += 1) {
+    voiceHeader[`transformer.layers.${layer}.self_attn/cache`] = {
+      dtype: 'F32',
+      shape: [2, 1, 1, 16, 64],
+      data_offsets: [layer * 8192, (layer + 1) * 8192],
+    };
+  }
+  const voiceHeaderBytes = Buffer.from(JSON.stringify(voiceHeader));
+  const voicePrefix = Buffer.alloc(8);
+  voicePrefix.writeBigUInt64LE(BigInt(voiceHeaderBytes.length));
+  const voiceFixture = Buffer.concat([voicePrefix, voiceHeaderBytes, Buffer.alloc(6 * 8192)]);
+  const voiceFixturePath = join(artifactsDir, 'cloned-voice-test.safetensors');
+  writeFileSync(voiceFixturePath, voiceFixture);
+  await adminAppPage.fill('#admin-voice-id', 'cloned-test');
+  await adminAppPage.fill('#admin-voice-label', 'Cloned Test');
+  await adminAppPage.setInputFiles('#admin-voice-file', voiceFixturePath);
+  await adminAppPage.click('#admin-voice-submit');
+  await adminAppPage.waitForFunction(
+    () => /Saved cloned PocketTTS voice/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 10000 },
+  );
+  assert(
+    uploadedVoices.some((upload) => upload.method === 'POST' && upload.path.includes('pocket-voices/cloned-test.safetensors')),
+    `Cloned voice safetensors was not uploaded: ${JSON.stringify(uploadedVoices.map((item) => ({ path: item.path, method: item.method })))}`,
+  );
+  assert(
+    adminPocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
+    `Cloned voice row was not saved: ${JSON.stringify(adminPocketVoices)}`,
+  );
+  await adminAppPage.waitForFunction(
+    () => document.querySelector('.admin-voice-list')?.textContent?.includes('Cloned Test') === true,
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.locator('select[data-tts-edit="engine"]').first().selectOption('pocket');
+  await adminAppPage.waitForFunction(
+    () => /PocketTTS-100M/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  const clonedOptionValue = 'clone:cloned-test';
+  const clonedOptions = await adminAppPage.locator('select[data-tts-edit="voice"]').first().locator('option').evaluateAll(
+    (options) => options.map((option) => option.value),
+  );
+  assert(clonedOptions.includes(clonedOptionValue), `Cloned voice missing from PocketTTS selector: ${JSON.stringify(clonedOptions)}`);
+  await adminAppPage.locator('select[data-tts-edit="voice"]').first().selectOption(clonedOptionValue);
+  await adminAppPage.waitForFunction(
+    () => /Cloned Test/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    adminPatches.some((patch) => patch.body.tts_engine === 'pocket' && patch.body.tts_voice === clonedOptionValue),
+    `Cloned PocketTTS voice selection PATCH missing: ${JSON.stringify(adminPatches)}`,
+  );
   await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
 
   // Scene editor: loads background/lighting metadata only and previews the

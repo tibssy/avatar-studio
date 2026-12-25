@@ -149,7 +149,8 @@ a:hover {
 }
 
 .admin-form,
-.admin-upload-form {
+.admin-upload-form,
+.admin-voice-form {
   display: grid;
   gap: 12px;
 }
@@ -180,7 +181,8 @@ a:hover {
 
 .admin-field input[type='text'],
 .admin-field input[type='email'],
-.admin-field input[type='file'] {
+.admin-field input[type='file'],
+.admin-field select {
   width: 100%;
   min-width: 0;
   height: 36px;
@@ -570,6 +572,97 @@ a:hover {
 
 .admin-card-foot {
   margin-top: 4px;
+}
+
+.admin-tts-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.admin-tts-field {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+
+.admin-tts-field span {
+  color: var(--muted);
+  font-size: 0.58rem;
+  font-weight: 650;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.admin-tts-field select {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(7, 12, 21, 0.72);
+  color: #dbe7f5;
+  font: inherit;
+  font-size: 0.68rem;
+}
+
+.admin-tts-field select:focus {
+  outline: 2px solid rgba(94, 234, 212, 0.55);
+  outline-offset: 1px;
+}
+
+.admin-tts-field select:disabled {
+  opacity: 0.45;
+}
+
+.admin-voice-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.admin-voice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(7, 12, 21, 0.42);
+}
+
+.admin-voice-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-voice-meta strong {
+  font-size: 0.82rem;
+}
+
+.admin-voice-meta code {
+  justify-self: start;
+  font-size: 0.66rem;
+}
+
+.admin-voice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.admin-voice-url {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.62rem;
 }
 
 .admin-card-actions {
