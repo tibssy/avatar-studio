@@ -367,10 +367,12 @@ async function loadPocketVoices(): Promise<void> {
     console.warn('[admin] Could not load pocket voices', error);
     pocketVoices = [];
     renderPocketVoices();
+    renderAvatars();
     return;
   }
   pocketVoices = (data ?? []) as PocketVoiceRow[];
   renderPocketVoices();
+  renderAvatars();
 }
 
 async function loadAvatars(): Promise<void> {
