@@ -149,7 +149,8 @@ a:hover {
 }
 
 .admin-form,
-.admin-upload-form {
+.admin-upload-form,
+.admin-voice-form {
   display: grid;
   gap: 12px;
 }
@@ -180,7 +181,8 @@ a:hover {
 
 .admin-field input[type='text'],
 .admin-field input[type='email'],
-.admin-field input[type='file'] {
+.admin-field input[type='file'],
+.admin-field select {
   width: 100%;
   min-width: 0;
   height: 36px;
@@ -570,6 +572,59 @@ a:hover {
 
 .admin-card-foot {
   margin-top: 4px;
+}
+
+.admin-voice-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.admin-error-note {
+  border-color: rgba(251, 113, 133, 0.45);
+  color: #fecdd3;
+}
+
+.admin-voice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(7, 12, 21, 0.42);
+}
+
+.admin-voice-meta {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.admin-voice-meta strong {
+  font-size: 0.82rem;
+}
+
+.admin-voice-meta code {
+  justify-self: start;
+  font-size: 0.66rem;
+}
+
+.admin-voice-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.admin-voice-url {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.62rem;
 }
 
 .admin-card-actions {

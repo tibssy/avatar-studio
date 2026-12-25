@@ -15,6 +15,18 @@ import {
   normalizeAvatarTransform,
   type AvatarTransform,
 } from './avatarTransform';
+import {
+  BUILTIN_VOICES,
+  CLONED_VOICE_PREFIX,
+  TTS_ENGINES,
+  defaultVoiceFor,
+  normalizeAvatarTts,
+  normalizeBuiltinVoice,
+  normalizePocketVoiceAssets,
+  parseTtsEngine,
+  type PocketVoiceAsset,
+  type TtsEngineId,
+} from './lib/ttsCatalog';
 import './editor.css';
 import './scene-editor.css';
 
@@ -46,6 +58,18 @@ interface AvatarRow {
   lighting?: unknown;
   transform?: unknown;
   thumbnail_url?: string | null;
+  tts_engine?: string;
+  tts_voice?: string;
+}
+
+interface ScenePreviewTtsResult {
+  ok: boolean;
+  fallbackNotice?: string;
+  engine?: string;
+  voice?: string;
+  voiceLabel?: string;
+  backend?: string;
+  model?: string;
 }
 
 interface ScenePreviewLab {
@@ -56,6 +80,12 @@ interface ScenePreviewLab {
   getAvatarTransform?: () => unknown;
   getBackground?: () => unknown;
   getLighting?: () => unknown;
+  configurePreviewTts?: (
+    tts: unknown,
+    pocketVoices?: unknown,
+  ) => { engine?: string; voice?: string } | undefined;
+  testTtsVoice?: (text?: string) => Promise<ScenePreviewTtsResult>;
+  stopTtsVoice?: () => void;
 }
 
 interface ScenePreviewWindow extends Window {
@@ -151,6 +181,12 @@ const trPitchOut = need<HTMLOutputElement>('sc-tr-pitch-out');
 const trRollOut = need<HTMLOutputElement>('sc-tr-roll-out');
 const trResetBtn = need<HTMLButtonElement>('sc-tr-reset');
 
+const ttsEngineSelect = need<HTMLSelectElement>('sc-tts-engine');
+const ttsVoiceSelect = need<HTMLSelectElement>('sc-tts-voice');
+const ttsTestBtn = need<HTMLButtonElement>('sc-tts-test');
+const ttsRefreshVoicesBtn = need<HTMLButtonElement>('sc-tts-refresh-voices');
+const ttsNote = need<HTMLElement>('sc-tts-note');
+
 const params = new URLSearchParams(window.location.search);
 const avatarId = (params.get('avatar') ?? '').trim();
 
@@ -176,6 +212,11 @@ let pendingBackgroundObjectUrl: string | null = null;
 let previewReady = false;
 let previewApplyToken = 0;
 let previewError: string | null = null;
+let ttsEngine: TtsEngineId = 'pocket';
+let ttsVoice = 'alba';
+let pocketVoices: PocketVoiceAsset[] = [];
+let pocketVoicesError = '';
+let ttsTesting = false;
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -339,6 +380,179 @@ function updateTransformUI(): void {
   trRollOut.textContent = `${Math.round(transformPreset.orientation.roll)}°`;
 }
 
+/* -------------------------------------------------------------------- tts */
+
+function engineLabel(engine: TtsEngineId): string {
+  return TTS_ENGINES.find((item) => item.id === engine)?.label ?? engine;
+}
+
+function selectedVoiceLabel(): string {
+  if (ttsEngine === 'off') return '';
+  if (ttsEngine === 'pocket' && ttsVoice.startsWith(CLONED_VOICE_PREFIX)) {
+    const id = ttsVoice.slice(CLONED_VOICE_PREFIX.length);
+    return pocketVoices.find((voice) => voice.id === id)?.label ?? `${id} (missing cloned voice)`;
+  }
+  return ttsVoice || defaultVoiceFor(ttsEngine);
+}
+
+function normalizeSceneVoice(engine: TtsEngineId, voice: string): string {
+  if (engine === 'off') return '';
+  const trimmed = voice.trim();
+  if (engine === 'pocket' && trimmed.startsWith(CLONED_VOICE_PREFIX)) {
+    const id = trimmed.slice(CLONED_VOICE_PREFIX.length);
+    if (pocketVoices.some((item) => item.id === id)) return trimmed;
+    return defaultVoiceFor(engine);
+  }
+  return normalizeBuiltinVoice(engine, trimmed);
+}
+
+function renderTtsEngineOptions(): void {
+  ttsEngineSelect.innerHTML = TTS_ENGINES.map((item) => {
+    const selected = item.id === ttsEngine ? 'selected' : '';
+    return `<option value="${item.id}" ${selected}>${item.label}</option>`;
+  }).join('');
+  ttsEngineSelect.value = ttsEngine;
+}
+
+function renderTtsVoiceOptions(): void {
+  if (ttsEngine === 'off') {
+    ttsVoiceSelect.innerHTML = '<option value="">—</option>';
+    ttsVoiceSelect.disabled = true;
+    return;
+  }
+  ttsVoiceSelect.disabled = false;
+  const builtin = BUILTIN_VOICES[ttsEngine].map(
+    (voice) => `<option value="${voice}" ${voice === ttsVoice ? 'selected' : ''}>${voice}</option>`,
+  );
+  let html = '';
+  if (ttsEngine === 'pocket') {
+    html += `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
+    if (pocketVoices.length > 0) {
+      html += `<optgroup label="Cloned voices">${pocketVoices
+        .map((voice) => {
+          const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
+          return `<option value="${value}" ${value === ttsVoice ? 'selected' : ''}>${voice.label} (cloned)</option>`;
+        })
+        .join('')}</optgroup>`;
+    }
+  } else {
+    html = builtin.join('');
+  }
+  const known =
+    ttsEngine === 'pocket'
+      ? BUILTIN_VOICES.pocket.includes(ttsVoice) ||
+        (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
+          pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice))
+      : BUILTIN_VOICES[ttsEngine].includes(ttsVoice);
+  if (!known && ttsVoice) {
+    html += `<option value="${ttsVoice}" selected>${ttsVoice} (missing)</option>`;
+  }
+  ttsVoiceSelect.innerHTML = html;
+  ttsVoiceSelect.value = ttsVoice;
+}
+
+function updateTtsNote(): void {
+  let text = 'Select an engine and voice, then use Test voice to hear it on the preview.';
+  let error = false;
+  if (pocketVoicesError) {
+    text = `Could not load cloned PocketTTS voices: ${pocketVoicesError}`;
+    error = true;
+  } else if (ttsEngine === 'pocket') {
+    const count = pocketVoices.length;
+    text =
+      count > 0
+        ? `${count} cloned PocketTTS voice${count === 1 ? '' : 's'} available. Test voice plays the unsaved selection.`
+        : 'No cloned PocketTTS voices available yet — upload one in Studio, then click Refresh cloned voices.';
+  } else {
+    text = 'Test voice plays the unsaved selection on the preview.';
+  }
+  ttsNote.textContent = text;
+  ttsNote.classList.toggle('is-error', error);
+}
+
+function updateTtsUI(): void {
+  ttsEngineSelect.disabled = ttsTesting;
+  ttsVoiceSelect.disabled = ttsEngine === 'off' || ttsTesting;
+  ttsTestBtn.disabled = !previewReady || ttsEngine === 'off' || ttsTesting;
+  ttsTestBtn.textContent = ttsTesting ? 'Testing…' : 'Test voice';
+  ttsRefreshVoicesBtn.disabled = ttsTesting;
+  updateTtsNote();
+}
+
+async function loadPocketVoices(): Promise<void> {
+  if (!supabase) return;
+  const { data, error } = await supabase
+    .from('pocket_voices')
+    .select('*')
+    .order('label', { ascending: true })
+    .order('id', { ascending: true });
+  if (error) {
+    console.warn('[scene-editor] Could not load pocket voices', error);
+    pocketVoices = [];
+    pocketVoicesError = describeError(error);
+    return;
+  }
+  pocketVoices = normalizePocketVoiceAssets(data);
+  pocketVoicesError = '';
+}
+
+function applyTtsToPreview(): void {
+  if (!previewReady) return;
+  const lab = getPreviewLab();
+  lab?.configurePreviewTts?.({ engine: ttsEngine, voice: ttsVoice }, pocketVoices);
+}
+
+async function testSelectedVoice(): Promise<void> {
+  if (!row || ttsTesting) return;
+  if (ttsEngine === 'off') {
+    setMessage('Select a TTS engine to test a voice.', true);
+    return;
+  }
+  if (!previewReady) {
+    setMessage('Wait for the preview to finish loading before testing a voice.', true);
+    return;
+  }
+  const lab = getPreviewLab();
+  if (!lab?.configurePreviewTts || !lab?.testTtsVoice) {
+    setMessage('The preview is not ready to test a voice.', true);
+    return;
+  }
+  ttsTesting = true;
+  updateTtsUI();
+  setMessage(`Testing ${engineLabel(ttsEngine)} · ${selectedVoiceLabel()}…`);
+  try {
+    lab.configurePreviewTts({ engine: ttsEngine, voice: ttsVoice }, pocketVoices);
+    const result = await lab.testTtsVoice();
+    if (!result.ok) {
+      setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
+    } else {
+      const backend = result.backend
+        ? String(result.backend).replace(/^mediapipe-/, '').replace(/^pocket-tts-webgpu$/, 'webgpu').toUpperCase()
+        : '';
+      setMessage(
+        `Playing test voice · ${result.model || engineLabel(ttsEngine)} · ${result.voiceLabel || selectedVoiceLabel()}${backend ? ` · ${backend}` : ''}`,
+      );
+    }
+  } catch (error) {
+    setMessage(`Voice test failed: ${describeError(error)}`, true);
+  } finally {
+    ttsTesting = false;
+    updateTtsUI();
+  }
+}
+
+async function refreshClonedVoices(): Promise<void> {
+  setMessage('Refreshing cloned PocketTTS voices…');
+  await loadPocketVoices();
+  ttsVoice = normalizeSceneVoice(ttsEngine, ttsVoice);
+  renderTtsEngineOptions();
+  renderTtsVoiceOptions();
+  updateTtsUI();
+  applyTtsToPreview();
+  if (pocketVoicesError) setMessage(`Could not load cloned voices: ${pocketVoicesError}`, true);
+  else setMessage(`Cloned voices refreshed (${pocketVoices.length} available).`);
+}
+
 /* ----------------------------------------------------------------- preview */
 
 function getPreviewLab(): ScenePreviewLab | null {
@@ -449,6 +663,8 @@ function loadPreview(): void {
       updateSaveButton();
       applyAppearanceToPreview();
       applyTransformToPreview();
+      applyTtsToPreview();
+      updateTtsUI();
       setMessage(`Scene preview ready · ${row.id}`);
     })
     .catch((error: unknown) => {
@@ -460,6 +676,7 @@ function loadPreview(): void {
       statsEl.textContent = 'Preview unavailable';
       setMessage(`Preview failed: ${previewError}`, true);
       updateSaveButton();
+      updateTtsUI();
     });
 }
 
@@ -533,6 +750,8 @@ async function saveScene(): Promise<void> {
       background: backgroundToSave,
       lighting: { ...lightingPreset },
       transform: transformToSave,
+      tts_engine: ttsEngine,
+      tts_voice: ttsVoice,
     };
 
     setMessage('Saving avatar settings…');
@@ -541,12 +760,15 @@ async function saveScene(): Promise<void> {
     row.background = backgroundToSave;
     row.lighting = { ...lightingPreset };
     row.transform = transformToSave;
+    row.tts_engine = ttsEngine;
+    row.tts_voice = ttsVoice;
     backgroundPreset = { ...backgroundToSave };
     transformPreset = cloneAvatarTransform(transformToSave);
     clearPendingBackground();
     applyAppearanceToPreview();
     applyTransformToPreview();
-    setMessage('Saved background, lighting & transform.');
+    applyTtsToPreview();
+    setMessage(`Saved background, lighting, transform & voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}).`);
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[scene-editor] save failed', error);
@@ -582,17 +804,25 @@ async function loadScene(): Promise<void> {
       return;
     }
 
-    setLoading('Loading avatar metadata…', 'Reading background and lighting presets…');
+    setLoading('Loading avatar metadata…', 'Reading scene presets and cloned voices…');
     const { data, error } = await supabase.from('avatars').select('*').eq('id', avatarId).maybeSingle();
     if (error) throw error;
     if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
     row = data as AvatarRow;
+    await loadPocketVoices();
     backgroundPreset = normalizeBackground(row.background) ?? { ...DEFAULT_BACKGROUND };
     ghostEdges = backgroundPreset.mode === 'image'
       ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
       : { ...GHOST_EDGE_DEFAULTS };
     lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
     transformPreset = normalizeAvatarTransform(row.transform) ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
+    const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
+    ttsEngine = rowTts?.engine ?? 'pocket';
+    const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
+    ttsVoice =
+      pocketVoicesError && ttsEngine === 'pocket' && savedTtsVoice.startsWith(CLONED_VOICE_PREFIX)
+        ? savedTtsVoice
+        : normalizeSceneVoice(ttsEngine, savedTtsVoice);
     clearPendingBackground();
 
     subtitleEl.textContent = `${row.label} · ${row.id}`;
@@ -602,6 +832,9 @@ async function loadScene(): Promise<void> {
     document.title = `${row.id} — Scene Editor — Gaussian Avatar Studio`;
 
     showView('app');
+    renderTtsEngineOptions();
+    renderTtsVoiceOptions();
+    updateTtsUI();
     updateAppearanceUI();
     updateSaveButton();
     setMessage('Loading 3D avatar preview…');
@@ -617,6 +850,27 @@ async function loadScene(): Promise<void> {
 function bindEvents(): void {
   saveBtn.addEventListener('click', () => {
     void saveScene();
+  });
+
+  ttsEngineSelect.addEventListener('change', () => {
+    ttsEngine = parseTtsEngine(ttsEngineSelect.value) ?? 'pocket';
+    ttsVoice = normalizeSceneVoice(ttsEngine, defaultVoiceFor(ttsEngine));
+    renderTtsEngineOptions();
+    renderTtsVoiceOptions();
+    updateTtsUI();
+    applyTtsToPreview();
+  });
+  ttsVoiceSelect.addEventListener('change', () => {
+    ttsVoice = normalizeSceneVoice(ttsEngine, ttsVoiceSelect.value);
+    renderTtsVoiceOptions();
+    updateTtsUI();
+    applyTtsToPreview();
+  });
+  ttsTestBtn.addEventListener('click', () => {
+    void testSelectedVoice();
+  });
+  ttsRefreshVoicesBtn.addEventListener('click', () => {
+    void refreshClonedVoices();
   });
 
   bgTabs.forEach((tab) => {
@@ -874,6 +1128,11 @@ function exposeDebugApi(): void {
         ghost: ghostEdges,
         lighting: lightingPreset,
         transform: cloneAvatarTransform(transformPreset),
+        ttsEngine,
+        ttsVoice,
+        pocketVoices: pocketVoices.map((voice) => ({ ...voice })),
+        pocketVoicesError,
+        ttsTesting,
         previewTransform: lab?.getAvatarTransform?.() ?? null,
         hasPendingBackground: Boolean(pendingBackgroundFile),
         message: messageEl.textContent,

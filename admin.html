@@ -84,7 +84,7 @@
               <div class="admin-grid">
                 <label class="admin-field">
                   <span>ID (slug)</span>
-                  <input id="admin-upload-id" type="text" required pattern="[a-z0-9][a-z0-9-]*" placeholder="my-avatar" />
+                  <input id="admin-upload-id" type="text" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="my-avatar" />
                 </label>
                 <label class="admin-field">
                   <span>Label</span>
@@ -109,6 +109,36 @@
               The ZIP must contain <code>offset.ply</code>, <code>skin.glb</code>, <code>animation.glb</code> and
               <code>vertex_order.json</code> (with <code>iris_occlusion.json</code> recommended). Max 25 MB.
             </p>
+          </section>
+
+          <section class="admin-card">
+            <div class="admin-card-head">
+              <h2>PocketTTS cloned voices</h2>
+            </div>
+            <form id="admin-voice-form" class="admin-voice-form">
+              <div class="admin-grid">
+                <label class="admin-field">
+                  <span>Voice ID (slug)</span>
+                  <input id="admin-voice-id" type="text" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="my-cloned-voice" />
+                </label>
+                <label class="admin-field">
+                  <span>Label</span>
+                  <input id="admin-voice-label" type="text" required placeholder="My cloned voice" />
+                </label>
+                <label class="admin-field admin-field-wide">
+                  <span>PocketTTS voice-state (.safetensors)</span>
+                  <input id="admin-voice-file" type="file" accept=".safetensors,application/octet-stream" required />
+                </label>
+                <button id="admin-voice-submit" class="admin-btn admin-btn-primary" type="submit">Upload voice</button>
+              </div>
+            </form>
+            <p class="admin-hint">
+              Upload a voice-state exported by <code>pocket-tts export-voice</code> (current format with
+              <code>transformer.layers.*.self_attn/cache</code> tensors). These voices appear in the
+              <strong>Avatar voice</strong> selector in the Scene editor for PocketTTS avatars (use
+              <strong>Refresh cloned voices</strong> if that editor is already open). Max 25 MB.
+            </p>
+            <div id="admin-voice-list" class="admin-voice-list"></div>
           </section>
 
           <section class="admin-card">

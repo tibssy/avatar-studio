@@ -2,6 +2,7 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
+import { validatePocketVoiceSafetensors } from './lib/pocket/safetensors';
 import { generateAvatarThumbnail } from './thumbnails';
 import './admin.css';
 
@@ -16,9 +17,19 @@ interface AvatarRow {
   sort_order: number;
   is_favorite: boolean;
   thumbnail_url: string | null;
+  tts_engine: string;
+  tts_voice: string;
+}
+
+interface PocketVoiceRow {
+  id: string;
+  label: string;
+  url: string;
+  storage_path: string | null;
 }
 
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
+const MAX_VOICE_BYTES = 25 * 1024 * 1024;
 
 /* ------------------------------------------------------------------- icons */
 
@@ -87,6 +98,13 @@ const uploadFile = need<HTMLInputElement>('admin-upload-file');
 const uploadPublished = need<HTMLInputElement>('admin-upload-published');
 const uploadSubmit = need<HTMLButtonElement>('admin-upload-submit');
 
+const voiceForm = need<HTMLFormElement>('admin-voice-form');
+const voiceIdInput = need<HTMLInputElement>('admin-voice-id');
+const voiceLabelInput = need<HTMLInputElement>('admin-voice-label');
+const voiceFileInput = need<HTMLInputElement>('admin-voice-file');
+const voiceSubmit = need<HTMLButtonElement>('admin-voice-submit');
+const voiceList = need<HTMLDivElement>('admin-voice-list');
+
 const refreshBtn = need<HTMLButtonElement>('admin-refresh');
 const emptyEl = need<HTMLDivElement>('admin-empty');
 const avatarList = need<HTMLDivElement>('admin-avatar-list');
@@ -105,8 +123,11 @@ const supabase: SupabaseClient | null = configured
   : null;
 
 let avatars: AvatarRow[] = [];
+let pocketVoices: PocketVoiceRow[] = [];
+let pocketVoicesError = '';
 let authEpoch = 0;
 let uploadBusy = false;
+let voiceUploadBusy = false;
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -169,6 +190,12 @@ function setUploadBusy(busy: boolean): void {
   uploadSubmit.textContent = busy ? 'Uploading…' : 'Upload & save';
 }
 
+function setVoiceUploadBusy(busy: boolean): void {
+  voiceUploadBusy = busy;
+  voiceSubmit.disabled = busy;
+  voiceSubmit.textContent = busy ? 'Uploading…' : 'Upload voice';
+}
+
 /* ------------------------------------------------------------------- cards */
 
 function renderAvatars(): void {
@@ -218,6 +245,33 @@ function renderAvatars(): void {
     .join('');
 }
 
+function renderPocketVoices(): void {
+  if (pocketVoicesError) {
+    voiceList.innerHTML = `<div class="admin-empty admin-error-note">PocketTTS cloned voices could not load: ${escapeHtml(pocketVoicesError)}. Apply <code>supabase/migrations/0005_avatar_tts_voices.sql</code> in Supabase if you have not yet.</div>`;
+    return;
+  }
+  if (pocketVoices.length === 0) {
+    voiceList.innerHTML = '<div class="admin-empty">No cloned PocketTTS voices uploaded yet.</div>';
+    return;
+  }
+  voiceList.innerHTML = pocketVoices
+    .map(
+      (voice) => `
+        <div class="admin-voice-item" data-voice-id="${escapeHtml(voice.id)}">
+          <div class="admin-voice-meta">
+            <strong>${escapeHtml(voice.label)}</strong>
+            <code>${escapeHtml(voice.id)}</code>
+          </div>
+          <div class="admin-voice-actions">
+            <code class="admin-voice-url" title="${escapeHtml(voice.url)}">${escapeHtml(voice.url.split('/').slice(-1)[0] ?? voice.url)}</code>
+            <button class="admin-icon-btn admin-icon-small admin-icon-danger" type="button" data-voice-action="delete" title="Delete cloned voice" aria-label="Delete cloned voice ${escapeHtml(voice.label)}">${icon('trash')}</button>
+          </div>
+        </div>
+      `,
+    )
+    .join('');
+}
+
 async function refreshThumbnail(id: string, publicUrl: string | null): Promise<void> {
   if (!supabase || !publicUrl) return;
   try {
@@ -243,6 +297,25 @@ async function refreshThumbnail(id: string, publicUrl: string | null): Promise<v
     console.warn('[admin] thumbnail refresh failed', error);
     setAppMessage(`Thumbnail refresh failed: ${describeError(error)}`, true);
   }
+}
+
+async function loadPocketVoices(): Promise<void> {
+  if (!supabase) return;
+  const { data, error } = await supabase
+    .from('pocket_voices')
+    .select('*')
+    .order('label', { ascending: true })
+    .order('id', { ascending: true });
+  if (error) {
+    console.warn('[admin] Could not load pocket voices', error);
+    pocketVoices = [];
+    pocketVoicesError = describeError(error);
+    renderPocketVoices();
+    return;
+  }
+  pocketVoices = (data ?? []) as PocketVoiceRow[];
+  pocketVoicesError = '';
+  renderPocketVoices();
 }
 
 async function loadAvatars(): Promise<void> {
@@ -285,7 +358,7 @@ async function handleSession(session: Session | null): Promise<void> {
     return;
   }
   showView('app');
-  await loadAvatars();
+  await Promise.all([loadPocketVoices(), loadAvatars()]);
 }
 
 async function sendMagicLink(event: SubmitEvent): Promise<void> {
@@ -369,7 +442,9 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
       .upload(storagePath, file, { upsert: true, contentType: 'application/zip' });
     if (uploadError) throw uploadError;
     const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(storagePath);
-    const url = urlData.publicUrl;
+    // The ZIP is replaced at the same storage path on re-upload; a version
+    // query keeps the live lab and CDN from serving the previous archive.
+    const url = `${urlData.publicUrl}?v=${Date.now()}`;
     const sortOrder = existing
       ? existing.sort_order
       : avatars.length > 0
@@ -386,6 +461,8 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
         published,
         is_default: isDefault,
         sort_order: sortOrder,
+        tts_engine: existing?.tts_engine ?? 'pocket',
+        tts_voice: existing?.tts_voice ?? 'alba',
       },
       { onConflict: 'id' },
     );
@@ -402,6 +479,96 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
     setAppMessage(describeError(error), true);
   } finally {
     setUploadBusy(false);
+  }
+}
+
+/* --------------------------------------------------------- cloned voices */
+
+async function handleVoiceUpload(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  if (!supabase || voiceUploadBusy) return;
+  const id = voiceIdInput.value.trim();
+  const label = voiceLabelInput.value.trim();
+  const file = voiceFileInput.files?.[0];
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+    setAppMessage('Voice ID must use lowercase letters, digits and hyphens.', true);
+    return;
+  }
+  if (!label) {
+    setAppMessage('Voice label is required.', true);
+    return;
+  }
+  if (!file) {
+    setAppMessage('Choose a .safetensors voice file.', true);
+    return;
+  }
+  if (!file.name.toLowerCase().endsWith('.safetensors')) {
+    setAppMessage('Cloned PocketTTS voices must be .safetensors files.', true);
+    return;
+  }
+  if (file.size > MAX_VOICE_BYTES) {
+    setAppMessage('Voice file is larger than 25 MB.', true);
+    return;
+  }
+  const existing = pocketVoices.find((voice) => voice.id === id);
+  if (existing && !window.confirm(`PocketTTS cloned voice "${id}" already exists. Replace it?`)) return;
+  let info: { frames: number; layers: number };
+  try {
+    const buffer = await file.arrayBuffer();
+    info = validatePocketVoiceSafetensors(buffer);
+  } catch (error) {
+    setAppMessage(`Invalid PocketTTS voice-state safetensors: ${describeError(error)}`, true);
+    return;
+  }
+  setVoiceUploadBusy(true);
+  setAppMessage('');
+  try {
+    const storagePath = `${id}.safetensors`;
+    const { error: uploadError } = await supabase.storage
+      .from('pocket-voices')
+      .upload(storagePath, file, { upsert: true, contentType: 'application/octet-stream' });
+    if (uploadError) throw uploadError;
+    const { data: urlData } = supabase.storage.from('pocket-voices').getPublicUrl(storagePath);
+    const url = `${urlData.publicUrl}?v=${Date.now()}`;
+    const { error: rowError } = await supabase.from('pocket_voices').upsert(
+      { id, label, url, storage_path: storagePath },
+      { onConflict: 'id' },
+    );
+    if (rowError) throw rowError;
+    voiceForm.reset();
+    setAppMessage(`Saved cloned PocketTTS voice "${label}" (${info.frames} frames).`);
+    await loadPocketVoices();
+  } catch (error) {
+    setAppMessage(
+      `${describeError(error)}. If this is the first time, apply supabase/migrations/0005_avatar_tts_voices.sql in the Supabase SQL Editor.`,
+      true,
+    );
+  } finally {
+    setVoiceUploadBusy(false);
+  }
+}
+
+async function handleVoiceListClick(event: MouseEvent): Promise<void> {
+  if (!supabase) return;
+  const target = event.target as HTMLElement;
+  const button = target.closest<HTMLButtonElement>('button[data-voice-action="delete"]');
+  if (!button) return;
+  const item = button.closest<HTMLElement>('.admin-voice-item');
+  const id = item?.dataset.voiceId;
+  const voice = id ? pocketVoices.find((entry) => entry.id === id) : undefined;
+  if (!id || !voice) return;
+  if (!window.confirm(`Delete cloned PocketTTS voice "${voice.label}"? Avatars still referencing it will fall back to alba.`)) return;
+  try {
+    const { error: storageError } = await supabase.storage
+      .from('pocket-voices')
+      .remove([voice.storage_path || `${id}.safetensors`]);
+    if (storageError) throw storageError;
+    const { error: deleteError } = await supabase.from('pocket_voices').delete().eq('id', id);
+    if (deleteError) throw deleteError;
+    setAppMessage(`Deleted cloned PocketTTS voice "${voice.label}".`);
+    await loadPocketVoices();
+  } catch (error) {
+    setAppMessage(describeError(error), true);
   }
 }
 
@@ -558,9 +725,15 @@ function bindEvents(): void {
   uploadForm.addEventListener('submit', (event) => {
     void handleUpload(event);
   });
+  voiceForm.addEventListener('submit', (event) => {
+    void handleVoiceUpload(event);
+  });
+  voiceList.addEventListener('click', (event) => {
+    void handleVoiceListClick(event);
+  });
   refreshBtn.addEventListener('click', () => {
     setAppMessage('Refreshing…');
-    void loadAvatars().then(() => setAppMessage(''));
+    void Promise.all([loadPocketVoices(), loadAvatars()]).then(() => setAppMessage(''));
   });
   avatarList.addEventListener('click', (event) => {
     void handleCardClick(event);
