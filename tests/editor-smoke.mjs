@@ -173,6 +173,7 @@ try {
   assert(initial.splats === 20018, `Expected 20,018 splats, got ${initial.splats}`);
   assert(initial.editedCount === 0, `Expected clean initial state, got ${initial.editedCount}`);
   assert(initial.storagePath === 'elf-editor-test.zip', `Unexpected storage path: ${initial.storagePath}`);
+  assert(initial.neighborsReady === false, 'Neighbor graph should be built lazily after load.');
   const removedUi = await page.evaluate(() => ({
     ids: ['ed-bg-tabs', 'ed-bg-file', 'ed-bg-preview', 'ed-light-color', 'ed-light-brightness', 'ed-light-reset'].filter(
       (id) => document.getElementById(id) !== null,
@@ -214,6 +215,7 @@ try {
   await page.waitForTimeout(150);
   const smoothed = await state();
   assert(smoothed.undoDepth === 2 && smoothed.message.includes('applied'), `Smooth failed: ${JSON.stringify(smoothed)}`);
+  assert(smoothed.neighborsReady === true, 'Smooth brush should initialize the lazy neighbor graph.');
 
   await page.click('.ed-tool[data-tool="flatten"]');
   await page.mouse.move(cx - 18, cy + 12);

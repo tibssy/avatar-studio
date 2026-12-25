@@ -170,6 +170,7 @@ let opacityLogits: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let baselineOpacityLogits: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let sizes: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let neighbors: number[][] = [];
+let neighborsReady = false;
 let editedCount = 0;
 
 let plyBytes: Uint8Array = new Uint8Array(0);
@@ -444,9 +445,16 @@ function parseRigPositions(glbBytes: Uint8Array): Float32Array {
 }
 
 function buildNeighbors(positions: Float32Array, count: number): number[][] {
-  const cellSize = 0.03;
   const maxDistance = 0.04;
   const maxDistanceSq = maxDistance * maxDistance;
+  // Keep only a handful of splats per grid cell.  The old 0.03 m grid with a
+  // 27-cell scan + full sort per vertex became multi-minute on 80k+ avatars.
+  const estimatedSurfaceArea = 0.22; // m^2 for head + hair/hat/collar
+  const targetPerCell = 14;
+  const cellSize = Math.max(
+    0.0035,
+    Math.min(0.02, Math.sqrt((estimatedSurfaceArea * targetPerCell) / Math.max(1, count))),
+  );
   const cells = new Map<string, number[]>();
   const cellKey = (ix: number, iy: number, iz: number): string => `${ix},${iy},${iz}`;
   for (let i = 0; i < count; i += 1) {
@@ -460,37 +468,88 @@ function buildNeighbors(positions: Float32Array, count: number): number[][] {
     if (bucket) bucket.push(i);
     else cells.set(key, [i]);
   }
+
+  const maxRing = Math.ceil(maxDistance / cellSize);
+  const ringOffsets: Array<Array<[number, number, number]>> = [];
+  for (let ring = 0; ring <= maxRing; ring += 1) {
+    const offsets: Array<[number, number, number]> = [];
+    for (let dx = -ring; dx <= ring; dx += 1) {
+      for (let dy = -ring; dy <= ring; dy += 1) {
+        for (let dz = -ring; dz <= ring; dz += 1) {
+          if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) === ring) {
+            offsets.push([dx, dy, dz]);
+          }
+        }
+      }
+    }
+    ringOffsets.push(offsets);
+  }
+
   const result: number[][] = new Array(count);
+  const topIdx = new Int32Array(8);
+  const topD2 = new Float32Array(8);
   for (let i = 0; i < count; i += 1) {
     const base = i * 3;
     const px = positions[base];
     const py = positions[base + 1];
     const pz = positions[base + 2];
-    const ix = Math.floor(px / cellSize);
-    const iy = Math.floor(py / cellSize);
-    const iz = Math.floor(pz / cellSize);
-    const candidates: Array<[number, number]> = [];
-    for (let dx = -1; dx <= 1; dx += 1) {
-      for (let dy = -1; dy <= 1; dy += 1) {
-        for (let dz = -1; dz <= 1; dz += 1) {
-          const bucket = cells.get(cellKey(ix + dx, iy + dy, iz + dz));
-          if (!bucket) continue;
-          for (const j of bucket) {
-            if (j === i) continue;
-            const jb = j * 3;
-            const ddx = positions[jb] - px;
-            const ddy = positions[jb + 1] - py;
-            const ddz = positions[jb + 2] - pz;
-            const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-            if (d2 <= maxDistanceSq) candidates.push([j, d2]);
+    const cx = Math.floor(px / cellSize);
+    const cy = Math.floor(py / cellSize);
+    const cz = Math.floor(pz / cellSize);
+    let topCount = 0;
+    let maxVal = -1;
+    let maxPos = 0;
+    for (let ring = 0; ring <= maxRing; ring += 1) {
+      for (const [dx, dy, dz] of ringOffsets[ring]) {
+        const bucket = cells.get(cellKey(cx + dx, cy + dy, cz + dz));
+        if (!bucket) continue;
+        for (let b = 0; b < bucket.length; b += 1) {
+          const j = bucket[b];
+          if (j === i) continue;
+          const jb = j * 3;
+          const ddx = positions[jb] - px;
+          const ddy = positions[jb + 1] - py;
+          const ddz = positions[jb + 2] - pz;
+          const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
+          if (d2 > maxDistanceSq) continue;
+          if (topCount < 8) {
+            topIdx[topCount] = j;
+            topD2[topCount] = d2;
+            if (d2 > maxVal) {
+              maxVal = d2;
+              maxPos = topCount;
+            }
+            topCount += 1;
+          } else if (d2 < maxVal) {
+            topIdx[maxPos] = j;
+            topD2[maxPos] = d2;
+            maxVal = topD2[0];
+            maxPos = 0;
+            for (let k = 1; k < 8; k += 1) {
+              if (topD2[k] > maxVal) {
+                maxVal = topD2[k];
+                maxPos = k;
+              }
+            }
           }
         }
       }
+      // Cells in the next ring are all at least ring*cellSize away, so once our
+      // 8th-nearest candidate is closer than that we can stop expanding.
+      if (topCount === 8 && maxVal <= (ring * cellSize) * (ring * cellSize)) break;
     }
-    candidates.sort((a, b) => a[1] - b[1]);
-    result[i] = candidates.slice(0, 8).map(([j]) => j);
+    const chosen: Array<[number, number]> = [];
+    for (let k = 0; k < topCount; k += 1) chosen.push([topIdx[k], topD2[k]]);
+    chosen.sort((a, b) => a[1] - b[1]);
+    result[i] = chosen.map(([j]) => j);
   }
   return result;
+}
+
+function ensureNeighbors(): void {
+  if (neighborsReady || vertexCount === 0) return;
+  neighbors = buildNeighbors(centers, vertexCount);
+  neighborsReady = true;
 }
 
 /* --------------------------------------------------------------- preview */
@@ -803,6 +862,7 @@ function applyContinuousStroke(tool: 'elevate' | 'smooth' | 'flatten', px: numbe
       changed = true;
     }
   } else if (tool === 'smooth') {
+    ensureNeighbors();
     const blend = Math.min(0.5, dt * 10 * brushStrength);
     const count = selection.indices.length;
     const pending = new Float32Array(count * 3);
@@ -1325,7 +1385,8 @@ async function loadAvatar(): Promise<void> {
     opacityLogits = ply.opacityLogits;
     baselineOpacityLogits = opacityLogits.slice();
     sizes = ply.sizes;
-    neighbors = buildNeighbors(centers, vertexCount);
+    neighbors = [];
+    neighborsReady = false;
 
     storagePath = row.storage_path ?? `${row.id}.zip`;
     const storageFileName = storagePath.split('/').pop() || `${row.id}.zip`;
@@ -1583,6 +1644,7 @@ function exposeDebugApi(): void {
       depthReach,
       faceWidth,
       erasedCount: countErasedSplats(),
+      neighborsReady,
       undoDepth: undoStack.length,
       redoDepth: redoStack.length,
       message: messageEl.textContent,
