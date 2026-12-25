@@ -2,7 +2,6 @@ import '@fontsource-variable/inter';
 import '@fontsource-variable/jetbrains-mono';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
-import { validatePocketVoiceSafetensors } from './lib/pocket/safetensors';
 import { generateAvatarThumbnail } from './thumbnails';
 import './admin.css';
 
@@ -21,24 +20,14 @@ interface AvatarRow {
   tts_voice: string;
 }
 
-interface PocketVoiceRow {
-  id: string;
-  label: string;
-  url: string;
-  storage_path: string | null;
-}
-
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
-const MAX_VOICE_BYTES = 25 * 1024 * 1024;
 
 /* ------------------------------------------------------------------- icons */
 
 type IconName =
   | 'edit'
-  | 'scene'
   | 'star'
   | 'starFilled'
-  | 'default'
   | 'open'
   | 'eye'
   | 'eyeOff'
@@ -50,10 +39,8 @@ type IconName =
 function icon(name: IconName): string {
   const paths: Record<IconName, string> = {
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
-    scene: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>',
     star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z"/>',
     starFilled: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z" fill="currentColor"/>',
-    default: '<circle cx="12" cy="12" r="9"/><path d="m8 12.2 2.6 2.6L16.2 9"/>',
     open: '<path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
     eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.2A10.5 10.5 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.1 4.1"/><path d="M6.5 6.9C3.7 8.7 2 12 2 12s3.6 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
@@ -98,13 +85,6 @@ const uploadFile = need<HTMLInputElement>('admin-upload-file');
 const uploadPublished = need<HTMLInputElement>('admin-upload-published');
 const uploadSubmit = need<HTMLButtonElement>('admin-upload-submit');
 
-const voiceForm = need<HTMLFormElement>('admin-voice-form');
-const voiceIdInput = need<HTMLInputElement>('admin-voice-id');
-const voiceLabelInput = need<HTMLInputElement>('admin-voice-label');
-const voiceFileInput = need<HTMLInputElement>('admin-voice-file');
-const voiceSubmit = need<HTMLButtonElement>('admin-voice-submit');
-const voiceList = need<HTMLDivElement>('admin-voice-list');
-
 const refreshBtn = need<HTMLButtonElement>('admin-refresh');
 const emptyEl = need<HTMLDivElement>('admin-empty');
 const avatarList = need<HTMLDivElement>('admin-avatar-list');
@@ -123,11 +103,8 @@ const supabase: SupabaseClient | null = configured
   : null;
 
 let avatars: AvatarRow[] = [];
-let pocketVoices: PocketVoiceRow[] = [];
-let pocketVoicesError = '';
 let authEpoch = 0;
 let uploadBusy = false;
-let voiceUploadBusy = false;
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -190,12 +167,6 @@ function setUploadBusy(busy: boolean): void {
   uploadSubmit.textContent = busy ? 'Uploading…' : 'Upload & save';
 }
 
-function setVoiceUploadBusy(busy: boolean): void {
-  voiceUploadBusy = busy;
-  voiceSubmit.disabled = busy;
-  voiceSubmit.textContent = busy ? 'Uploading…' : 'Upload voice';
-}
-
 /* ------------------------------------------------------------------- cards */
 
 function renderAvatars(): void {
@@ -212,17 +183,15 @@ function renderAvatars(): void {
         <article class="admin-avatar-card ${row.is_default ? 'is-default' : ''} ${row.is_favorite ? 'is-favorite' : ''}" data-id="${id}">
           <div class="admin-card-thumb">
             ${thumb
-              ? `<img src="${thumb}" alt="${label}" loading="lazy" />`
+              ? `<img src="${thumb}" alt="${label}" crossorigin="anonymous" loading="lazy" />`
               : `<div class="admin-card-thumb-fallback">${icon('image')}</div>`}
             <div class="admin-card-badges">
               ${row.is_default ? '<span class="admin-badge admin-badge-default">Default</span>' : ''}
               ${row.published ? '' : '<span class="admin-badge admin-badge-muted">Draft</span>'}
             </div>
             <div class="admin-card-overlay">
-              <a class="admin-icon-btn admin-icon-scene" href="./scene-editor.html?avatar=${idUrl}" title="Scene editor — background &amp; lighting" aria-label="Edit background and lighting for ${label}">${icon('scene')}</a>
-              <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Avatar sculpt editor — edit Gaussian splats" aria-label="Sculpt ${label} in the avatar editor">${icon('edit')}</a>
+              <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Editor — background, lighting, voice and avatar settings" aria-label="Open the editor for ${label}">${icon('edit')}</a>
               <button class="admin-icon-btn admin-icon-favorite ${row.is_favorite ? 'is-active' : ''}" type="button" data-action="favorite" title="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${row.is_favorite}">${icon(row.is_favorite ? 'starFilled' : 'star')}</button>
-              <button class="admin-icon-btn admin-icon-default ${row.is_default ? 'is-active' : ''}" type="button" data-action="default" title="${row.is_default ? 'Default avatar' : 'Set as default'}" aria-label="${row.is_default ? 'Default avatar' : 'Set as default'}" ${row.is_default ? 'disabled' : ''}>${icon('default')}</button>
             </div>
             <code class="admin-id-chip" title="${id}">${id}</code>
           </div>
@@ -242,33 +211,6 @@ function renderAvatars(): void {
         </article>
       `;
     })
-    .join('');
-}
-
-function renderPocketVoices(): void {
-  if (pocketVoicesError) {
-    voiceList.innerHTML = `<div class="admin-empty admin-error-note">PocketTTS cloned voices could not load: ${escapeHtml(pocketVoicesError)}. Apply <code>supabase/migrations/0005_avatar_tts_voices.sql</code> in Supabase if you have not yet.</div>`;
-    return;
-  }
-  if (pocketVoices.length === 0) {
-    voiceList.innerHTML = '<div class="admin-empty">No cloned PocketTTS voices uploaded yet.</div>';
-    return;
-  }
-  voiceList.innerHTML = pocketVoices
-    .map(
-      (voice) => `
-        <div class="admin-voice-item" data-voice-id="${escapeHtml(voice.id)}">
-          <div class="admin-voice-meta">
-            <strong>${escapeHtml(voice.label)}</strong>
-            <code>${escapeHtml(voice.id)}</code>
-          </div>
-          <div class="admin-voice-actions">
-            <code class="admin-voice-url" title="${escapeHtml(voice.url)}">${escapeHtml(voice.url.split('/').slice(-1)[0] ?? voice.url)}</code>
-            <button class="admin-icon-btn admin-icon-small admin-icon-danger" type="button" data-voice-action="delete" title="Delete cloned voice" aria-label="Delete cloned voice ${escapeHtml(voice.label)}">${icon('trash')}</button>
-          </div>
-        </div>
-      `,
-    )
     .join('');
 }
 
@@ -297,25 +239,6 @@ async function refreshThumbnail(id: string, publicUrl: string | null): Promise<v
     console.warn('[admin] thumbnail refresh failed', error);
     setAppMessage(`Thumbnail refresh failed: ${describeError(error)}`, true);
   }
-}
-
-async function loadPocketVoices(): Promise<void> {
-  if (!supabase) return;
-  const { data, error } = await supabase
-    .from('pocket_voices')
-    .select('*')
-    .order('label', { ascending: true })
-    .order('id', { ascending: true });
-  if (error) {
-    console.warn('[admin] Could not load pocket voices', error);
-    pocketVoices = [];
-    pocketVoicesError = describeError(error);
-    renderPocketVoices();
-    return;
-  }
-  pocketVoices = (data ?? []) as PocketVoiceRow[];
-  pocketVoicesError = '';
-  renderPocketVoices();
 }
 
 async function loadAvatars(): Promise<void> {
@@ -358,7 +281,7 @@ async function handleSession(session: Session | null): Promise<void> {
     return;
   }
   showView('app');
-  await Promise.all([loadPocketVoices(), loadAvatars()]);
+  await loadAvatars();
 }
 
 async function sendMagicLink(event: SubmitEvent): Promise<void> {
@@ -482,96 +405,6 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
   }
 }
 
-/* --------------------------------------------------------- cloned voices */
-
-async function handleVoiceUpload(event: SubmitEvent): Promise<void> {
-  event.preventDefault();
-  if (!supabase || voiceUploadBusy) return;
-  const id = voiceIdInput.value.trim();
-  const label = voiceLabelInput.value.trim();
-  const file = voiceFileInput.files?.[0];
-  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
-    setAppMessage('Voice ID must use lowercase letters, digits and hyphens.', true);
-    return;
-  }
-  if (!label) {
-    setAppMessage('Voice label is required.', true);
-    return;
-  }
-  if (!file) {
-    setAppMessage('Choose a .safetensors voice file.', true);
-    return;
-  }
-  if (!file.name.toLowerCase().endsWith('.safetensors')) {
-    setAppMessage('Cloned PocketTTS voices must be .safetensors files.', true);
-    return;
-  }
-  if (file.size > MAX_VOICE_BYTES) {
-    setAppMessage('Voice file is larger than 25 MB.', true);
-    return;
-  }
-  const existing = pocketVoices.find((voice) => voice.id === id);
-  if (existing && !window.confirm(`PocketTTS cloned voice "${id}" already exists. Replace it?`)) return;
-  let info: { frames: number; layers: number };
-  try {
-    const buffer = await file.arrayBuffer();
-    info = validatePocketVoiceSafetensors(buffer);
-  } catch (error) {
-    setAppMessage(`Invalid PocketTTS voice-state safetensors: ${describeError(error)}`, true);
-    return;
-  }
-  setVoiceUploadBusy(true);
-  setAppMessage('');
-  try {
-    const storagePath = `${id}.safetensors`;
-    const { error: uploadError } = await supabase.storage
-      .from('pocket-voices')
-      .upload(storagePath, file, { upsert: true, contentType: 'application/octet-stream' });
-    if (uploadError) throw uploadError;
-    const { data: urlData } = supabase.storage.from('pocket-voices').getPublicUrl(storagePath);
-    const url = `${urlData.publicUrl}?v=${Date.now()}`;
-    const { error: rowError } = await supabase.from('pocket_voices').upsert(
-      { id, label, url, storage_path: storagePath },
-      { onConflict: 'id' },
-    );
-    if (rowError) throw rowError;
-    voiceForm.reset();
-    setAppMessage(`Saved cloned PocketTTS voice "${label}" (${info.frames} frames).`);
-    await loadPocketVoices();
-  } catch (error) {
-    setAppMessage(
-      `${describeError(error)}. If this is the first time, apply supabase/migrations/0005_avatar_tts_voices.sql in the Supabase SQL Editor.`,
-      true,
-    );
-  } finally {
-    setVoiceUploadBusy(false);
-  }
-}
-
-async function handleVoiceListClick(event: MouseEvent): Promise<void> {
-  if (!supabase) return;
-  const target = event.target as HTMLElement;
-  const button = target.closest<HTMLButtonElement>('button[data-voice-action="delete"]');
-  if (!button) return;
-  const item = button.closest<HTMLElement>('.admin-voice-item');
-  const id = item?.dataset.voiceId;
-  const voice = id ? pocketVoices.find((entry) => entry.id === id) : undefined;
-  if (!id || !voice) return;
-  if (!window.confirm(`Delete cloned PocketTTS voice "${voice.label}"? Avatars still referencing it will fall back to alba.`)) return;
-  try {
-    const { error: storageError } = await supabase.storage
-      .from('pocket-voices')
-      .remove([voice.storage_path || `${id}.safetensors`]);
-    if (storageError) throw storageError;
-    const { error: deleteError } = await supabase.from('pocket_voices').delete().eq('id', id);
-    if (deleteError) throw deleteError;
-    setAppMessage(`Deleted cloned PocketTTS voice "${voice.label}".`);
-    await loadPocketVoices();
-  } catch (error) {
-    setAppMessage(describeError(error), true);
-  }
-}
-
 /* ----------------------------------------------------------- card actions */
 
 async function moveAvatar(id: string, direction: number): Promise<void> {
@@ -611,11 +444,7 @@ async function handleCardClick(event: MouseEvent): Promise<void> {
       setAppMessage(next ? `${row.label || id} added to favorites.` : `${row.label || id} removed from favorites.`);
       return;
     }
-    if (action === 'default') {
-      const { error } = await supabase.rpc('set_default_avatar', { avatar_id: id });
-      if (error) throw error;
-      setAppMessage(`${row.label || id} is now the default avatar.`);
-    } else if (action === 'publish') {
+    if (action === 'publish') {
       const nextPublished = !row.published;
       const { error } = await supabase
         .from('avatars')
@@ -725,15 +554,9 @@ function bindEvents(): void {
   uploadForm.addEventListener('submit', (event) => {
     void handleUpload(event);
   });
-  voiceForm.addEventListener('submit', (event) => {
-    void handleVoiceUpload(event);
-  });
-  voiceList.addEventListener('click', (event) => {
-    void handleVoiceListClick(event);
-  });
   refreshBtn.addEventListener('click', () => {
     setAppMessage('Refreshing…');
-    void Promise.all([loadPocketVoices(), loadAvatars()]).then(() => setAppMessage(''));
+    void loadAvatars().then(() => setAppMessage(''));
   });
   avatarList.addEventListener('click', (event) => {
     void handleCardClick(event);

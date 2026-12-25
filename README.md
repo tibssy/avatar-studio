@@ -63,8 +63,8 @@ position, then:
 
 ## Voice (TTS)
 
-Each avatar can select a **MediaPipe TTS engine and voice** in the Studio **Scene editor**
-(`/scene-editor.html?avatar=<id>`) and click **Test voice** to hear the unsaved selection on the live
+Each avatar can select a **MediaPipe TTS engine and voice** in the Studio **Editor**
+(`/editor.html?avatar=<id>`) and click **Test voice** to hear the unsaved selection on the live
 preview:
 
 | Engine | Runtime | Voices |
@@ -83,12 +83,12 @@ come from the Supabase manifest; local dev without a Studio setting falls back t
 testing.
 
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
-format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in Avatar Studio →
-**PocketTTS cloned voices** (stored in the public `pocket-voices` bucket, max 25 MB); they appear as
-`clone:<id>` voices in the Scene editor's **Avatar voice** selector for PocketTTS avatars. Use
-**Refresh cloned voices** there if the editor was already open while uploading. Built-in MediaPipe
-PocketTTS voices run on CPU; cloned voices are synthesized locally by the 65 MB 4-bit ONNX WebGPU
-Pocket runner in a Worker.
+format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in the Editor's
+**PocketTTS cloned voices** sidebar (`/editor.html?avatar=<id>`; stored in the public
+`pocket-voices` bucket, max 25 MB); they appear as `clone:<id>` voices in the **Avatar voice**
+selector for PocketTTS avatars. Use **Refresh cloned voices** if the Editor was already open while
+uploading. Built-in MediaPipe PocketTTS voices run on CPU; cloned voices are synthesized locally by
+the 65 MB 4-bit ONNX WebGPU Pocket runner in a Worker.
 
 Local model assets stay gitignored under `my_avatars/` and are served in dev via
 `/__local-models/...` (`mediapipe-tts/`, `pocket-tts-webgpu/`). Production builds can point
@@ -127,32 +127,32 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 - sign in with the admin email (one-time magic link);
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
   (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
-  after upload/editor save), an **editable-in-place name** (and subtitle), two separate edit actions:
-  - **Scene** icon → `/scene-editor.html?avatar=<id>` — lightweight scene editor for background,
-    lighting and **avatar position / size / orientation** that previews through the real lab
-    renderer (streams the ZIP for display only; no ZIP extraction or editable splat mesh);
-  - **Sculpt avatar** icon → `/editor.html?avatar=<id>` — full splat sculpt editor;
-  plus a **favorite star** (multiple avatars can be favorites — stored as `is_favorite`, exposed as
-  `favorite` in the manifest for a future favorites shelf), a **default** icon, and open-in-Avatar-Live,
-  publish/unpublish, reorder and delete actions;
+  after upload/editor save; loaded CORS-safe for the COEP dev server), an **editable-in-place name**
+  (and subtitle), one **Editor** (pencil) icon → `/editor.html?avatar=<id>` — the Studio editor for
+  background, lighting, **avatar position / size / orientation**, **TTS engine/voice & voice test**,
+  **PocketTTS cloned voices** upload/delete and **Set as default** (previews through the real lab
+  renderer; no ZIP extraction or editable splat mesh); a **favorite star** (multiple avatars can be
+  favorites — stored as `is_favorite`, exposed as `favorite` in the manifest for a future favorites
+  shelf); plus open-in-Avatar-Live, publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- upload **PocketTTS cloned voices** as `.safetensors` voice-state files (validated for current
-  Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the public `pocket-voices`
-  bucket; uploaded voices are listed and deletable, and appear as `clone:<id>` choices in the Scene
-  editor's **Avatar voice** selector for PocketTTS avatars;
-- in the **Scene editor**, choose the avatar's **TTS engine** (`PocketTTS-100M`, `Phonon-31M`,
+- in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M`, `Phonon-31M`,
   `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), then use **Test voice** to synthesize
   the test line on the embedded live preview before saving `tts_engine`/`tts_voice` with the scene
   presets;
-- in the scene editor, configure **per-avatar default background and lighting presets**: Studio,
+- in the Editor sidebar, upload **PocketTTS cloned voices** as `.safetensors` voice-state files
+  (validated for current Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the
+  public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as
+  `clone:<id>` choices in the **Avatar voice** selector for PocketTTS avatars;
+- in the Editor, configure **per-avatar default background and lighting presets**: Studio,
   Gradient (From/To + swatches) or **uploaded background image** (stored in the public `backgrounds`
   bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
   edges to transparency like the avatar's Gaussian splat silhouette — plus light color, brightness,
   intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene metres), **size**
-  (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre;
-- open the **avatar sculpt editor** (`/editor.html?avatar=<id>`, linked from every admin card) to
-  edit existing Gaussian splats with MeshMixer-style brushes:
+  (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre; use **Set as default**
+  in the Editor header (the default control was removed from cards);
+- open the **avatar sculpt editor** (`/avatar-editor.html?avatar=<id>`, linked from **Edit avatar** in
+  the Editor header) to edit existing Gaussian splats with MeshMixer-style brushes:
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
   - **Push** — press on a patch and drag it across the view plane;
   - **Smooth** — relax/smooth neighbouring splats;
@@ -162,7 +162,7 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
     (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads
     to Supabase Storage and updates the avatar URL with a new `?v=` cache-buster so Avatar Live and
     its HTTP cache immediately load the replaced ZIP); background, lighting and transform controls
-    live exclusively in the Scene Editor;
+    live exclusively in the Editor;
   - edits are rig-safe (same 20,018 anchors/order; the rig mesh is never modified) and cannot add
     new geometry or hands — the editor preview is a lightweight browser Gaussian approximation,
     while Avatar Live uses the full renderer;
@@ -276,8 +276,8 @@ as an optional dev-only comparison (`ENGINE=omg`), but no OMG assets or presets 
 ```text
 gaussian-lab.html              Gaussian Avatar Live public page (topbar: Avatar Live; built as Pages index.html)
 admin.html                     Gaussian Avatar Studio page (magic link, uploads, cards, manifest editing)
-editor.html                    Studio avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
-scene-editor.html              Studio scene editor (background/lighting/avatar transform on the lab renderer; no ZIP extraction)
+editor.html                    Studio Editor (background/lighting/voice/transform presets, TTS + cloned voices, default toggle)
+avatar-editor.html             Studio avatar sculpt editor (Elevate/Push/Smooth/Flatten brushes, undo/redo, save ZIP)
 public/
   avatars/manifest.json        avatar registry (default + entries)
   avatars/elf-me-01-refined.zip default avatar bundle
@@ -289,13 +289,13 @@ src/
   gaussian-lab.css
   admin.ts                     Supabase magic-link auth, uploads, manifest editing
   admin.css
-  editor.ts                    rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
-  editor.css
-  scene-editor.ts              lightweight admin scene editor (embedded lab preview, background/lighting save, image upload)
-  scene-editor.css
+  editor.ts                    Studio Editor (embedded lab preview, scene/TTS/voice presets, cloned voices, default toggle)
+  editor.css                   shared Editor/sculpt layout styles
+  avatar-editor.ts             rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
+  editor-shell.css             Editor-specific layout/voice sidebar overrides
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
-  thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor/scene editor
+  thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
   lib/mediapipeTts.ts          MediaPipe TTS main-thread player (Kokoro-82M / Phonon-31M / PocketTTS-100M), chunk scheduler + envelope mouth
   lib/mediapipe/               MediaPipe TTS module Worker (model/WASM load + streaming synthesis off main thread)

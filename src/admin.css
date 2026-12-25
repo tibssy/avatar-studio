@@ -149,8 +149,7 @@ a:hover {
 }
 
 .admin-form,
-.admin-upload-form,
-.admin-voice-form {
+.admin-upload-form {
   display: grid;
   gap: 12px;
 }
@@ -483,17 +482,6 @@ a:hover {
   background: rgba(120, 53, 15, 0.55);
 }
 
-.admin-icon-scene {
-  color: #bfdbfe;
-  border-color: rgba(96, 165, 250, 0.4);
-  background: rgba(23, 54, 105, 0.76);
-}
-
-.admin-icon-scene:hover {
-  background: rgba(30, 64, 175, 0.88);
-  border-color: rgba(147, 197, 253, 0.7);
-}
-
 .admin-icon-edit {
   color: #c9fbf0;
   border-color: rgba(94, 234, 212, 0.36);
@@ -503,12 +491,6 @@ a:hover {
 .admin-icon-edit:hover {
   background: rgba(20, 83, 78, 0.9);
   border-color: rgba(94, 234, 212, 0.65);
-}
-
-.admin-icon-default.is-active {
-  color: var(--accent);
-  border-color: rgba(94, 234, 212, 0.55);
-  background: rgba(13, 60, 58, 0.55);
 }
 
 .admin-icon-danger:hover {
@@ -572,59 +554,6 @@ a:hover {
 
 .admin-card-foot {
   margin-top: 4px;
-}
-
-.admin-voice-list {
-  display: grid;
-  gap: 8px;
-  margin-top: 12px;
-}
-
-.admin-error-note {
-  border-color: rgba(251, 113, 133, 0.45);
-  color: #fecdd3;
-}
-
-.admin-voice-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 8px 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: rgba(7, 12, 21, 0.42);
-}
-
-.admin-voice-meta {
-  display: grid;
-  gap: 2px;
-  min-width: 0;
-}
-
-.admin-voice-meta strong {
-  font-size: 0.82rem;
-}
-
-.admin-voice-meta code {
-  justify-self: start;
-  font-size: 0.66rem;
-}
-
-.admin-voice-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.admin-voice-url {
-  max-width: 190px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 0.62rem;
 }
 
 .admin-card-actions {

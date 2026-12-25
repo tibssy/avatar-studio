@@ -5,9 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#070c14" />
     <meta name="robots" content="noindex,nofollow" />
-    <meta name="description" content="Avatar sculpt editor for Gaussian Avatar Studio — elevate, push, smooth and flatten Gaussian splats in the browser." />
+    <meta name="description" content="Editor for Gaussian Avatar Studio — edit background, lighting, voice and avatar settings." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
-    <title>Avatar Sculpt Editor — Gaussian Avatar Studio</title>
+    <title>Editor — Gaussian Avatar Studio</title>
   </head>
   <body>
     <div id="editor-root">
@@ -15,106 +15,206 @@
         <div class="ed-brand">
           <span class="ed-dot"></span>
           <div>
-            <strong>Avatar Sculpt Editor</strong>
-            <span id="ed-subtitle">Loading avatar…</span>
+            <strong>Editor</strong>
+            <span id="sc-subtitle">Loading avatar…</span>
           </div>
         </div>
         <div class="ed-header-actions">
           <a class="ed-btn" href="./admin.html">← Studio</a>
-          <a id="ed-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open Avatar Live ↗</a>
-          <button id="ed-undo" class="ed-btn" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
-          <button id="ed-redo" class="ed-btn" type="button" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
-          <button id="ed-reset" class="ed-btn" type="button" disabled title="Reset brush edits">Reset</button>
-          <button id="ed-download" class="ed-btn" type="button" disabled title="Download edited ZIP">Download ZIP</button>
-          <button id="ed-save" class="ed-btn ed-btn-primary" type="button" disabled title="Upload edited sculpt ZIP to Supabase">Save changes</button>
+          <a id="sc-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open Avatar Live ↗</a>
+          <a id="sc-avatar-edit-link" class="ed-btn" href="./avatar-editor.html" hidden title="Open the avatar sculpt editor for splat editing">Edit avatar</a>
+          <button id="sc-set-default" class="ed-btn" type="button" disabled title="Make this avatar the default avatar">Set as default</button>
+          <button id="sc-save" class="ed-btn ed-btn-primary" type="button" disabled title="Save editor settings to Supabase">Save changes</button>
         </div>
       </header>
 
       <main class="ed-main">
-        <section id="ed-config-missing" class="ed-card ed-message-card" hidden>
+        <section id="sc-config-missing" class="ed-card ed-message-card" hidden>
           <h1>Supabase is not configured</h1>
           <p>This editor needs <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> at build time (or in <code>.env.local</code> for local dev).</p>
         </section>
 
-        <section id="ed-auth" class="ed-card ed-message-card" hidden>
+        <section id="sc-auth" class="ed-card ed-message-card" hidden>
           <h1>Admin sign-in required</h1>
-          <p>Open <a href="./admin.html">Gaussian Avatar Studio</a>, sign in with your magic link, then click the <strong>Sculpt avatar</strong> (pencil) icon on an avatar.</p>
+          <p>Open <a href="./admin.html">Gaussian Avatar Studio</a>, sign in with your magic link, then click the <strong>Editor</strong> icon on an avatar.</p>
           <a class="ed-btn ed-btn-primary" href="./admin.html">Go to Admin</a>
         </section>
 
-        <section id="ed-unauthorized" class="ed-card ed-message-card" hidden>
+        <section id="sc-unauthorized" class="ed-card ed-message-card" hidden>
           <h1>Not authorized</h1>
           <p>This account is signed in but is not listed in <code>public.admins</code>.</p>
           <a class="ed-btn" href="./admin.html">Back to Studio</a>
         </section>
 
-        <section id="ed-loading" class="ed-card ed-message-card" hidden>
-          <h1 id="ed-loading-title">Loading avatar…</h1>
-          <p id="ed-loading-message">Downloading ZIP, rig and Gaussian data…</p>
+        <section id="sc-loading" class="ed-card ed-message-card" hidden>
+          <h1 id="sc-loading-title">Loading editor…</h1>
+          <p id="sc-loading-message">Checking admin session and avatar metadata…</p>
         </section>
 
-        <section id="ed-error" class="ed-card ed-message-card ed-message-error" hidden>
+        <section id="sc-error" class="ed-card ed-message-card ed-message-error" hidden>
           <h1>Could not load the editor</h1>
-          <p id="ed-error-message"></p>
+          <p id="sc-error-message"></p>
           <a class="ed-btn" href="./admin.html">Back to Studio</a>
         </section>
 
-        <section id="ed-app" class="ed-app" hidden>
+        <section id="sc-app" class="ed-app" hidden>
           <div class="ed-viewport-wrap">
-            <div id="ed-viewport" class="ed-viewport">
-              <canvas id="ed-canvas" aria-label="Editable 3D Gaussian splat preview"></canvas>
-              <div id="ed-brush-ring" class="ed-brush-ring" aria-hidden="true" hidden></div>
+            <div id="sc-viewport" class="ed-viewport">
+              <iframe id="sc-frame" class="sc-frame" title="Avatar scene preview"></iframe>
+              <div id="sc-preview-loading" class="sc-preview-overlay" hidden>
+                <span class="sc-spinner" aria-hidden="true"></span>
+                <span>Loading 3D avatar preview…</span>
+              </div>
+              <div id="sc-preview-error" class="sc-preview-overlay sc-preview-error" role="alert" hidden></div>
             </div>
             <div class="ed-viewport-foot">
-              <span id="ed-hint">Left-drag sculpt with the active brush · Right-drag orbit · Wheel zoom · Alt invert</span>
-              <span id="ed-stats">—</span>
+              <span id="sc-hint">Drag to orbit the preview · scroll to zoom</span>
+              <span id="sc-stats">—</span>
             </div>
-            <p id="ed-message" class="ed-message" role="status" aria-live="polite"></p>
+            <p id="sc-message" class="ed-message" role="status" aria-live="polite"></p>
           </div>
 
           <aside class="ed-sidebar">
             <section class="ed-panel">
-              <div class="ed-panel-head">
-                <h2>Brush tools</h2>
-                <span id="ed-active-tool" class="ed-tag">Orbit</span>
-              </div>
-              <div class="ed-tools" role="group" aria-label="Sculpt tools">
-                <button class="ed-tool is-active" type="button" data-tool="orbit" title="Orbit view (1)">Orbit</button>
-                <button class="ed-tool" type="button" data-tool="elevate" title="Elevate / lower surface (2)">Elevate</button>
-                <button class="ed-tool" type="button" data-tool="push" title="Push / pull surface (3)">Push</button>
-                <button class="ed-tool" type="button" data-tool="smooth" title="Smooth surface (4)">Smooth</button>
-                <button class="ed-tool" type="button" data-tool="flatten" title="Flatten surface (5)">Flatten</button>
-              </div>
-              <p id="ed-tool-help" class="ed-help">Left-drag (or one finger) to orbit · right-drag to orbit · wheel to zoom. Pick a brush to sculpt.</p>
-            </section>
-
-            <section class="ed-panel">
-              <h2>Brush settings</h2>
-              <label class="ed-slider"><span>Radius</span><input id="ed-radius" type="range" min="10" max="180" step="1" value="64" /><output id="ed-radius-out">64 px</output></label>
-              <label class="ed-slider"><span>Strength</span><input id="ed-strength" type="range" min="0.05" max="1" step="0.01" value="0.4" /><output id="ed-strength-out">40%</output></label>
-              <label class="ed-slider"><span>Depth reach</span><input id="ed-depth" type="range" min="0.015" max="0.2" step="0.005" value="0.06" /><output id="ed-depth-out">6.0 cm</output></label>
+              <h2>Editor</h2>
               <p class="ed-help">
-                Only the front surface within <strong>Depth reach</strong> of the nearest splat under the brush is edited.
-                <strong>Elevate</strong> raises along the outward surface direction — hold <kbd>Alt</kbd> to press inward.
-                <strong>Push</strong> pulls the surface across the view plane.
-                <strong>Smooth</strong> relaxes neighbouring splats.
-                <strong>Flatten</strong> pulls the patch toward its average plane.
+                Change the avatar's default background, lighting, position, size, orientation and voice here. The live
+                preview uses the lightweight lab renderer (no ZIP extraction or editable splat mesh); use
+                <strong>Edit avatar</strong> in the top bar for splat edits.
               </p>
             </section>
 
             <section class="ed-panel">
-              <h2>Rig-safe editing</h2>
+              <h2>Avatar voice (TTS)</h2>
+              <div class="ed-voice-row">
+                <label class="ed-voice-field">
+                  <span>Engine</span>
+                  <select id="sc-tts-engine" aria-label="TTS engine"></select>
+                </label>
+                <label class="ed-voice-field">
+                  <span>Voice</span>
+                  <select id="sc-tts-voice" aria-label="TTS voice"></select>
+                </label>
+              </div>
+              <div class="ed-voice-actions">
+                <button id="sc-tts-test" class="ed-btn ed-btn-small" type="button" disabled>Test voice</button>
+                <button id="sc-tts-refresh-voices" class="ed-btn ed-btn-small" type="button">Refresh cloned voices</button>
+              </div>
+              <p id="sc-tts-note" class="ed-help">Select an engine and voice, then use Test voice to hear it on the preview.</p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>PocketTTS cloned voices</h2>
+              <form id="sc-voice-form" class="ed-voice-form">
+                <div class="ed-voice-row">
+                  <label class="ed-voice-field">
+                    <span>Voice ID (slug)</span>
+                    <input id="sc-voice-id" type="text" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="my-cloned-voice" />
+                  </label>
+                  <label class="ed-voice-field">
+                    <span>Label</span>
+                    <input id="sc-voice-label" type="text" required placeholder="My cloned voice" />
+                  </label>
+                </div>
+                <label class="ed-voice-field">
+                  <span>PocketTTS voice-state (.safetensors)</span>
+                  <input id="sc-voice-file" type="file" accept=".safetensors,application/octet-stream" required />
+                </label>
+                <button id="sc-voice-submit" class="ed-btn ed-btn-primary ed-btn-small" type="submit">Upload voice</button>
+              </form>
               <p class="ed-help">
-                Edits move existing Gaussian offsets only: the 20,018 splat anchors, rig, ARKit blendshapes, animations and iris-occlusion metadata stay untouched. Editing the back of the head is not useful (one-shot head).
+                Upload a voice-state exported by <code>pocket-tts export-voice</code> (current format with
+                <code>transformer.layers.*.self_attn/cache</code> tensors). It appears under <strong>Cloned voices</strong>
+                above for PocketTTS avatars. Max 25 MB.
               </p>
+              <div id="sc-voice-list" class="sc-voice-list"></div>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Default background</h2>
+              <div id="sc-bg-tabs" class="ed-tabs" role="group" aria-label="Background mode">
+                <button class="ed-tab is-active" type="button" data-bg-mode="studio">Studio</button>
+                <button class="ed-tab" type="button" data-bg-mode="gradient">Gradient</button>
+                <button class="ed-tab" type="button" data-bg-mode="image">Image</button>
+              </div>
+              <div id="sc-bg-gradient" class="ed-subsection" hidden>
+                <div class="ed-swatches" role="group" aria-label="Gradient presets">
+                  <button class="ed-swatch" type="button" data-from="#0b1220" data-to="#1d4ed8" title="Midnight" aria-label="Midnight gradient" style="background: linear-gradient(135deg, #0b1220, #1d4ed8)"></button>
+                  <button class="ed-swatch" type="button" data-from="#052e2b" data-to="#0ea5e9" title="Aurora" aria-label="Aurora gradient" style="background: linear-gradient(135deg, #052e2b, #0ea5e9)"></button>
+                  <button class="ed-swatch" type="button" data-from="#3b0764" data-to="#f97316" title="Sunset" aria-label="Sunset gradient" style="background: linear-gradient(135deg, #3b0764, #f97316)"></button>
+                  <button class="ed-swatch" type="button" data-from="#4c0519" data-to="#fb7185" title="Blush" aria-label="Blush gradient" style="background: linear-gradient(135deg, #4c0519, #fb7185)"></button>
+                  <button class="ed-swatch" type="button" data-from="#0f172a" data-to="#64748b" title="Slate" aria-label="Slate gradient" style="background: linear-gradient(135deg, #0f172a, #64748b)"></button>
+                </div>
+                <div class="ed-colors">
+                  <label class="ed-color-field"><span>From</span><input id="sc-bg-from" type="color" value="#0b1220" /></label>
+                  <label class="ed-color-field"><span>To</span><input id="sc-bg-to" type="color" value="#1d4ed8" /></label>
+                </div>
+              </div>
+              <div id="sc-bg-image" class="ed-subsection" hidden>
+                <label class="ed-upload-btn">
+                  <input id="sc-bg-file" type="file" accept="image/*" hidden />
+                  <span>Choose image…</span>
+                </label>
+                <span id="sc-bg-file-name" class="ed-file-name">PNG, JPG or WebP · max 10 MB</span>
+                <button id="sc-bg-clear" class="ed-btn ed-btn-small" type="button" hidden>Remove image</button>
+                <div class="ed-ghost">
+                  <label class="ed-check">
+                    <input id="sc-bg-ghost-enabled" type="checkbox" />
+                    <span>
+                      <strong>Ghost edges</strong>
+                      <small>Fade the image edges to transparency like the avatar's Gaussian splat edge</small>
+                    </span>
+                  </label>
+                  <div id="sc-bg-ghost-controls" class="ed-ghost-controls" hidden>
+                    <label class="ed-mini-slider"><span>Radius</span><input id="sc-bg-ghost-radius" type="range" min="0" max="50" step="1" value="16" /><output id="sc-bg-ghost-radius-out">16%</output></label>
+                    <label class="ed-mini-slider"><span>Blur</span><input id="sc-bg-ghost-blur" type="range" min="0" max="30" step="1" value="10" /><output id="sc-bg-ghost-blur-out">10%</output></label>
+                    <label class="ed-mini-slider"><span>Margin</span><input id="sc-bg-ghost-margin" type="range" min="0" max="30" step="1" value="0" /><output id="sc-bg-ghost-margin-out">0%</output></label>
+                    <button id="sc-bg-ghost-reset" class="ed-btn ed-btn-small" type="button">Reset ghost edges</button>
+                    <p class="ed-help ed-ghost-help">Radius rounds the mask corners, Blur softens the inward alpha fade, and Margin insets the image from the frame. Percentages are relative to the smaller viewport side.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Default lighting</h2>
+              <div class="ed-light-row">
+                <div class="ed-swatches" role="group" aria-label="Light color presets">
+                  <button class="ed-swatch" type="button" data-light-color="#fff4e6" title="Warm" aria-label="Warm light" style="background:#fff4e6"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ffffff" title="Neutral" aria-label="Neutral light" style="background:#ffffff"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#dbeafe" title="Cool" aria-label="Cool light" style="background:#dbeafe"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ffb36b" title="Sunset" aria-label="Sunset light" style="background:#ffb36b"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#7fffe0" title="Teal" aria-label="Teal light" style="background:#7fffe0"></button>
+                  <button class="ed-swatch" type="button" data-light-color="#ff8ad8" title="Magenta" aria-label="Magenta light" style="background:#ff8ad8"></button>
+                </div>
+                <input id="sc-light-color" class="ed-color-input" type="color" value="#fff4e6" aria-label="Light color" />
+              </div>
+              <div class="ed-light-sliders">
+                <label class="ed-mini-slider"><span>Brightness</span><input id="sc-light-brightness" type="range" min="0.55" max="1.6" step="0.01" value="1" /><output id="sc-light-brightness-out">100%</output></label>
+                <label class="ed-mini-slider"><span>Intensity</span><input id="sc-light-intensity" type="range" min="0" max="1" step="0.01" value="0.28" /><output id="sc-light-intensity-out">28%</output></label>
+                <label class="ed-mini-slider"><span>X</span><input id="sc-light-x" type="range" min="0" max="100" step="1" value="32" /><output id="sc-light-x-out">32%</output></label>
+                <label class="ed-mini-slider"><span>Y</span><input id="sc-light-y" type="range" min="0" max="100" step="1" value="22" /><output id="sc-light-y-out">22%</output></label>
+                <label class="ed-mini-slider"><span>Z</span><input id="sc-light-z" type="range" min="0" max="100" step="1" value="68" /><output id="sc-light-z-out">68%</output></label>
+              </div>
+              <button id="sc-light-reset" class="ed-btn ed-btn-small" type="button">Reset lighting</button>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Avatar position, size &amp; orientation</h2>
+              <div class="ed-light-sliders">
+                <label class="ed-mini-slider"><span>Pos X</span><input id="sc-tr-x" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-x-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Pos Y</span><input id="sc-tr-y" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-y-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Pos Z</span><input id="sc-tr-z" type="range" min="-1" max="1" step="0.01" value="0" /><output id="sc-tr-z-out">0.00 m</output></label>
+                <label class="ed-mini-slider"><span>Size</span><input id="sc-tr-scale" type="range" min="0.3" max="2" step="0.01" value="1" /><output id="sc-tr-scale-out">100%</output></label>
+                <label class="ed-mini-slider"><span>Yaw</span><input id="sc-tr-yaw" type="range" min="-180" max="180" step="1" value="0" /><output id="sc-tr-yaw-out">0°</output></label>
+                <label class="ed-mini-slider"><span>Pitch</span><input id="sc-tr-pitch" type="range" min="-60" max="60" step="1" value="0" /><output id="sc-tr-pitch-out">0°</output></label>
+                <label class="ed-mini-slider"><span>Roll</span><input id="sc-tr-roll" type="range" min="-60" max="60" step="1" value="0" /><output id="sc-tr-roll-out">0°</output></label>
+              </div>
+              <button id="sc-tr-reset" class="ed-btn ed-btn-small" type="button">Reset transform</button>
               <p class="ed-help">
-                Background, lighting and avatar transform are edited in the <a href="./scene-editor.html">Scene Editor</a>.
+                Position offsets are in scene metres around the default framing. Size scales around the head centre and
+                orientation (yaw, pitch, roll) rotates the whole avatar around the head centre.
               </p>
-              <dl class="ed-facts">
-                <div><dt>Splats</dt><dd id="ed-fact-splats">—</dd></div>
-                <div><dt>Edited splats</dt><dd id="ed-fact-edited">0</dd></div>
-                <div><dt>Storage path</dt><dd id="ed-fact-path">—</dd></div>
-              </dl>
             </section>
           </aside>
         </section>

@@ -442,7 +442,7 @@ async function resolveAvatar(): Promise<void> {
   const requestedId = params.get('avatar');
   const previewUrl = EMBEDDED ? params.get('previewUrl') : null;
   if (previewUrl) {
-    // Admin scene editor: preview the exact row URL (including unpublished
+    // Admin Editor: preview the exact row URL (including unpublished
     // avatars) without requiring the avatar to be in the public manifest.
     const matched = requestedId
       ? manifest.avatars.find((item) => item.id === requestedId)
@@ -1332,7 +1332,7 @@ async function applyPresetBackgroundImage(): Promise<void> {
 }
 
 /**
- * Applies a live appearance preview from the admin scene editor (embedded
+ * Applies a live appearance preview from the admin Editor (embedded
  * iframe). Does not persist anything — only updates the current lab scene.
  */
 async function setSceneAppearance(

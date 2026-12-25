@@ -167,7 +167,7 @@ try {
   });
   page.on('requestfailed', (request) => failedRequests.push(`${request.url()} — ${request.failure()?.errorText ?? 'failed'}`));
 
-  await page.goto(`${origin}/editor.html?avatar=elf-me-01-refined-v2`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}/avatar-editor.html?avatar=elf-me-01-refined-v2`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__avatarEditor?.getState?.().loaded === true, null, { timeout: 30000 });
   const initial = await page.evaluate(() => window.__avatarEditor.getState());
   assert(initial.splats === 20018, `Expected 20,018 splats, got ${initial.splats}`);

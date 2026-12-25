@@ -86,8 +86,8 @@ if (!existsSync(join(out, 'editor.html'))) {
   console.error('[pages] dist/editor.html is missing.');
   process.exit(1);
 }
-if (!existsSync(join(out, 'scene-editor.html'))) {
-  console.error('[pages] dist/scene-editor.html is missing.');
+if (!existsSync(join(out, 'avatar-editor.html'))) {
+  console.error('[pages] dist/avatar-editor.html is missing.');
   process.exit(1);
 }
 if (!existsSync(join(out, 'avatars', 'manifest.json'))) {

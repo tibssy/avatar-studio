@@ -146,7 +146,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'scene-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -544,26 +544,41 @@ try {
     { timeout: 15000 },
   );
   const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
-  assert(editLinks >= 1, 'Admin dashboard should link each avatar to the avatar sculpt editor.');
-  const sceneLinks = await adminAppPage.locator('a[href^="./scene-editor.html?avatar="]').count();
-  assert(sceneLinks >= 1, 'Admin dashboard should link each avatar to the scene editor.');
+  assert(editLinks === 1, `Admin dashboard should show one Editor link per avatar card, got ${editLinks}.`);
+  const oldSceneLinks = await adminAppPage.locator('a[href^="./scene-editor.html?avatar="]').count();
+  const oldEditorLinks = await adminAppPage.locator('a[href^="./avatar-editor.html?avatar="]').count();
+  assert(
+    oldSceneLinks === 0 && oldEditorLinks === 0,
+    `Admin cards should only link to the renamed Editor: ${oldSceneLinks}, ${oldEditorLinks}`,
+  );
   const cardInfo = await adminAppPage.evaluate(() => ({
     cards: document.querySelectorAll('.admin-avatar-card').length,
     thumbSrc: document.querySelector('.admin-card-thumb img')?.getAttribute('src') ?? '',
+    thumbCrossOrigin: document.querySelector('.admin-card-thumb img')?.getAttribute('crossorigin') ?? '',
     favoriteButtons: document.querySelectorAll('button[data-action="favorite"]').length,
     defaultButtons: document.querySelectorAll('button[data-action="default"]').length,
+    cardSelects: document.querySelectorAll('.admin-avatar-card select').length,
+    hasVoiceForm: Boolean(document.getElementById('admin-voice-form')),
     nameValue: document.querySelector('.admin-name-input')?.value ?? '',
   }));
-  assert(cardInfo.cards === 1 && cardInfo.favoriteButtons === 1 && cardInfo.defaultButtons === 1, `Admin card controls missing: ${JSON.stringify(cardInfo)}`);
-  assert(cardInfo.thumbSrc.includes('favicon.svg') && cardInfo.nameValue === 'Elf me 01', `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`);
+  assert(
+    cardInfo.cards === 1 &&
+      cardInfo.favoriteButtons === 1 &&
+      cardInfo.defaultButtons === 0 &&
+      cardInfo.cardSelects === 0 &&
+      !cardInfo.hasVoiceForm,
+    `Admin card controls mismatch: ${JSON.stringify(cardInfo)}`,
+  );
+  assert(
+    cardInfo.thumbSrc.includes('favicon.svg') &&
+      cardInfo.thumbCrossOrigin === 'anonymous' &&
+      cardInfo.nameValue === 'Elf me 01',
+    `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`,
+  );
 
   await adminAppPage.click('button[data-action="favorite"]');
   await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-favorite'), null, { timeout: 5000 });
   assert(adminPatches.some((patch) => patch.body.is_favorite === true), `Favorite PATCH missing: ${JSON.stringify(adminPatches)}`);
-
-  await adminAppPage.click('button[data-action="default"]');
-  await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-default'), null, { timeout: 5000 });
-  assert(defaultCalls.length === 1 && defaultCalls[0].avatar_id === 'elf-me-01-refined', `Default RPC missing: ${JSON.stringify(defaultCalls)}`);
 
   const nameInput = adminAppPage.locator('.admin-name-input');
   await nameInput.fill('Elf Renamed');
@@ -574,10 +589,12 @@ try {
     { timeout: 5000 },
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
-  const cardSelects = await adminAppPage.locator('.admin-avatar-card select').count();
-  assert(cardSelects === 0, `TTS selectors should live in the Scene editor, not avatar cards (found ${cardSelects}).`);
 
-  // Upload a cloned PocketTTS voice-state safetensors.
+  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
+  await adminAppPage.close();
+
+  // Editor: renamed scene editor at /editor.html owns background/lighting/voice,
+  // cloned voice uploads, the avatar editor link and set-default action.
   const voiceHeader = {};
   for (let layer = 0; layer < 6; layer += 1) {
     voiceHeader[`transformer.layers.${layer}.self_attn/cache`] = {
@@ -592,45 +609,20 @@ try {
   const voiceFixture = Buffer.concat([voicePrefix, voiceHeaderBytes, Buffer.alloc(6 * 8192)]);
   const voiceFixturePath = join(artifactsDir, 'cloned-voice-test.safetensors');
   writeFileSync(voiceFixturePath, voiceFixture);
-  await adminAppPage.fill('#admin-voice-id', 'cloned-test');
-  await adminAppPage.fill('#admin-voice-label', 'Cloned Test');
-  await adminAppPage.setInputFiles('#admin-voice-file', voiceFixturePath);
-  await adminAppPage.click('#admin-voice-submit');
-  await adminAppPage.waitForFunction(
-    () => /Saved cloned PocketTTS voice/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 10000 },
-  );
-  assert(
-    uploadedVoices.some((upload) => upload.method === 'POST' && upload.path.includes('pocket-voices/cloned-test.safetensors')),
-    `Cloned voice safetensors was not uploaded: ${JSON.stringify(uploadedVoices.map((item) => ({ path: item.path, method: item.method })))}`,
-  );
-  assert(
-    adminPocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
-    `Cloned voice row was not saved: ${JSON.stringify(adminPocketVoices)}`,
-  );
-  await adminAppPage.waitForFunction(
-    () => document.querySelector('.admin-voice-list')?.textContent?.includes('Cloned Test') === true,
-    null,
-    { timeout: 5000 },
-  );
-  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
 
-  // Scene editor: loads background/lighting metadata only and previews the
-  // avatar through the embedded lab renderer (no editable splat extraction).
   adminRows = adminRows.map((row) => ({ ...row, published: false }));
   const scenePage = await adminContext.newPage();
-  scenePage.on('pageerror', (error) => pageErrors.push(`[scene-editor] ${error.message}`));
+  scenePage.on('pageerror', (error) => pageErrors.push(`[editor] ${error.message}`));
   scenePage.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(`[scene-editor] ${message.text()}`);
+    if (message.type() === 'error') consoleErrors.push(`[editor] ${message.text()}`);
   });
   scenePage.on('requestfailed', (request) =>
-    failedRequests.push(`[scene-editor] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    failedRequests.push(`[editor] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
   );
   scenePage.on('response', (response) => {
-    if (response.status() >= 400) badResponses.push(`[scene-editor] ${response.status()} ${response.url()}`);
+    if (response.status() >= 400) badResponses.push(`[editor] ${response.status()} ${response.url()}`);
   });
-  await scenePage.goto(`${origin}${BASE}scene-editor.html?avatar=elf-me-01-refined`, {
+  await scenePage.goto(`${origin}${BASE}editor.html?avatar=elf-me-01-refined`, {
     waitUntil: 'domcontentloaded',
   });
   await scenePage.waitForFunction(
@@ -644,13 +636,52 @@ try {
       sceneReady.previewBackground?.mode === 'studio' &&
       sceneReady.previewLighting?.shaderLighting === true &&
       sceneReady.avatarId === 'elf-me-01-refined',
-    `Scene editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
+    `Editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
   );
   assert(
-    sceneReady.ttsEngine === 'pocket' &&
-      sceneReady.ttsVoice === 'alba' &&
-      sceneReady.pocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
-    `Scene editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba',
+    `Editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+  );
+  const editorShellState = await scenePage.evaluate(() => ({
+    editAvatarHref: document.getElementById('sc-avatar-edit-link')?.getAttribute('href') ?? '',
+    editAvatarHidden: document.getElementById('sc-avatar-edit-link')?.hidden ?? true,
+    setDefaultDisabled: document.getElementById('sc-set-default')?.disabled ?? true,
+    setDefaultText: document.getElementById('sc-set-default')?.textContent ?? '',
+    hasVoiceForm: Boolean(document.getElementById('sc-voice-form')),
+    voiceListText: document.getElementById('sc-voice-list')?.textContent ?? '',
+  }));
+  assert(
+    editorShellState.editAvatarHref === './avatar-editor.html?avatar=elf-me-01-refined' &&
+      editorShellState.editAvatarHidden === false &&
+      editorShellState.setDefaultDisabled === false &&
+      /Set as default/.test(editorShellState.setDefaultText) &&
+      editorShellState.hasVoiceForm &&
+      /No cloned PocketTTS voices/.test(editorShellState.voiceListText),
+    `Editor header/sidebar state mismatch: ${JSON.stringify(editorShellState)}`,
+  );
+
+  // Upload a cloned PocketTTS voice-state safetensors from the Editor sidebar.
+  await scenePage.fill('#sc-voice-id', 'cloned-test');
+  await scenePage.fill('#sc-voice-label', 'Cloned Test');
+  await scenePage.setInputFiles('#sc-voice-file', voiceFixturePath);
+  await scenePage.click('#sc-voice-submit');
+  await scenePage.waitForFunction(
+    () => /Saved cloned PocketTTS voice/.test(document.getElementById('sc-message')?.textContent ?? ''),
+    null,
+    { timeout: 10000 },
+  );
+  assert(
+    uploadedVoices.some((upload) => upload.method === 'POST' && upload.path.includes('pocket-voices/cloned-test.safetensors')),
+    `Cloned voice safetensors was not uploaded: ${JSON.stringify(uploadedVoices.map((item) => ({ path: item.path, method: item.method })))}`,
+  );
+  assert(
+    adminPocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
+    `Cloned voice row was not saved: ${JSON.stringify(adminPocketVoices)}`,
+  );
+  await scenePage.waitForFunction(
+    () => document.getElementById('sc-voice-list')?.textContent?.includes('Cloned Test') === true,
+    null,
+    { timeout: 5000 },
   );
   const sceneTtsState = await scenePage.evaluate(() => {
     const engine = document.getElementById('sc-tts-engine');
@@ -670,8 +701,21 @@ try {
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
-    `Scene editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
+    `Editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
   );
+
+  // Set default lives in the Editor now.
+  await scenePage.click('#sc-set-default');
+  await scenePage.waitForFunction(
+    () => /is now the default avatar/.test(window.__sceneEditor?.getState().message ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    defaultCalls.length === 1 && defaultCalls[0].avatar_id === 'elf-me-01-refined',
+    `Editor default RPC missing: ${JSON.stringify(defaultCalls)}`,
+  );
+  assert(await scenePage.locator('#sc-set-default').isDisabled(), 'Default button should disable after the avatar becomes default.');
   await scenePage.selectOption('#sc-tts-engine', 'phonon');
   const phononOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
     (options) => options.map((option) => option.value),
