@@ -72,11 +72,13 @@ Each avatar can select a **MediaPipe TTS engine and voice** from Avatar Studio:
 | **Kokoro-82M** | MediaPipe WebGPU/CPU | 54 voices across 9 languages (`am_michael` default) |
 | **Off** | — | procedural silent mouth motion |
 
-MediaPipe TTS streams 24 kHz PCM chunks as they are synthesized; the lab schedules them gaplessly on
-Web Audio and drives the avatar's non-native (audio-envelope) mouth animation. Per-avatar
-`tts: { engine, voice }` settings come from the Supabase manifest; local dev without a Studio setting
-falls back to `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|phonon|kokoro|off` and `?voice=`
-override for testing.
+MediaPipe TTS runs its WASM model and streaming synthesis in a dedicated Worker
+(`src/lib/mediapipe/mediapipeWorker.ts`) so the main thread stays free for the 60 fps avatar
+animation; the lab schedules the returned 24 kHz PCM chunks gaplessly on Web Audio and drives the
+avatar's non-native (audio-envelope) mouth animation. Per-avatar `tts: { engine, voice }` settings
+come from the Supabase manifest; local dev without a Studio setting falls back to
+`VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|phonon|kokoro|off` and `?voice=` override for
+testing.
 
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
 format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in Avatar Studio →
@@ -289,7 +291,8 @@ src/
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/editor/scene editor
   lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
-  lib/mediapipeTts.ts          MediaPipe TTS client (Kokoro-82M / Phonon-31M / PocketTTS-100M), chunk scheduler + envelope mouth
+  lib/mediapipeTts.ts          MediaPipe TTS main-thread player (Kokoro-82M / Phonon-31M / PocketTTS-100M), chunk scheduler + envelope mouth
+  lib/mediapipe/               MediaPipe TTS module Worker (model/WASM load + streaming synthesis off main thread)
   lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
   lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio

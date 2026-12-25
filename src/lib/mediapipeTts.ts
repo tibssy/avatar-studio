@@ -1,9 +1,10 @@
 /**
  * Browser client for the official MediaPipe Tasks Text-to-Speech task.
  *
- * MediaPipe returns streamed 24 kHz PCM chunks plus optional word timestamps,
- * but no native phoneme durations. The main thread schedules these chunks on
- * Web Audio and drives the avatar's audio-envelope mouth animation.
+ * The WASM model and streaming synthesis run in a dedicated Worker so lip-sync
+ * animation and controls stay smooth while PocketTTS/Phonon/Kokoro produce
+ * audio. The main thread only schedules streamed 24 kHz PCM chunks on Web Audio
+ * and drives the avatar's non-native (audio-envelope) mouth animation.
  */
 export interface TtsMouthShape {
   jawOpen: number;
@@ -36,32 +37,11 @@ export interface MediaPipeSpeakOptions {
   onProgress?: (progress: MediaPipeProgress) => void;
 }
 
-const MODELS: Record<MediaPipeModel, { file: string; bytes: number; label: string }> = {
-  kokoro: {
-    file: 'kokoro_int8_gpu_fp16.litertlm',
-    bytes: 294_750_530,
-    label: 'Kokoro-82M',
-  },
-  phonon: {
-    file: 'phonon_int8.litertlm',
-    bytes: 87_205_888,
-    label: 'Phonon-31M',
-  },
-  pocket: {
-    file: 'pocket_tts_en_int8.litertlm',
-    bytes: 162_766_856,
-    label: 'PocketTTS-100M',
-  },
+const MODEL_LABELS: Record<MediaPipeModel, string> = {
+  kokoro: 'Kokoro-82M',
+  phonon: 'Phonon-31M',
+  pocket: 'PocketTTS-100M',
 };
-
-const MODEL_BASE = (
-  (import.meta.env.VITE_MEDIAPIPE_MODEL_BASE as string | undefined) ?? '/__local-models/mediapipe-tts/'
-).replace(/\/?$/, '/');
-const appBase = import.meta.env.BASE_URL.endsWith('/') ? import.meta.env.BASE_URL : `${import.meta.env.BASE_URL}/`;
-const WASM_BASE = (
-  (import.meta.env.VITE_MEDIAPIPE_WASM_BASE as string | undefined) ??
-  new URL(`${appBase}mediapipe/audio/`, window.location.href).href
-).replace(/\/?$/, '/');
 
 export const EMPTY_MOUTH: TtsMouthShape = {
   jawOpen: 0,
@@ -83,29 +63,7 @@ interface MediaPipeTtsChunk {
   sampleRateHz?: number;
   chunkIndex?: number;
   isFinal?: boolean;
-  wordTimestamps?: Array<{
-    word: string;
-    startSec: number;
-    endSec: number;
-    startChar?: number;
-    endChar?: number;
-  }>;
-}
-
-interface MediaPipeTtsStreamLike extends AsyncIterable<MediaPipeTtsChunk> {
-  cancel?: () => void;
-  close?: () => void;
-}
-
-interface MediaPipeTtsLike {
-  synthesizeStream(
-    text: string,
-    options?: { voiceId?: string; locale?: string },
-    finishInput?: boolean,
-  ): Promise<MediaPipeTtsStreamLike>;
-  listVoices?: () => Promise<Array<Record<string, unknown>>>;
-  cancel?: () => void;
-  close(): void;
+  wordTimestamps?: unknown[];
 }
 
 interface PlaybackSegment {
@@ -134,21 +92,27 @@ interface LoadMetrics {
   downloadMs?: number;
   engineInitMs?: number;
   totalLoadMs?: number;
+  [key: string]: number | undefined;
+}
+
+interface WorkerDoneMetrics {
+  synthTotalMs: number;
+  firstChunkMs?: number;
+  chunks: number;
+  wordTimestampCount: number;
+  audioSeconds: number;
+  backend: string;
+  model: MediaPipeModel;
+  loadMetrics?: LoadMetrics;
+}
+
+interface PendingGenerate {
+  onChunk: (chunk: MediaPipeTtsChunk) => void;
+  resolve: (metrics: WorkerDoneMetrics) => void;
+  reject: (error: Error) => void;
 }
 
 const clamp01 = (value: number): number => Math.min(1, Math.max(0, value));
-
-const yieldToRender = (): Promise<void> =>
-  new Promise((resolve) => {
-    // MediaPipe resolves many streamed CPU chunks in a microtask chain, which
-    // can starve painting even though audio is already scheduled. Yield once
-    // per chunk so the avatar and status keep rendering during synthesis.
-    if (typeof requestAnimationFrame === 'function' && !document.hidden) {
-      requestAnimationFrame(() => resolve());
-    } else {
-      setTimeout(resolve, 0);
-    }
-  });
 
 export function buildEnvelope(samples: Float32Array, sampleRate: number): { envelope: Float32Array; step: number } {
   const step = Math.max(0.005, 320 / Math.max(8000, sampleRate));
@@ -173,7 +137,7 @@ export function mouthFromEnvelope(level: number, time: number, seed: number): Tt
   if (level <= 0.03) return { ...EMPTY_MOUTH };
   // No native phonemes are exposed by MediaPipe TTS, so vary the mouth shape
   // deterministically at syllable rate while the audio envelope drives jaw
-  // opening. This keeps the trial visibly lip-synced without claiming exact
+  // opening. This keeps lip sync visibly active without claiming exact
   // phoneme alignment.
   const cycle = (time * 4.6 + seed * 0.37) % 3;
   const round = cycle < 0.75 ? 0 : cycle < 1.5 ? 1.25 : cycle < 2.2 ? 0.55 : 1.6;
@@ -194,63 +158,11 @@ export function mouthFromEnvelope(level: number, time: number, seed: number): Tt
   };
 }
 
-async function hasHardwareWebGpu(): Promise<boolean> {
-  try {
-    const gpu = (navigator as Navigator & { gpu?: GPU }).gpu;
-    if (!gpu) return false;
-    const adapter = await gpu.requestAdapter();
-    if (!adapter) return false;
-    const info = adapter.info as GPUAdapterInfo & { isFallbackAdapter?: boolean };
-    return !info?.isFallbackAdapter;
-  } catch {
-    return false;
-  }
-}
-
-async function fetchModelBytes(
-  model: MediaPipeModel,
-  progress: (loaded: number, total: number) => void,
-): Promise<Uint8Array> {
-  const spec = MODELS[model];
-  const url = new URL(MODEL_BASE + spec.file, window.location.href).href;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch MediaPipe ${spec.file}: HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length') || spec.bytes);
-  if (!res.body) {
-    const buffer = await res.arrayBuffer();
-    progress(buffer.byteLength, total);
-    return new Uint8Array(buffer);
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  let lastAt = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    received += value.length;
-    const now = performance.now();
-    if (now - lastAt > 80) {
-      lastAt = now;
-      progress(received, total);
-    }
-  }
-  progress(received, total);
-  const out = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 export class MediaPipePlayer {
   onStart?: () => void;
   onEnd?: () => void;
 
-  private tts: MediaPipeTtsLike | null = null;
+  private worker: Worker | null = null;
   private context: AudioContext | null = null;
   private sources: AudioBufferSourceNode[] = [];
   private lastSource: AudioBufferSourceNode | null = null;
@@ -262,11 +174,13 @@ export class MediaPipePlayer {
   private generation = 0;
   private ready = false;
   private loading: Promise<void> | null = null;
+  private loadWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
   private backend = 'cpu';
   private model: MediaPipeModel;
   private progressListener: ((progress: MediaPipeProgress) => void) | null = null;
-  private activeStream: MediaPipeTtsStreamLike | null = null;
-  private voices: Array<Record<string, unknown>> = [];
+  private pendingGenerate = new Map<number, PendingGenerate>();
+  private nextRequestId = 1;
+  private voiceIds: string[] = [];
   private lastAudioParts: Float32Array[] = [];
   private lastAudioCombined: Float32Array | null = null;
   private lastSampleRate = 24000;
@@ -293,7 +207,7 @@ export class MediaPipePlayer {
   }
 
   getModelLabel(): string {
-    return MODELS[this.model].label;
+    return MODEL_LABELS[this.model];
   }
 
   private ensureContext(): AudioContext {
@@ -305,6 +219,99 @@ export class MediaPipePlayer {
       this.context = new Ctor({ sampleRate: 24000 });
     }
     return this.context;
+  }
+
+  private ensureWorker(): Worker {
+    if (!this.worker) {
+      this.worker = new Worker(new URL('./mediapipe/mediapipeWorker.ts', import.meta.url), { type: 'module' });
+      this.worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        this.handleWorkerMessage(event.data);
+      };
+      this.worker.onerror = (event) => {
+        const error = new Error(event.message || 'MediaPipe TTS worker crashed.');
+        const waiter = this.loadWaiter;
+        this.loadWaiter = null;
+        this.loading = null;
+        waiter?.reject(error);
+        for (const pending of this.pendingGenerate.values()) pending.reject(error);
+        this.pendingGenerate.clear();
+      };
+    }
+    return this.worker;
+  }
+
+  private handleWorkerMessage(message: Record<string, unknown>): void {
+    const type = message.type as string;
+    if (type === 'progress') {
+      this.progressListener?.({
+        phase: 'download',
+        loaded: Number(message.loaded),
+        total: Number(message.total),
+      });
+      return;
+    }
+    if (type === 'status') {
+      const phase = String(message.phase) === 'download' ? 'download' : 'loading';
+      this.progressListener?.({
+        phase,
+        text: typeof message.text === 'string' ? message.text : undefined,
+      });
+      return;
+    }
+    if (type === 'ready') {
+      this.ready = true;
+      this.loading = null;
+      this.backend = String(message.backend ?? 'cpu');
+      if (typeof message.model === 'string' && message.model in MODEL_LABELS) {
+        this.model = message.model as MediaPipeModel;
+      }
+      if (Array.isArray(message.voiceIds)) {
+        this.voiceIds = message.voiceIds.map((voice) => String(voice));
+      }
+      this.loadMetrics = (message.loadMs as LoadMetrics | undefined) ?? {};
+      const waiter = this.loadWaiter;
+      this.loadWaiter = null;
+      waiter?.resolve();
+      return;
+    }
+    if (type === 'chunk') {
+      const id = Number(message.id);
+      const pending = this.pendingGenerate.get(id);
+      if (!pending) return;
+      const wordTimestampCount = Number(message.wordTimestampCount ?? 0);
+      pending.onChunk({
+        samples: message.audio as Float32Array,
+        sampleRateHz: Number(message.sampleRateHz ?? 24000),
+        chunkIndex: Number(message.chunkIndex ?? 0),
+        isFinal: Boolean(message.isFinal),
+        wordTimestamps: Array.from({ length: wordTimestampCount }),
+      });
+      return;
+    }
+    if (type === 'done') {
+      const id = Number(message.id);
+      const pending = this.pendingGenerate.get(id);
+      if (!pending) return;
+      this.pendingGenerate.delete(id);
+      pending.resolve(message.metrics as WorkerDoneMetrics);
+      return;
+    }
+    if (type === 'error') {
+      const error = new Error(String(message.message ?? 'MediaPipe TTS worker error.'));
+      if (message.requestType === 'load' || message.id === undefined) {
+        const waiter = this.loadWaiter;
+        this.loadWaiter = null;
+        this.loading = null;
+        this.ready = false;
+        waiter?.reject(error);
+        return;
+      }
+      const pending = this.pendingGenerate.get(Number(message.id));
+      if (pending) {
+        this.pendingGenerate.delete(Number(message.id));
+        pending.reject(error);
+      }
+    }
   }
 
   private emitProgress(progress: MediaPipeProgress): void {
@@ -319,72 +326,15 @@ export class MediaPipePlayer {
     if (this.ready) return;
     if (this.loading) return this.loading;
     this.loading = (async () => {
-      const startedAt = performance.now();
-      const metrics: LoadMetrics = {};
-      const spec = MODELS[this.model];
-      this.emitProgress({ phase: 'loading', text: `loading MediaPipe runtime…` });
-      const importStart = performance.now();
-      const pkg = await import('@mediapipe/tasks-audio');
-      metrics.moduleImportMs = Math.round(performance.now() - importStart);
-      const filesetStart = performance.now();
-      const wasmFileset = await pkg.FilesetResolver.forAudioTasks(
-        new URL(WASM_BASE, window.location.href).href,
-      );
-      metrics.filesetMs = Math.round(performance.now() - filesetStart);
-
-      this.emitProgress({ phase: 'download', loaded: 0, total: spec.bytes, text: `loading ${spec.label} bundle…` });
-      const downloadStart = performance.now();
-      let lastProgressAt = 0;
-      const bytes = await fetchModelBytes(this.model, (loaded, total) => {
-        const now = performance.now();
-        if (now - lastProgressAt < 80 && loaded < total) return;
-        lastProgressAt = now;
-        this.emitProgress({ phase: 'download', loaded, total });
+      const worker = this.ensureWorker();
+      await new Promise<void>((resolve, reject) => {
+        this.loadWaiter = { resolve, reject };
+        worker.postMessage({
+          type: 'load',
+          model: this.model,
+          delegate: delegate === 'auto' ? this.requestedDelegate : delegate,
+        });
       });
-      metrics.downloadMs = Math.round(performance.now() - downloadStart);
-      this.emitProgress({ phase: 'loading', text: `initializing MediaPipe ${spec.label}…` });
-      const tryCreate = async (backend: 'gpu' | 'cpu'): Promise<MediaPipeTtsLike> => {
-        const delegateName: 'GPU' | 'CPU' = backend === 'gpu' ? 'GPU' : 'CPU';
-        const options = {
-          baseOptions: {
-            modelAssetBuffer: bytes,
-            delegate: delegateName,
-          },
-          ...(this.requestedVoice ? { defaultVoiceId: this.requestedVoice } : {}),
-        };
-        return (await pkg.TextToSpeech.createFromOptions(wasmFileset, options)) as unknown as MediaPipeTtsLike;
-      };
-
-      const requested = delegate ?? this.requestedDelegate;
-      const supportsGpu = this.model === 'kokoro';
-      let backend: 'gpu' | 'cpu';
-      if (requested === 'cpu') {
-        backend = 'cpu';
-      } else if (requested === 'gpu') {
-        backend = 'gpu';
-      } else {
-        // PocketTTS and Phonon only support the CPU delegate.
-        backend = supportsGpu && (await hasHardwareWebGpu()) ? 'gpu' : 'cpu';
-      }
-      const initStart = performance.now();
-      try {
-        this.tts = await tryCreate(backend);
-      } catch (error) {
-        if (backend !== 'gpu') throw error;
-        console.warn('[mediapipe] GPU TextToSpeech init failed; retrying on CPU.', error);
-        backend = 'cpu';
-        this.tts = await tryCreate('cpu');
-      }
-      metrics.engineInitMs = Math.round(performance.now() - initStart);
-      metrics.totalLoadMs = Math.round(performance.now() - startedAt);
-      this.backend = backend;
-      this.loadMetrics = metrics;
-      this.ready = true;
-      try {
-        this.voices = (await this.tts.listVoices?.()) ?? [];
-      } catch {
-        this.voices = [];
-      }
     })();
     try {
       await this.loading;
@@ -392,7 +342,6 @@ export class MediaPipePlayer {
     } catch (error) {
       this.loading = null;
       this.ready = false;
-      this.tts = null;
       throw error;
     }
   }
@@ -491,71 +440,45 @@ export class MediaPipePlayer {
       if (audioContext.state === 'suspended') await audioContext.resume();
       if (token !== this.generation) return;
       this.resetDebug(voice);
-      const tts = this.tts;
-      if (!tts) throw new Error('MediaPipe TextToSpeech is not ready.');
       this.emitProgress({ phase: 'synthesize', text: 'rendering speech…' });
       this.speakMetrics = {
         readyAtMs: Math.round(performance.now() - clickAt),
         backend: this.backend,
         model: this.model,
       };
-      const synthStartTime = performance.now();
-      let synthStart = synthStartTime;
-      let stream: MediaPipeTtsStreamLike;
-      try {
-        stream = await tts.synthesizeStream(
+      const synthStart = performance.now();
+      const doneMetrics = await new Promise<WorkerDoneMetrics>((resolve, reject) => {
+        const worker = this.ensureWorker();
+        const id = this.nextRequestId++;
+        this.pendingGenerate.set(id, {
+          onChunk: (chunk) => {
+            if (token !== this.generation) return;
+            this.handleChunk(chunk, audioContext, token, synthStart);
+          },
+          resolve,
+          reject,
+        });
+        worker.postMessage({
+          type: 'generate',
+          id,
           text,
-          voice ? { voiceId: voice } : undefined,
-          true,
-        );
-      } catch (error) {
-        // A model/voice combination can fail at synthesis time on a GPU that
-        // could still initialize; retry once on CPU if auto selected GPU.
-        if (this.backend !== 'gpu' || options.delegate === 'gpu') throw error;
-        console.warn('[mediapipe] GPU synthesis failed; retrying on CPU.', error);
-        this.closeEngine();
-        this.backend = 'cpu';
-        await this.ensureLoaded('cpu', options.onProgress);
-        if (token !== this.generation) return;
-        const fallbackTts = this.tts;
-        if (!fallbackTts) throw error;
-        stream = await fallbackTts.synthesizeStream(text, voice ? { voiceId: voice } : undefined, true);
-        synthStart = performance.now();
-      }
-      this.activeStream = stream;
-      let chunks = 0;
-      let firstChunkMs: number | undefined;
-      let wordTimestampCount = 0;
-      for await (const chunk of stream) {
-        if (token !== this.generation) {
-          try {
-            stream.cancel?.();
-          } catch {
-            // Already cancelled.
-          }
-          return;
-        }
-        if (chunks === 0) firstChunkMs = Math.round(performance.now() - synthStart);
-        if (Array.isArray(chunk.wordTimestamps)) wordTimestampCount += chunk.wordTimestamps.length;
-        chunks += 1;
-        this.handleChunk(chunk, audioContext, token, synthStart);
-        await yieldToRender();
-        if (token !== this.generation) return;
-      }
+          voice: voice || undefined,
+        });
+      });
       if (token !== this.generation) return;
+      if (doneMetrics.chunks === 0) throw new Error('MediaPipe TextToSpeech produced no audio chunks.');
       this.speakMetrics = {
         ...this.speakMetrics,
-        synthTotalMs: Math.round(performance.now() - synthStart),
-        firstChunkMs,
-        chunks,
-        wordTimestampCount,
-        audioSeconds: this.lastChunkMetrics.reduce((sum, item) => sum + item.audioSeconds, 0),
+        synthTotalMs: doneMetrics.synthTotalMs,
+        firstChunkMs: doneMetrics.firstChunkMs,
+        chunks: doneMetrics.chunks,
+        wordTimestampCount: doneMetrics.wordTimestampCount,
+        audioSeconds: doneMetrics.audioSeconds,
         chunkMetrics: this.lastChunkMetrics,
         loadMetrics: this.loadMetrics,
       };
-      if (chunks === 0) throw new Error('MediaPipe TextToSpeech produced no audio chunks.');
       if (!this.active) {
-        // Very short utterance finished before we returned.
+        // Very short utterance finished before generation completion landed.
         this.onEnd?.();
       }
     } catch (error) {
@@ -593,33 +516,12 @@ export class MediaPipePlayer {
     }
   }
 
-  private closeEngine(): void {
-    try {
-      this.activeStream?.cancel?.();
-    } catch {
-      // Already cancelled.
-    }
-    this.activeStream = null;
-    try {
-      this.tts?.close();
-    } catch {
-      // Already closed.
-    }
-    this.tts = null;
-    this.ready = false;
-    this.loading = null;
-  }
-
   stop(): void {
     this.generation += 1;
     this.progressListener = null;
-    try {
-      this.activeStream?.cancel?.();
-    } catch {
-      // Already cancelled.
-    }
-    this.activeStream = null;
-    this.tts?.cancel?.();
+    for (const pending of this.pendingGenerate.values()) pending.reject(new Error('MediaPipe request cancelled.'));
+    this.pendingGenerate.clear();
+    this.worker?.postMessage({ type: 'cancel' });
     this.stopSource();
   }
 
@@ -631,8 +533,7 @@ export class MediaPipePlayer {
     if (!segment) return { ...EMPTY_MOUTH };
     const local = time - segment.startAt;
     const frame = Math.min(segment.envelope.length - 1, Math.max(0, Math.floor(local / segment.envelopeStep)));
-    const level = segment.envelope[frame] ?? 0;
-    return mouthFromEnvelope(level, local, segment.seed);
+    return mouthFromEnvelope(segment.envelope[frame] ?? 0, local, segment.seed);
   }
 
   getDebugState(): Record<string, unknown> {
@@ -641,10 +542,10 @@ export class MediaPipePlayer {
     return {
       ready: this.ready,
       loading: Boolean(this.loading) && !this.ready,
-      engine: 'mediapipe-tasks-audio',
+      engine: 'mediapipe-tasks-audio-worker',
       backend: this.backend,
       model: this.model,
-      modelLabel: MODELS[this.model].label,
+      modelLabel: MODEL_LABELS[this.model],
       voice: this.lastVoice,
       active: this.active,
       time,
@@ -657,8 +558,8 @@ export class MediaPipePlayer {
       },
       chunks: this.lastChunkMetrics,
       sampleRate: this.lastSampleRate,
-      voices: this.voices.length,
-      voiceIds: this.voices.map((voice) => voice.voiceId ?? voice.id ?? voice.name ?? null),
+      voices: this.voiceIds.length,
+      voiceIds: this.voiceIds,
     };
   }
 
@@ -682,10 +583,13 @@ export class MediaPipePlayer {
 
   dispose(): void {
     this.stop();
-    this.closeEngine();
+    this.worker?.terminate();
+    this.worker = null;
     this.loading = null;
+    this.loadWaiter = null;
     this.loadMetrics = {};
-    this.voices = [];
+    this.voiceIds = [];
+    this.pendingGenerate.clear();
     if (this.context) {
       void this.context.close().catch(() => {});
       this.context = null;
