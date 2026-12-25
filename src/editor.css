@@ -396,6 +396,21 @@ a:hover {
   text-align: right;
 }
 
+.ed-slider input[type='range']:disabled {
+  opacity: 0.45;
+}
+
+.ed-scale-labels {
+  display: flex;
+  justify-content: space-between;
+  margin: -3px 0 0;
+  padding: 0 2px;
+  color: var(--muted);
+  font-size: 0.6rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .ed-facts {
   display: grid;
   gap: 6px;

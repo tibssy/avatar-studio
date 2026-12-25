@@ -60,11 +60,27 @@ interface StrokeState {
   pushSelection: Selection | null;
 }
 
+interface HistorySnapshot {
+  centers: Float32Array;
+  faceWidth: number;
+}
+
+interface FaceWidthGesture {
+  startCenters: Float32Array;
+  startWidth: number;
+}
+
 const HEAD_CENTER = new THREE.Vector3(0, 1.67, 0);
 const MAX_UNDO = 24;
 const PREVIEW_LIGHT_INTENSITY = 0.28;
 const ELEVATE_SPEED = 0.11; // metres/second at strength 1 and brush centre
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
+const FACE_WIDTH_MIN = 0.8;
+const FACE_WIDTH_MAX = 1.2;
+const FACE_WIDTH_Y_LOW_ZERO = 1.49;
+const FACE_WIDTH_Y_LOW_FULL = 1.55;
+const FACE_WIDTH_Y_HIGH_FULL = 1.74;
+const FACE_WIDTH_Y_HIGH_ZERO = 1.8;
 
 const TOOL_HELP: Record<Tool, string> = {
   orbit: 'Left-drag (or one finger) to orbit · right-drag to orbit · wheel to zoom. Pick a brush to sculpt.',
@@ -116,6 +132,8 @@ const strengthInput = need<HTMLInputElement>('ed-strength');
 const strengthOut = need<HTMLOutputElement>('ed-strength-out');
 const depthInput = need<HTMLInputElement>('ed-depth');
 const depthOut = need<HTMLOutputElement>('ed-depth-out');
+const faceWidthInput = need<HTMLInputElement>('ed-face-width');
+const faceWidthOut = need<HTMLOutputElement>('ed-face-width-out');
 const factSplats = need<HTMLElement>('ed-fact-splats');
 const factEdited = need<HTMLElement>('ed-fact-edited');
 const factPath = need<HTMLElement>('ed-fact-path');
@@ -160,11 +178,13 @@ let activeTool: Tool = 'orbit';
 let brushRadius = 64;
 let brushStrength = 0.4;
 let depthReach = 0.06;
+let faceWidth = 1;
+let faceWidthGesture: FaceWidthGesture | null = null;
 let stroke: StrokeState | null = null;
 let hoverPos: { x: number; y: number } | null = null;
 
-const undoStack: Float32Array[] = [];
-const redoStack: Float32Array[] = [];
+const undoStack: HistorySnapshot[] = [];
+const redoStack: HistorySnapshot[] = [];
 
 /* ---------------------------------------------------------------- preview */
 
@@ -244,6 +264,12 @@ function updateBrushUI(): void {
   depthInput.value = String(depthReach);
 }
 
+function updateFaceWidthUI(): void {
+  const percent = Math.round(faceWidth * 100);
+  faceWidthInput.value = String(percent);
+  faceWidthOut.textContent = `${percent}%`;
+}
+
 function updateHistoryButtons(): void {
   const enabled = Boolean(row) && !saving && !loading;
   undoBtn.disabled = !enabled || undoStack.length === 0;
@@ -251,6 +277,7 @@ function updateHistoryButtons(): void {
   resetBtn.disabled = !enabled || editedCount === 0;
   downloadBtn.disabled = !enabled;
   saveBtn.disabled = !enabled || editedCount === 0;
+  faceWidthInput.disabled = !enabled;
   saveBtn.textContent = saving ? 'Saving…' : 'Save changes';
 }
 
@@ -879,10 +906,93 @@ function applyPushSelection(selection: Selection, dxPixels: number, dyPixels: nu
   return changed;
 }
 
+/* ------------------------------------------------------------- face shape */
+
+function smoothstep(edge0: number, edge1: number, value: number): number {
+  const t = Math.min(1, Math.max(0, (value - edge0) / (edge1 - edge0)));
+  return t * t * (3 - 2 * t);
+}
+
+function faceWidthWeight(y: number): number {
+  return (
+    smoothstep(FACE_WIDTH_Y_LOW_ZERO, FACE_WIDTH_Y_LOW_FULL, y) *
+    (1 - smoothstep(FACE_WIDTH_Y_HIGH_FULL, FACE_WIDTH_Y_HIGH_ZERO, y))
+  );
+}
+
+function clampFaceWidth(value: number): number {
+  if (!Number.isFinite(value)) return 1;
+  return Math.min(FACE_WIDTH_MAX, Math.max(FACE_WIDTH_MIN, value));
+}
+
+function applyFaceWidthFrom(
+  startCenters: Float32Array,
+  startWidth: number,
+  nextWidth: number,
+): void {
+  if (vertexCount === 0) return;
+  const ratio = nextWidth / startWidth;
+  const delta = ratio - 1;
+  for (let i = 0; i < vertexCount; i += 1) {
+    const b = i * 3;
+    const weight = faceWidthWeight(startCenters[b + 1]);
+    centers[b] = startCenters[b] * (1 + delta * weight);
+    centers[b + 1] = startCenters[b + 1];
+    centers[b + 2] = startCenters[b + 2];
+  }
+  markPositionsChanged();
+}
+
+function finishFaceWidthGesture(): void {
+  const gesture = faceWidthGesture;
+  if (!gesture) return;
+  faceWidthGesture = null;
+  if (Math.abs(faceWidth - gesture.startWidth) < 1e-9) {
+    centers.set(gesture.startCenters);
+    markPositionsChanged();
+    updateEditedCount();
+    return;
+  }
+  undoStack.push({ centers: gesture.startCenters, faceWidth: gesture.startWidth });
+  if (undoStack.length > MAX_UNDO) undoStack.shift();
+  redoStack.length = 0;
+  updateEditedCount();
+  setMessage(
+    faceWidth > 1
+      ? `Face width ${Math.round(faceWidth * 100)}% — rounder.`
+      : `Face width ${Math.round(faceWidth * 100)}% — slimmer.`,
+  );
+}
+
+function onFaceWidthInput(): void {
+  if (!row || saving || loading) return;
+  const nextWidth = clampFaceWidth(Number(faceWidthInput.value) / 100);
+  if (!faceWidthGesture) {
+    faceWidthGesture = { startCenters: centers.slice(), startWidth: faceWidth };
+  }
+  faceWidth = nextWidth;
+  applyFaceWidthFrom(faceWidthGesture.startCenters, faceWidthGesture.startWidth, faceWidth);
+  updateFaceWidthUI();
+  updateEditedCount();
+}
+
 /* --------------------------------------------------------------- history */
 
+function historySnapshot(): HistorySnapshot {
+  return { centers: centers.slice(), faceWidth };
+}
+
+function restoreHistorySnapshot(snapshot: HistorySnapshot): void {
+  centers.set(snapshot.centers);
+  faceWidth = snapshot.faceWidth;
+  faceWidthGesture = null;
+  updateFaceWidthUI();
+  markPositionsChanged();
+  updateEditedCount();
+}
+
 function pushUndoSnapshot(): void {
-  undoStack.push(centers.slice());
+  undoStack.push(historySnapshot());
   if (undoStack.length > MAX_UNDO) undoStack.shift();
   redoStack.length = 0;
   updateHistoryButtons();
@@ -890,19 +1000,17 @@ function pushUndoSnapshot(): void {
 
 function undo(): void {
   if (undoStack.length === 0 || saving) return;
-  redoStack.push(centers.slice());
-  centers.set(undoStack.pop()!);
-  markPositionsChanged();
-  updateEditedCount();
+  finishFaceWidthGesture();
+  redoStack.push(historySnapshot());
+  restoreHistorySnapshot(undoStack.pop()!);
   setMessage('Undone.');
 }
 
 function redo(): void {
   if (redoStack.length === 0 || saving) return;
-  undoStack.push(centers.slice());
-  centers.set(redoStack.pop()!);
-  markPositionsChanged();
-  updateEditedCount();
+  finishFaceWidthGesture();
+  undoStack.push(historySnapshot());
+  restoreHistorySnapshot(redoStack.pop()!);
   setMessage('Redone.');
 }
 
@@ -910,6 +1018,9 @@ function resetToSaved(): void {
   if (saving || editedCount === 0) return;
   pushUndoSnapshot();
   centers.set(baselineCenters);
+  faceWidth = 1;
+  faceWidthGesture = null;
+  updateFaceWidthUI();
   markPositionsChanged();
   updateEditedCount();
   setMessage('Reset to the last loaded/saved version. Undo is available.');
@@ -1136,6 +1247,9 @@ async function loadAvatar(): Promise<void> {
     undoStack.length = 0;
     redoStack.length = 0;
     editedCount = 0;
+    faceWidth = 1;
+    faceWidthGesture = null;
+    updateFaceWidthUI();
     showView('app');
     initPreview();
     buildPreviewGeometry();
@@ -1245,6 +1359,9 @@ async function saveToDatabase(): Promise<void> {
     factPath.title = path;
     plyBytes = ply;
     baselineCenters = centers.slice();
+    faceWidth = 1;
+    faceWidthGesture = null;
+    updateFaceWidthUI();
     undoStack.length = 0;
     redoStack.length = 0;
 
@@ -1305,6 +1422,8 @@ function bindEvents(): void {
     depthReach = Math.min(0.2, Math.max(0.015, Number(depthInput.value) || 0.06));
     updateBrushUI();
   });
+  faceWidthInput.addEventListener('input', onFaceWidthInput);
+  faceWidthInput.addEventListener('change', finishFaceWidthGesture);
   undoBtn.addEventListener('click', undo);
   redoBtn.addEventListener('click', redo);
   resetBtn.addEventListener('click', resetToSaved);
@@ -1359,6 +1478,7 @@ function exposeDebugApi(): void {
       radius: brushRadius,
       strength: brushStrength,
       depthReach,
+      faceWidth,
       undoDepth: undoStack.length,
       redoDepth: redoStack.length,
       message: messageEl.textContent,

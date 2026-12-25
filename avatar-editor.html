@@ -103,6 +103,24 @@
             </section>
 
             <section class="ed-panel">
+              <h2>Face shape</h2>
+              <label class="ed-slider">
+                <span>Face width</span>
+                <input id="ed-face-width" type="range" min="80" max="120" step="1" value="100" disabled />
+                <output id="ed-face-width-out">100%</output>
+              </label>
+              <div class="ed-scale-labels" aria-hidden="true">
+                <span>Slimmer</span>
+                <span>Neutral</span>
+                <span>Rounder</span>
+              </div>
+              <p class="ed-help">
+                Stretches the face horizontally around the head centre: lower to slim the cheeks and jaw, raise to
+                round them out. A soft falloff blends into the neck and top of the hat; changes are saved as splat offsets.
+              </p>
+            </section>
+
+            <section class="ed-panel">
               <h2>Rig-safe editing</h2>
               <p class="ed-help">
                 Edits move existing Gaussian offsets only: the 20,018 splat anchors, rig, ARKit blendshapes, animations and iris-occlusion metadata stay untouched. Editing the back of the head is not useful (one-shot head).

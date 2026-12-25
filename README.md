@@ -153,6 +153,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   in the Editor header (the default control was removed from cards);
 - open the **avatar sculpt editor** (`/avatar-editor.html?avatar=<id>`, linked from **Edit avatar** in
   the Editor header) to edit existing Gaussian splats with MeshMixer-style brushes:
+  - **Face width** slider (80–120%) stretches or slims facial splats horizontally around the head
+    centre — lower for slimmer cheeks/jaw, higher for a rounder face — with a soft falloff into the
+    neck and top of the hat, integrated with undo/redo/reset and saved into `offset.ply`;
   - **Elevate** — hold to raise the surface along its outward normal (hold **Alt** to press inward);
   - **Push** — press on a patch and drag it across the view plane;
   - **Smooth** — relax/smooth neighbouring splats;
