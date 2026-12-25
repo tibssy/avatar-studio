@@ -160,6 +160,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   - **Push** — press on a patch and drag it across the view plane;
   - **Smooth** — relax/smooth neighbouring splats;
   - **Flatten** — pull a patch toward its average plane;
+  - **Eraser** (`6` / `E`) — hold and drag to erase splats under the brush circle through the
+    visible depth by setting their opacity logit to hidden; radius follows the brush radius and
+    erasures participate in undo/redo/reset and are written to `offset.ply`;
   - brush radius, strength and front-surface depth reach controls; right-drag orbits, wheel zooms;
   - undo/redo (24 steps), reset to last loaded/saved state, download edited ZIP, and **Save changes**
     (rebuilds `offset.ply` only, preserves rig/animation/ARKit/iris metadata, uploads

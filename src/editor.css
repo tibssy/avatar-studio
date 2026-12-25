@@ -245,6 +245,12 @@ a:hover {
   box-shadow: 0 0 0 1px rgba(7, 12, 20, 0.55), inset 0 0 12px rgba(251, 113, 133, 0.16);
 }
 
+.ed-brush-ring.is-eraser {
+  border-color: rgba(251, 113, 133, 0.95);
+  border-style: dashed;
+  box-shadow: 0 0 0 1px rgba(7, 12, 20, 0.55), inset 0 0 12px rgba(251, 113, 133, 0.16);
+}
+
 .ed-viewport-foot {
   flex: 0 0 auto;
   display: flex;
@@ -358,8 +364,20 @@ a:hover {
   color: #c9fbf0;
 }
 
-.ed-tool[data-tool='orbit'] {
+.ed-tool[data-tool='orbit'],
+.ed-tool[data-tool='eraser'] {
   grid-column: 1 / -1;
+}
+
+.ed-tool[data-tool='eraser']:hover {
+  border-color: rgba(251, 113, 133, 0.4);
+  background: rgba(251, 113, 133, 0.08);
+}
+
+.ed-tool[data-tool='eraser'].is-active {
+  border-color: rgba(251, 113, 133, 0.55);
+  background: rgba(251, 113, 133, 0.14);
+  color: #fecdd3;
 }
 
 .ed-help {
@@ -398,6 +416,10 @@ a:hover {
 
 .ed-slider input[type='range']:disabled {
   opacity: 0.45;
+}
+
+.ed-slider.is-disabled {
+  opacity: 0.55;
 }
 
 .ed-scale-labels {
