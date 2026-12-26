@@ -416,10 +416,29 @@ try {
     },
   ];
   let adminPocketVoices = [];
+  let adminJobs = [
+    {
+      id: 'job-seed',
+      avatar_id: 'elf-me-01-refined',
+      label: 'Elf me 01',
+      subtitle: null,
+      mode: 'hybrid-80k',
+      status: 'done',
+      source_path: 'elf-seed.png',
+      published: false,
+      result_url: null,
+      error: null,
+      worker: 'test-worker',
+      created_at: '2026-12-25T00:00:00Z',
+      started_at: '2026-12-25T00:00:01Z',
+      completed_at: '2026-12-25T00:02:00Z',
+    },
+  ];
   const adminPatches = [];
   const defaultCalls = [];
   const uploadedBackgrounds = [];
   const uploadedVoices = [];
+  const uploadedPortraits = [];
   const deletedVoices = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
@@ -465,6 +484,16 @@ try {
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
       return;
     }
+    if (path.includes('/storage/v1/object/portraits/')) {
+      uploadedPortraits.push({
+        path,
+        method: request.method(),
+        contentType: request.headers()['content-type'] ?? '',
+        data: Buffer.from(request.postDataBuffer() ?? []),
+      });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"Key":"portraits/upload"}' });
+      return;
+    }
     if (path.includes('/storage/v1/object/pocket-voices/') || path.includes('/storage/v1/object/public/pocket-voices/')) {
       uploadedVoices.push({ path, method: request.method(), data: Buffer.from(request.postDataBuffer() ?? []) });
       if (request.method() === 'DELETE') deletedVoices.push(path);
@@ -489,6 +518,35 @@ try {
       const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
       adminPocketVoices = adminPocketVoices.filter((row) => row.id !== id);
       await route.fulfill({ status: 204, body: '' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatar_jobs') && request.method() === 'GET') {
+      const sorted = [...adminJobs].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sorted) });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatar_jobs') && request.method() === 'POST') {
+      const body = JSON.parse(request.postData() || '{}');
+      const incoming = Array.isArray(body) ? body : [body];
+      const now = new Date().toISOString();
+      const created = incoming.map((item, index) => ({
+        id: `job-${adminJobs.length + index + 1}`,
+        subtitle: null,
+        published: true,
+        result_url: null,
+        error: null,
+        worker: null,
+        created_at: now,
+        started_at: null,
+        completed_at: null,
+        ...item,
+      }));
+      adminJobs.push(...created);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(Array.isArray(body) ? created : created[0]),
+      });
       return;
     }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
@@ -543,10 +601,36 @@ try {
     null,
     { timeout: 15000 },
   );
-  const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
+  await adminAppPage.waitForFunction(
+    () => (document.getElementById('admin-jobs-list')?.textContent ?? '').includes('Elf me 01'),
+    null,
+    { timeout: 10000 },
+  );
+  const createFormInfo = await adminAppPage.evaluate(() => ({
+    hasForm: Boolean(document.getElementById('admin-create-form')),
+    modeOptions: Array.from(document.querySelectorAll('#admin-create-mode option')).map((option) => option.value),
+    selectedMode: document.getElementById('admin-create-mode')?.value ?? '',
+    fileAccept: document.getElementById('admin-create-file')?.getAttribute('accept') ?? '',
+    jobsText: document.getElementById('admin-jobs-list')?.textContent ?? '',
+  }));
+  assert(
+    createFormInfo.hasForm &&
+      createFormInfo.modeOptions.includes('hybrid-80k') &&
+      createFormInfo.modeOptions.includes('lam-20k') &&
+      createFormInfo.selectedMode === 'hybrid-80k' &&
+      createFormInfo.fileAccept.includes('image/jpeg') &&
+      createFormInfo.fileAccept.includes('image/png') &&
+      createFormInfo.fileAccept.includes('image/webp'),
+    `Portrait creation form mismatch: ${JSON.stringify(createFormInfo)}`,
+  );
+  assert(
+    /Elf me 01/.test(createFormInfo.jobsText) && /Hybrid 80k/.test(createFormInfo.jobsText) && /Done/.test(createFormInfo.jobsText),
+    `Seeded creation job not rendered: ${createFormInfo.jobsText}`,
+  );
+  const editLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./editor.html?avatar="]').count();
   assert(editLinks === 1, `Admin dashboard should show one Editor link per avatar card, got ${editLinks}.`);
-  const oldSceneLinks = await adminAppPage.locator('a[href^="./scene-editor.html?avatar="]').count();
-  const oldEditorLinks = await adminAppPage.locator('a[href^="./avatar-editor.html?avatar="]').count();
+  const oldSceneLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./scene-editor.html?avatar="]').count();
+  const oldEditorLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./avatar-editor.html?avatar="]').count();
   assert(
     oldSceneLinks === 0 && oldEditorLinks === 0,
     `Admin cards should only link to the renamed Editor: ${oldSceneLinks}, ${oldEditorLinks}`,
@@ -590,6 +674,46 @@ try {
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
 
+  // Queue a portrait creation job (local worker picks it up outside the test).
+  await adminAppPage.fill('#admin-create-id', 'generated-test');
+  await adminAppPage.fill('#admin-create-label', 'Generated Test');
+  await adminAppPage.selectOption('#admin-create-mode', 'lam-20k');
+  await adminAppPage.fill('#admin-create-subtitle', 'Generated from portrait');
+  await adminAppPage.setInputFiles('#admin-create-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
+  await adminAppPage.click('#admin-create-submit');
+  await adminAppPage.waitForFunction(
+    () => /Queued Generated Test/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    uploadedPortraits.some((upload) =>
+      upload.method === 'POST' &&
+      upload.path.includes('/storage/v1/object/portraits/generated-test-') &&
+      /^(image\/|multipart\/form-data)/.test(upload.contentType) &&
+      upload.data.length > 100,
+    ),
+    `Portrait was not uploaded: ${JSON.stringify(uploadedPortraits.map((item) => ({ path: item.path, method: item.method, type: item.contentType, bytes: item.data.length })))}`,
+  );
+  const createdJob = adminJobs.find((job) => job.avatar_id === 'generated-test');
+  assert(
+    createdJob &&
+      createdJob.label === 'Generated Test' &&
+      createdJob.mode === 'lam-20k' &&
+      createdJob.status === 'queued' &&
+      createdJob.published === true &&
+      createdJob.subtitle === 'Generated from portrait' &&
+      /^generated-test-\d+\.jpg$/.test(createdJob.source_path),
+    `Avatar creation job was not queued correctly: ${JSON.stringify(createdJob)}`,
+  );
+  await adminAppPage.waitForFunction(
+    () => {
+      const text = document.getElementById('admin-jobs-list')?.textContent ?? '';
+      return text.includes('Generated Test') && text.includes('Waiting for local worker') && text.includes('LAM 20k');
+    },
+    null,
+    { timeout: 5000 },
+  );
   await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
   await adminAppPage.close();
 

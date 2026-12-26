@@ -310,6 +310,102 @@ a:hover {
   font-size: 0.74rem;
 }
 
+.admin-worker-hint {
+  padding: 2px 8px;
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 999px;
+  color: var(--muted);
+  font-size: 0.66rem;
+  white-space: nowrap;
+}
+
+.admin-jobs-head {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.admin-jobs-head h3 {
+  margin: 0;
+  font-size: 0.82rem;
+  letter-spacing: 0.01em;
+}
+
+.admin-jobs-list {
+  display: grid;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.admin-job-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(7, 12, 21, 0.42);
+}
+
+.admin-job-item.is-error {
+  border-color: rgba(251, 113, 133, 0.42);
+}
+
+.admin-job-main {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.admin-job-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+}
+
+.admin-job-title code {
+  font-size: 0.64rem;
+}
+
+.admin-job-mode {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: #a7f3e4;
+  font-size: 0.64rem;
+  font-weight: 600;
+}
+
+.admin-job-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  color: var(--muted);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
+.admin-job-status {
+  color: var(--muted);
+}
+
+.admin-job-item.is-running .admin-job-status {
+  color: var(--warn);
+}
+
+.admin-job-item.is-done .admin-job-status {
+  color: var(--accent);
+}
+
+.admin-job-item.is-error .admin-job-status,
+.admin-job-error {
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+
 .admin-empty {
   padding: 14px;
   border: 1px dashed var(--line);

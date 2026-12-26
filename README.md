@@ -125,6 +125,16 @@ can live in Supabase Storage or any CDN.
 The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth (magic link), Postgres and Storage**:
 
 - sign in with the admin email (one-time magic link);
+- **Create avatar from portrait:** choose an avatar ID/label, a build mode —
+  **Hybrid 80k** (OMG 80k face + LAM eyes/hat/long ears, ~85k splats) or **LAM 20k**
+  (LAM-only, 20,018 splats) — and upload a JPEG/PNG/WebP portrait (max 10 MB). The browser stores the
+  portrait in the private `portraits` bucket and inserts a queued row into `public.avatar_jobs`.
+  Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM
+  Python environments and a `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` (never `VITE_`): it claims the
+  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket,
+  upserts the avatar row and marks the job done/error. The Studio polls job status, shows recent
+  jobs, and refreshes the thumbnail when a published job completes. Source portraits are removed from
+  the private bucket after a successful build;
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
   (stored in the public `thumbnails` bucket, auto-generated from the real lab renderer, auto-refreshed
   after upload/editor save; loaded CORS-safe for the COEP dev server), an **editable-in-place name**
@@ -181,11 +191,12 @@ Setup (already applied to the `avatar-studio` project, documented for reproducti
 
 1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql`,
    `0002_avatar_appearance.sql`, `0003_avatar_favorites_backgrounds_thumbnails.sql`,
-   `0004_avatar_transform.sql` and `0005_avatar_tts_voices.sql` in the SQL Editor (in order). They
-   create `public.avatars` (including `background`/`lighting`/`transform` presets, `is_favorite`,
-   `thumbnail_url`, `tts_engine` and `tts_voice`), `public.pocket_voices`, `public.admins`, RLS
-   policies, the `get_avatar_manifest()` and `set_default_avatar()` RPCs, and the public `avatars`,
-   `backgrounds`, `thumbnails` and `pocket-voices` storage buckets with admin-only writes.
+   `0004_avatar_transform.sql`, `0005_avatar_tts_voices.sql` and `0006_avatar_jobs.sql` in the SQL
+   Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
+   presets, `is_favorite`, `thumbnail_url`, `tts_engine` and `tts_voice`), `public.pocket_voices`,
+   `public.avatar_jobs` and `public.admins`, RLS policies, the `get_avatar_manifest()` and
+   `set_default_avatar()` RPCs, the public `avatars`, `backgrounds`, `thumbnails` and `pocket-voices`
+   buckets with admin-only writes, and the private `portraits` bucket for queued creation jobs.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -197,11 +208,15 @@ Setup (already applied to the `avatar-studio` project, documented for reproducti
    - `http://127.0.0.1:5173/admin.html`
 4. Set `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY` in `.env.local` for local dev and as
    GitHub repository variables (Settings → Secrets and variables → Actions → Variables) for Pages
-   builds. Use the publishable/anon key only — never the `service_role` key.
+   builds. Use the publishable/anon key in the browser — never the `service_role` key. For the local
+   portrait-creation worker only, add `SUPABASE_SERVICE_ROLE_KEY` to your local `.env.local` (never
+   prefix it with `VITE_` and never add it to the browser build) and run `npm run worker`.
 
 Security notes: the publishable key is public by design; RLS restricts avatar writes and storage
-uploads to users listed in `public.admins`. Uploaded avatars are stored in a public bucket because
-the app is public — never upload source photos, and keep the non-commercial/AI-generated notices.
+uploads to users listed in `public.admins`. Portrait creation stores source photos temporarily in the
+private `portraits` bucket for the local worker and removes them after a successful build; generated
+avatar ZIPs, background images and thumbnails are stored in public buckets because the app is public —
+keep the non-commercial/AI-generated notices.
 If Supabase env vars are missing, `/admin.html` shows a setup message and Avatar Live uses the static
 manifest.
 
@@ -309,8 +324,9 @@ src/
   lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
-  copy-mediapipe-assets.mjs    asset sync for dev/build
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
+  avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM builds)
+  copy-mediapipe-assets.mjs    asset sync for dev/build
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
   export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
@@ -328,6 +344,7 @@ supabase/migrations/0002_avatar_appearance.sql  per-avatar background/lighting p
 supabase/migrations/0003_avatar_favorites_backgrounds_thumbnails.sql  favorites, thumbnails, background image bucket
 supabase/migrations/0004_avatar_transform.sql  per-avatar position/size/orientation transform + manifest field
 supabase/migrations/0005_avatar_tts_voices.sql  per-avatar TTS engine/voice, PocketTTS cloned voices bucket/table + manifest fields
+supabase/migrations/0006_avatar_jobs.sql  queued portrait creation jobs + private portraits storage bucket
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)

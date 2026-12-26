@@ -20,7 +20,40 @@ interface AvatarRow {
   tts_voice: string;
 }
 
+type JobMode = 'hybrid-80k' | 'lam-20k';
+type JobStatus = 'queued' | 'running' | 'done' | 'error';
+
+interface AvatarJob {
+  id: string;
+  avatar_id: string;
+  label: string;
+  subtitle: string | null;
+  mode: JobMode;
+  status: JobStatus;
+  source_path: string;
+  published: boolean;
+  result_url: string | null;
+  error: string | null;
+  worker: string | null;
+  created_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
+const MAX_PORTRAIT_BYTES = 10 * 1024 * 1024;
+
+const JOB_MODE_LABELS: Record<JobMode, string> = {
+  'hybrid-80k': 'Hybrid 80k',
+  'lam-20k': 'LAM 20k',
+};
+
+const PORTRAIT_MIME: Record<string, string> = {
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  png: 'image/png',
+  webp: 'image/webp',
+};
 
 /* ------------------------------------------------------------------- icons */
 
@@ -85,6 +118,17 @@ const uploadFile = need<HTMLInputElement>('admin-upload-file');
 const uploadPublished = need<HTMLInputElement>('admin-upload-published');
 const uploadSubmit = need<HTMLButtonElement>('admin-upload-submit');
 
+const createForm = need<HTMLFormElement>('admin-create-form');
+const createId = need<HTMLInputElement>('admin-create-id');
+const createLabel = need<HTMLInputElement>('admin-create-label');
+const createMode = need<HTMLSelectElement>('admin-create-mode');
+const createSubtitle = need<HTMLInputElement>('admin-create-subtitle');
+const createFile = need<HTMLInputElement>('admin-create-file');
+const createPublished = need<HTMLInputElement>('admin-create-published');
+const createSubmit = need<HTMLButtonElement>('admin-create-submit');
+const jobsEmpty = need<HTMLDivElement>('admin-jobs-empty');
+const jobsList = need<HTMLDivElement>('admin-jobs-list');
+
 const refreshBtn = need<HTMLButtonElement>('admin-refresh');
 const emptyEl = need<HTMLDivElement>('admin-empty');
 const avatarList = need<HTMLDivElement>('admin-avatar-list');
@@ -103,8 +147,14 @@ const supabase: SupabaseClient | null = configured
   : null;
 
 let avatars: AvatarRow[] = [];
+let jobs: AvatarJob[] = [];
+let jobsError = '';
+let jobsLoading = false;
+let jobsInitialized = false;
+const knownJobStatuses = new Map<string, string>();
 let authEpoch = 0;
 let uploadBusy = false;
+let createBusy = false;
 
 /* ----------------------------------------------------------------- helpers */
 
@@ -165,6 +215,12 @@ function setUploadBusy(busy: boolean): void {
   uploadBusy = busy;
   uploadSubmit.disabled = busy;
   uploadSubmit.textContent = busy ? 'Uploading…' : 'Upload & save';
+}
+
+function setCreateBusy(busy: boolean): void {
+  createBusy = busy;
+  createSubmit.disabled = busy;
+  createSubmit.textContent = busy ? 'Queueing…' : 'Queue avatar creation';
 }
 
 /* ------------------------------------------------------------------- cards */
@@ -256,6 +312,211 @@ async function loadAvatars(): Promise<void> {
   renderAvatars();
 }
 
+/* ------------------------------------------------------------- creation jobs */
+
+function formatJobTime(value: string | null): string {
+  if (!value) return '';
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString([], {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function jobStatusLabel(job: AvatarJob): string {
+  if (job.status === 'queued') return 'Waiting for local worker…';
+  if (job.status === 'running') return 'Building avatar…';
+  if (job.status === 'done') return 'Done';
+  return 'Failed';
+}
+
+function renderJobs(): void {
+  if (jobsError) {
+    jobsEmpty.hidden = true;
+    jobsList.innerHTML = `<div class="admin-empty admin-error-note">Creation jobs could not load: ${escapeHtml(jobsError)}. Apply <code>supabase/migrations/0006_avatar_jobs.sql</code> in Supabase if you have not yet.</div>`;
+    return;
+  }
+  jobsEmpty.hidden = jobs.length > 0;
+  if (jobs.length === 0) {
+    jobsList.innerHTML = '';
+    return;
+  }
+  jobsList.innerHTML = jobs
+    .map((job) => {
+      const id = escapeHtml(job.avatar_id);
+      const label = escapeHtml(job.label || job.avatar_id);
+      const mode = escapeHtml(JOB_MODE_LABELS[job.mode] ?? job.mode);
+      const status = escapeHtml(jobStatusLabel(job));
+      const when = escapeHtml(formatJobTime(job.status === 'done' ? job.completed_at : job.created_at));
+      const error = job.error
+        ? `<span class="admin-job-error">${escapeHtml(job.error)}</span>`
+        : '';
+      const link =
+        job.status === 'done'
+          ? `<a class="admin-btn admin-btn-small" href="${job.published ? './gaussian-lab.html' : './editor.html'}?avatar=${encodeURIComponent(job.avatar_id)}" target="_blank" rel="noopener">${job.published ? 'Open lab' : 'Open editor'}</a>`
+          : '';
+      return `
+        <div class="admin-job-item is-${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}">
+          <div class="admin-job-main">
+            <div class="admin-job-title">
+              <strong>${label}</strong>
+              <code>${id}</code>
+              <span class="admin-job-mode">${mode}</span>
+            </div>
+            <div class="admin-job-meta">
+              <span class="admin-job-status">${status}</span>
+              ${when ? `<span>${when}</span>` : ''}
+              ${error}
+            </div>
+          </div>
+          ${link}
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function loadJobs(): Promise<void> {
+  if (!supabase || jobsLoading) return;
+  jobsLoading = true;
+  try {
+    const { data, error } = await supabase
+      .from('avatar_jobs')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(12);
+    if (error) {
+      console.warn('[admin] Could not load avatar jobs', error);
+      jobsError = describeError(error);
+      renderJobs();
+      return;
+    }
+    jobs = (data ?? []) as AvatarJob[];
+    jobsError = '';
+    const completed: AvatarJob[] = [];
+    if (jobsInitialized) {
+      for (const job of jobs) {
+        const previous = knownJobStatuses.get(job.id);
+        if (previous && previous !== 'done' && job.status === 'done') completed.push(job);
+      }
+    }
+    for (const job of jobs) knownJobStatuses.set(job.id, job.status);
+    jobsInitialized = true;
+    renderJobs();
+    if (completed.length > 0) {
+      await loadAvatars();
+      for (const job of completed) {
+        if (job.published) void refreshThumbnail(job.avatar_id, job.result_url);
+      }
+    }
+  } finally {
+    jobsLoading = false;
+  }
+}
+
+async function refreshMissingJobThumbnails(): Promise<void> {
+  if (!supabase) return;
+  for (const job of jobs) {
+    if (job.status !== 'done' || !job.published) continue;
+    const row = avatars.find((avatar) => avatar.id === job.avatar_id);
+    if (row && !row.thumbnail_url) void refreshThumbnail(job.avatar_id, job.result_url);
+  }
+}
+
+function portraitExtension(file: File): string | null {
+  const fromName = (file.name.split('.').pop() ?? '').toLowerCase();
+  const ext = fromName === 'jpeg' ? 'jpg' : fromName;
+  if (ext in PORTRAIT_MIME) return ext;
+  if (file.type === 'image/jpeg') return 'jpg';
+  if (file.type === 'image/png') return 'png';
+  if (file.type === 'image/webp') return 'webp';
+  return null;
+}
+
+function jobErrorMessage(error: unknown): string {
+  const message = describeError(error);
+  const hint = /avatar_jobs|schema cache|does not exist|Could not find the table|portraits/i.test(message)
+    ? ' If this is the first time, apply supabase/migrations/0006_avatar_jobs.sql in the Supabase SQL Editor.'
+    : '';
+  return `${message}${hint}`;
+}
+
+async function handleCreateJob(event: SubmitEvent): Promise<void> {
+  event.preventDefault();
+  if (!supabase || createBusy) return;
+  const id = createId.value.trim();
+  const label = createLabel.value.trim();
+  const subtitle = createSubtitle.value.trim();
+  const rawMode = createMode.value;
+  const mode: JobMode | null = rawMode === 'hybrid-80k' || rawMode === 'lam-20k' ? rawMode : null;
+  const published = createPublished.checked;
+  const file = createFile.files?.[0];
+  if (!mode) {
+    setAppMessage('Choose a valid build mode.', true);
+    return;
+  }
+  if (!/^[a-z0-9][a-z0-9-]*$/.test(id)) {
+    setAppMessage('ID must use lowercase letters, digits and hyphens (e.g. my-avatar).', true);
+    return;
+  }
+  if (!label) {
+    setAppMessage('Label is required.', true);
+    return;
+  }
+  if (!file) {
+    setAppMessage('Choose a portrait image.', true);
+    return;
+  }
+  if (file.size > MAX_PORTRAIT_BYTES) {
+    setAppMessage('Portrait image is larger than 10 MB.', true);
+    return;
+  }
+  const ext = portraitExtension(file);
+  if (!ext) {
+    setAppMessage('Portrait must be a JPEG, PNG or WebP image.', true);
+    return;
+  }
+  const contentType = PORTRAIT_MIME[ext];
+  const existing = avatars.find((row) => row.id === id);
+  if (existing && !window.confirm(`Avatar "${id}" already exists. Build and replace it from this portrait?`)) return;
+
+  setCreateBusy(true);
+  setAppMessage('Uploading portrait…');
+  let sourcePath = '';
+  try {
+    sourcePath = `${id}-${Date.now()}.${ext}`;
+    const { error: uploadError } = await supabase.storage
+      .from('portraits')
+      .upload(sourcePath, file, { upsert: false, contentType });
+    if (uploadError) throw uploadError;
+    setAppMessage('Queueing avatar creation…');
+    const { error: jobError } = await supabase.from('avatar_jobs').insert({
+      avatar_id: id,
+      label,
+      subtitle: subtitle || null,
+      mode,
+      status: 'queued',
+      source_path: sourcePath,
+      published,
+    });
+    if (jobError) {
+      await supabase.storage.from('portraits').remove([sourcePath]).catch(() => {});
+      throw jobError;
+    }
+    setAppMessage(`Queued ${label} (${JOB_MODE_LABELS[mode]}). Waiting for local worker…`);
+    createForm.reset();
+    createPublished.checked = true;
+    await loadJobs();
+  } catch (error) {
+    setAppMessage(jobErrorMessage(error), true);
+  } finally {
+    setCreateBusy(false);
+  }
+}
+
 /* -------------------------------------------------------------------- auth */
 
 async function handleSession(session: Session | null): Promise<void> {
@@ -281,7 +542,8 @@ async function handleSession(session: Session | null): Promise<void> {
     return;
   }
   showView('app');
-  await loadAvatars();
+  await Promise.all([loadAvatars(), loadJobs()]);
+  void refreshMissingJobThumbnails();
 }
 
 async function sendMagicLink(event: SubmitEvent): Promise<void> {
@@ -309,6 +571,11 @@ async function sendMagicLink(event: SubmitEvent): Promise<void> {
 async function signOut(): Promise<void> {
   if (!supabase) return;
   await supabase.auth.signOut();
+  jobs = [];
+  knownJobStatuses.clear();
+  jobsInitialized = false;
+  jobsError = '';
+  renderJobs();
   setUserEmail('');
   setLoginMessage('Signed out.');
   showView('login');
@@ -554,9 +821,12 @@ function bindEvents(): void {
   uploadForm.addEventListener('submit', (event) => {
     void handleUpload(event);
   });
+  createForm.addEventListener('submit', (event) => {
+    void handleCreateJob(event);
+  });
   refreshBtn.addEventListener('click', () => {
     setAppMessage('Refreshing…');
-    void loadAvatars().then(() => setAppMessage(''));
+    void Promise.all([loadAvatars(), loadJobs()]).then(() => setAppMessage(''));
   });
   avatarList.addEventListener('click', (event) => {
     void handleCardClick(event);
@@ -578,6 +848,10 @@ async function init(): Promise<void> {
   if (hashError) setLoginMessage(hashError.replace(/\+/g, ' '), true);
 
   showView('loading');
+  window.setInterval(() => {
+    if (appSection.hidden || document.visibilityState === 'hidden') return;
+    void loadJobs();
+  }, 3000);
   const { data: { session } } = await supabase.auth.getSession();
   await handleSession(session);
   supabase.auth.onAuthStateChange((_event, nextSession) => {

@@ -12,6 +12,8 @@
     "build": "node scripts/copy-mediapipe-assets.mjs && tsc --noEmit && vite build",
     "stage:pages": "node scripts/stage-pages.mjs",
     "preview": "vite preview",
+    "worker": "node scripts/avatar-worker.mjs",
+    "worker:once": "node scripts/avatar-worker.mjs --once",
     "test": "node tests/lab-smoke.mjs && node tests/pages-smoke.mjs && node tests/editor-smoke.mjs",
     "test:lab": "node tests/lab-smoke.mjs",
     "test:pages": "node tests/pages-smoke.mjs",
