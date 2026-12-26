@@ -69,12 +69,61 @@
         <section id="admin-app" hidden>
           <div class="admin-notice">
             <strong>Research demo · non-commercial only.</strong>
-            Upload pre-built avatar ZIPs only (never source photos). Uploaded ZIPs, background images and thumbnails
-            are stored in the public Supabase <code>avatars</code>, <code>backgrounds</code> and
-            <code>thumbnails</code> buckets and become publicly downloadable. Keep the AI-generated / non-commercial
-            notices intact.
+            Portrait creation uploads the source image to the private <code>portraits</code> bucket for the local
+            worker and removes it after a successful build. Generated avatar ZIPs, uploaded ZIPs, background images
+            and thumbnails are stored in public Supabase buckets and become publicly downloadable. Keep the
+            AI-generated / non-commercial notices intact.
           </div>
           <p id="admin-message" class="admin-message" role="status" aria-live="polite"></p>
+
+          <section class="admin-card">
+            <div class="admin-card-head">
+              <h2>Create avatar from portrait</h2>
+              <span class="admin-worker-hint">Local worker required</span>
+            </div>
+            <form id="admin-create-form" class="admin-upload-form">
+              <div class="admin-grid">
+                <label class="admin-field">
+                  <span>ID (slug)</span>
+                  <input id="admin-create-id" type="text" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="my-avatar" />
+                </label>
+                <label class="admin-field">
+                  <span>Label</span>
+                  <input id="admin-create-label" type="text" required placeholder="My avatar" />
+                </label>
+                <label class="admin-field">
+                  <span>Build mode</span>
+                  <select id="admin-create-mode" required>
+                    <option value="hybrid-80k">Hybrid 80k (OMG face + LAM ears/hat/eyes, ~85k splats)</option>
+                    <option value="lam-20k">LAM 20k (LAM-only, 20,018 splats)</option>
+                  </select>
+                </label>
+                <label class="admin-field">
+                  <span>Subtitle (optional)</span>
+                  <input id="admin-create-subtitle" type="text" placeholder="Auto-generated if blank" />
+                </label>
+                <label class="admin-field admin-field-wide">
+                  <span>Portrait image</span>
+                  <input id="admin-create-file" type="file" accept="image/jpeg,image/png,image/webp" required />
+                </label>
+                <label class="admin-check">
+                  <input id="admin-create-published" type="checkbox" checked />
+                  <span>Published (visible in the lab)</span>
+                </label>
+                <button id="admin-create-submit" class="admin-btn admin-btn-primary" type="submit">Queue avatar creation</button>
+              </div>
+            </form>
+            <p class="admin-hint">
+              Uploads the portrait to the private <code>portraits</code> bucket and queues a job for
+              <code>scripts/avatar-worker.mjs</code>. Start the local worker to build it; the source portrait is
+              removed after a successful build. Max 10 MB (JPEG/PNG/WebP).
+            </p>
+            <div class="admin-jobs-head">
+              <h3>Recent creation jobs</h3>
+            </div>
+            <div id="admin-jobs-empty" class="admin-empty" hidden>No creation jobs yet.</div>
+            <div id="admin-jobs-list" class="admin-jobs-list"></div>
+          </section>
 
           <section class="admin-card">
             <div class="admin-card-head">
@@ -109,36 +158,6 @@
               The ZIP must contain <code>offset.ply</code>, <code>skin.glb</code>, <code>animation.glb</code> and
               <code>vertex_order.json</code> (with <code>iris_occlusion.json</code> recommended). Max 25 MB.
             </p>
-          </section>
-
-          <section class="admin-card">
-            <div class="admin-card-head">
-              <h2>PocketTTS cloned voices</h2>
-            </div>
-            <form id="admin-voice-form" class="admin-voice-form">
-              <div class="admin-grid">
-                <label class="admin-field">
-                  <span>Voice ID (slug)</span>
-                  <input id="admin-voice-id" type="text" required pattern="[a-z0-9][a-z0-9\-]*" placeholder="my-cloned-voice" />
-                </label>
-                <label class="admin-field">
-                  <span>Label</span>
-                  <input id="admin-voice-label" type="text" required placeholder="My cloned voice" />
-                </label>
-                <label class="admin-field admin-field-wide">
-                  <span>PocketTTS voice-state (.safetensors)</span>
-                  <input id="admin-voice-file" type="file" accept=".safetensors,application/octet-stream" required />
-                </label>
-                <button id="admin-voice-submit" class="admin-btn admin-btn-primary" type="submit">Upload voice</button>
-              </div>
-            </form>
-            <p class="admin-hint">
-              Upload a voice-state exported by <code>pocket-tts export-voice</code> (current format with
-              <code>transformer.layers.*.self_attn/cache</code> tensors). These voices appear in the
-              <strong>Avatar voice</strong> selector in the Scene editor for PocketTTS avatars (use
-              <strong>Refresh cloned voices</strong> if that editor is already open). Max 25 MB.
-            </p>
-            <div id="admin-voice-list" class="admin-voice-list"></div>
           </section>
 
           <section class="admin-card">

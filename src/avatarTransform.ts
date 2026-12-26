@@ -1,5 +1,5 @@
 /**
- * Per-avatar scene transform configured in the Studio scene editor and applied
+ * Per-avatar scene transform configured in the Studio Editor and applied
  * by Gaussian Avatar Live (and its thumbnails).
  *
  * Position is a world-space offset in metres around the default head-centred

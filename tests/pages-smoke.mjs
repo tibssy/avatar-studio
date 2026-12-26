@@ -146,7 +146,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'scene-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -416,10 +416,29 @@ try {
     },
   ];
   let adminPocketVoices = [];
+  let adminJobs = [
+    {
+      id: 'job-seed',
+      avatar_id: 'elf-me-01-refined',
+      label: 'Elf me 01',
+      subtitle: null,
+      mode: 'hybrid-80k',
+      status: 'done',
+      source_path: 'elf-seed.png',
+      published: false,
+      result_url: null,
+      error: null,
+      worker: 'test-worker',
+      created_at: '2026-12-25T00:00:00Z',
+      started_at: '2026-12-25T00:00:01Z',
+      completed_at: '2026-12-25T00:02:00Z',
+    },
+  ];
   const adminPatches = [];
   const defaultCalls = [];
   const uploadedBackgrounds = [];
   const uploadedVoices = [];
+  const uploadedPortraits = [];
   const deletedVoices = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
@@ -465,6 +484,16 @@ try {
       await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
       return;
     }
+    if (path.includes('/storage/v1/object/portraits/')) {
+      uploadedPortraits.push({
+        path,
+        method: request.method(),
+        contentType: request.headers()['content-type'] ?? '',
+        data: Buffer.from(request.postDataBuffer() ?? []),
+      });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{"Key":"portraits/upload"}' });
+      return;
+    }
     if (path.includes('/storage/v1/object/pocket-voices/') || path.includes('/storage/v1/object/public/pocket-voices/')) {
       uploadedVoices.push({ path, method: request.method(), data: Buffer.from(request.postDataBuffer() ?? []) });
       if (request.method() === 'DELETE') deletedVoices.push(path);
@@ -489,6 +518,35 @@ try {
       const id = (url.searchParams.get('id') || '').replace(/^eq\./, '');
       adminPocketVoices = adminPocketVoices.filter((row) => row.id !== id);
       await route.fulfill({ status: 204, body: '' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatar_jobs') && request.method() === 'GET') {
+      const sorted = [...adminJobs].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(sorted) });
+      return;
+    }
+    if (path.endsWith('/rest/v1/avatar_jobs') && request.method() === 'POST') {
+      const body = JSON.parse(request.postData() || '{}');
+      const incoming = Array.isArray(body) ? body : [body];
+      const now = new Date().toISOString();
+      const created = incoming.map((item, index) => ({
+        id: `job-${adminJobs.length + index + 1}`,
+        subtitle: null,
+        published: true,
+        result_url: null,
+        error: null,
+        worker: null,
+        created_at: now,
+        started_at: null,
+        completed_at: null,
+        ...item,
+      }));
+      adminJobs.push(...created);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(Array.isArray(body) ? created : created[0]),
+      });
       return;
     }
     if (path.endsWith('/rest/v1/avatars') && request.method() === 'GET') {
@@ -543,27 +601,68 @@ try {
     null,
     { timeout: 15000 },
   );
-  const editLinks = await adminAppPage.locator('a[href^="./editor.html?avatar="]').count();
-  assert(editLinks >= 1, 'Admin dashboard should link each avatar to the avatar sculpt editor.');
-  const sceneLinks = await adminAppPage.locator('a[href^="./scene-editor.html?avatar="]').count();
-  assert(sceneLinks >= 1, 'Admin dashboard should link each avatar to the scene editor.');
+  await adminAppPage.waitForFunction(
+    () => (document.getElementById('admin-jobs-list')?.textContent ?? '').includes('Elf me 01'),
+    null,
+    { timeout: 10000 },
+  );
+  const createFormInfo = await adminAppPage.evaluate(() => ({
+    hasForm: Boolean(document.getElementById('admin-create-form')),
+    modeOptions: Array.from(document.querySelectorAll('#admin-create-mode option')).map((option) => option.value),
+    selectedMode: document.getElementById('admin-create-mode')?.value ?? '',
+    fileAccept: document.getElementById('admin-create-file')?.getAttribute('accept') ?? '',
+    jobsText: document.getElementById('admin-jobs-list')?.textContent ?? '',
+  }));
+  assert(
+    createFormInfo.hasForm &&
+      createFormInfo.modeOptions.includes('hybrid-80k') &&
+      createFormInfo.modeOptions.includes('lam-20k') &&
+      createFormInfo.selectedMode === 'hybrid-80k' &&
+      createFormInfo.fileAccept.includes('image/jpeg') &&
+      createFormInfo.fileAccept.includes('image/png') &&
+      createFormInfo.fileAccept.includes('image/webp'),
+    `Portrait creation form mismatch: ${JSON.stringify(createFormInfo)}`,
+  );
+  assert(
+    /Elf me 01/.test(createFormInfo.jobsText) && /Hybrid 80k/.test(createFormInfo.jobsText) && /Done/.test(createFormInfo.jobsText),
+    `Seeded creation job not rendered: ${createFormInfo.jobsText}`,
+  );
+  const editLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./editor.html?avatar="]').count();
+  assert(editLinks === 1, `Admin dashboard should show one Editor link per avatar card, got ${editLinks}.`);
+  const oldSceneLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./scene-editor.html?avatar="]').count();
+  const oldEditorLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./avatar-editor.html?avatar="]').count();
+  assert(
+    oldSceneLinks === 0 && oldEditorLinks === 0,
+    `Admin cards should only link to the renamed Editor: ${oldSceneLinks}, ${oldEditorLinks}`,
+  );
   const cardInfo = await adminAppPage.evaluate(() => ({
     cards: document.querySelectorAll('.admin-avatar-card').length,
     thumbSrc: document.querySelector('.admin-card-thumb img')?.getAttribute('src') ?? '',
+    thumbCrossOrigin: document.querySelector('.admin-card-thumb img')?.getAttribute('crossorigin') ?? '',
     favoriteButtons: document.querySelectorAll('button[data-action="favorite"]').length,
     defaultButtons: document.querySelectorAll('button[data-action="default"]').length,
+    cardSelects: document.querySelectorAll('.admin-avatar-card select').length,
+    hasVoiceForm: Boolean(document.getElementById('admin-voice-form')),
     nameValue: document.querySelector('.admin-name-input')?.value ?? '',
   }));
-  assert(cardInfo.cards === 1 && cardInfo.favoriteButtons === 1 && cardInfo.defaultButtons === 1, `Admin card controls missing: ${JSON.stringify(cardInfo)}`);
-  assert(cardInfo.thumbSrc.includes('favicon.svg') && cardInfo.nameValue === 'Elf me 01', `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`);
+  assert(
+    cardInfo.cards === 1 &&
+      cardInfo.favoriteButtons === 1 &&
+      cardInfo.defaultButtons === 0 &&
+      cardInfo.cardSelects === 0 &&
+      !cardInfo.hasVoiceForm,
+    `Admin card controls mismatch: ${JSON.stringify(cardInfo)}`,
+  );
+  assert(
+    cardInfo.thumbSrc.includes('favicon.svg') &&
+      cardInfo.thumbCrossOrigin === 'anonymous' &&
+      cardInfo.nameValue === 'Elf me 01',
+    `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`,
+  );
 
   await adminAppPage.click('button[data-action="favorite"]');
   await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-favorite'), null, { timeout: 5000 });
   assert(adminPatches.some((patch) => patch.body.is_favorite === true), `Favorite PATCH missing: ${JSON.stringify(adminPatches)}`);
-
-  await adminAppPage.click('button[data-action="default"]');
-  await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-default'), null, { timeout: 5000 });
-  assert(defaultCalls.length === 1 && defaultCalls[0].avatar_id === 'elf-me-01-refined', `Default RPC missing: ${JSON.stringify(defaultCalls)}`);
 
   const nameInput = adminAppPage.locator('.admin-name-input');
   await nameInput.fill('Elf Renamed');
@@ -574,10 +673,52 @@ try {
     { timeout: 5000 },
   );
   assert(adminPatches.some((patch) => patch.body.label === 'Elf Renamed'), `Inline name PATCH missing: ${JSON.stringify(adminPatches)}`);
-  const cardSelects = await adminAppPage.locator('.admin-avatar-card select').count();
-  assert(cardSelects === 0, `TTS selectors should live in the Scene editor, not avatar cards (found ${cardSelects}).`);
 
-  // Upload a cloned PocketTTS voice-state safetensors.
+  // Queue a portrait creation job (local worker picks it up outside the test).
+  await adminAppPage.fill('#admin-create-id', 'generated-test');
+  await adminAppPage.fill('#admin-create-label', 'Generated Test');
+  await adminAppPage.selectOption('#admin-create-mode', 'lam-20k');
+  await adminAppPage.fill('#admin-create-subtitle', 'Generated from portrait');
+  await adminAppPage.setInputFiles('#admin-create-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
+  await adminAppPage.click('#admin-create-submit');
+  await adminAppPage.waitForFunction(
+    () => /Queued Generated Test/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    uploadedPortraits.some((upload) =>
+      upload.method === 'POST' &&
+      upload.path.includes('/storage/v1/object/portraits/generated-test-') &&
+      /^(image\/|multipart\/form-data)/.test(upload.contentType) &&
+      upload.data.length > 100,
+    ),
+    `Portrait was not uploaded: ${JSON.stringify(uploadedPortraits.map((item) => ({ path: item.path, method: item.method, type: item.contentType, bytes: item.data.length })))}`,
+  );
+  const createdJob = adminJobs.find((job) => job.avatar_id === 'generated-test');
+  assert(
+    createdJob &&
+      createdJob.label === 'Generated Test' &&
+      createdJob.mode === 'lam-20k' &&
+      createdJob.status === 'queued' &&
+      createdJob.published === true &&
+      createdJob.subtitle === 'Generated from portrait' &&
+      /^generated-test-\d+\.jpg$/.test(createdJob.source_path),
+    `Avatar creation job was not queued correctly: ${JSON.stringify(createdJob)}`,
+  );
+  await adminAppPage.waitForFunction(
+    () => {
+      const text = document.getElementById('admin-jobs-list')?.textContent ?? '';
+      return text.includes('Generated Test') && text.includes('Waiting for local worker') && text.includes('LAM 20k');
+    },
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
+  await adminAppPage.close();
+
+  // Editor: renamed scene editor at /editor.html owns background/lighting/voice,
+  // cloned voice uploads, the avatar editor link and set-default action.
   const voiceHeader = {};
   for (let layer = 0; layer < 6; layer += 1) {
     voiceHeader[`transformer.layers.${layer}.self_attn/cache`] = {
@@ -592,45 +733,20 @@ try {
   const voiceFixture = Buffer.concat([voicePrefix, voiceHeaderBytes, Buffer.alloc(6 * 8192)]);
   const voiceFixturePath = join(artifactsDir, 'cloned-voice-test.safetensors');
   writeFileSync(voiceFixturePath, voiceFixture);
-  await adminAppPage.fill('#admin-voice-id', 'cloned-test');
-  await adminAppPage.fill('#admin-voice-label', 'Cloned Test');
-  await adminAppPage.setInputFiles('#admin-voice-file', voiceFixturePath);
-  await adminAppPage.click('#admin-voice-submit');
-  await adminAppPage.waitForFunction(
-    () => /Saved cloned PocketTTS voice/.test(document.getElementById('admin-message')?.textContent ?? ''),
-    null,
-    { timeout: 10000 },
-  );
-  assert(
-    uploadedVoices.some((upload) => upload.method === 'POST' && upload.path.includes('pocket-voices/cloned-test.safetensors')),
-    `Cloned voice safetensors was not uploaded: ${JSON.stringify(uploadedVoices.map((item) => ({ path: item.path, method: item.method })))}`,
-  );
-  assert(
-    adminPocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
-    `Cloned voice row was not saved: ${JSON.stringify(adminPocketVoices)}`,
-  );
-  await adminAppPage.waitForFunction(
-    () => document.querySelector('.admin-voice-list')?.textContent?.includes('Cloned Test') === true,
-    null,
-    { timeout: 5000 },
-  );
-  await adminAppPage.screenshot({ path: join(artifactsDir, 'lab-admin-cards.png'), fullPage: true });
 
-  // Scene editor: loads background/lighting metadata only and previews the
-  // avatar through the embedded lab renderer (no editable splat extraction).
   adminRows = adminRows.map((row) => ({ ...row, published: false }));
   const scenePage = await adminContext.newPage();
-  scenePage.on('pageerror', (error) => pageErrors.push(`[scene-editor] ${error.message}`));
+  scenePage.on('pageerror', (error) => pageErrors.push(`[editor] ${error.message}`));
   scenePage.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(`[scene-editor] ${message.text()}`);
+    if (message.type() === 'error') consoleErrors.push(`[editor] ${message.text()}`);
   });
   scenePage.on('requestfailed', (request) =>
-    failedRequests.push(`[scene-editor] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    failedRequests.push(`[editor] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
   );
   scenePage.on('response', (response) => {
-    if (response.status() >= 400) badResponses.push(`[scene-editor] ${response.status()} ${response.url()}`);
+    if (response.status() >= 400) badResponses.push(`[editor] ${response.status()} ${response.url()}`);
   });
-  await scenePage.goto(`${origin}${BASE}scene-editor.html?avatar=elf-me-01-refined`, {
+  await scenePage.goto(`${origin}${BASE}editor.html?avatar=elf-me-01-refined`, {
     waitUntil: 'domcontentloaded',
   });
   await scenePage.waitForFunction(
@@ -644,13 +760,52 @@ try {
       sceneReady.previewBackground?.mode === 'studio' &&
       sceneReady.previewLighting?.shaderLighting === true &&
       sceneReady.avatarId === 'elf-me-01-refined',
-    `Scene editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
+    `Editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
   );
   assert(
-    sceneReady.ttsEngine === 'pocket' &&
-      sceneReady.ttsVoice === 'alba' &&
-      sceneReady.pocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
-    `Scene editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba',
+    `Editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+  );
+  const editorShellState = await scenePage.evaluate(() => ({
+    editAvatarHref: document.getElementById('sc-avatar-edit-link')?.getAttribute('href') ?? '',
+    editAvatarHidden: document.getElementById('sc-avatar-edit-link')?.hidden ?? true,
+    setDefaultDisabled: document.getElementById('sc-set-default')?.disabled ?? true,
+    setDefaultText: document.getElementById('sc-set-default')?.textContent ?? '',
+    hasVoiceForm: Boolean(document.getElementById('sc-voice-form')),
+    voiceListText: document.getElementById('sc-voice-list')?.textContent ?? '',
+  }));
+  assert(
+    editorShellState.editAvatarHref === './avatar-editor.html?avatar=elf-me-01-refined' &&
+      editorShellState.editAvatarHidden === false &&
+      editorShellState.setDefaultDisabled === false &&
+      /Set as default/.test(editorShellState.setDefaultText) &&
+      editorShellState.hasVoiceForm &&
+      /No cloned PocketTTS voices/.test(editorShellState.voiceListText),
+    `Editor header/sidebar state mismatch: ${JSON.stringify(editorShellState)}`,
+  );
+
+  // Upload a cloned PocketTTS voice-state safetensors from the Editor sidebar.
+  await scenePage.fill('#sc-voice-id', 'cloned-test');
+  await scenePage.fill('#sc-voice-label', 'Cloned Test');
+  await scenePage.setInputFiles('#sc-voice-file', voiceFixturePath);
+  await scenePage.click('#sc-voice-submit');
+  await scenePage.waitForFunction(
+    () => /Saved cloned PocketTTS voice/.test(document.getElementById('sc-message')?.textContent ?? ''),
+    null,
+    { timeout: 10000 },
+  );
+  assert(
+    uploadedVoices.some((upload) => upload.method === 'POST' && upload.path.includes('pocket-voices/cloned-test.safetensors')),
+    `Cloned voice safetensors was not uploaded: ${JSON.stringify(uploadedVoices.map((item) => ({ path: item.path, method: item.method })))}`,
+  );
+  assert(
+    adminPocketVoices.some((voice) => voice.id === 'cloned-test' && voice.label === 'Cloned Test'),
+    `Cloned voice row was not saved: ${JSON.stringify(adminPocketVoices)}`,
+  );
+  await scenePage.waitForFunction(
+    () => document.getElementById('sc-voice-list')?.textContent?.includes('Cloned Test') === true,
+    null,
+    { timeout: 5000 },
   );
   const sceneTtsState = await scenePage.evaluate(() => {
     const engine = document.getElementById('sc-tts-engine');
@@ -670,8 +825,21 @@ try {
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
-    `Scene editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
+    `Editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
   );
+
+  // Set default lives in the Editor now.
+  await scenePage.click('#sc-set-default');
+  await scenePage.waitForFunction(
+    () => /is now the default avatar/.test(window.__sceneEditor?.getState().message ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    defaultCalls.length === 1 && defaultCalls[0].avatar_id === 'elf-me-01-refined',
+    `Editor default RPC missing: ${JSON.stringify(defaultCalls)}`,
+  );
+  assert(await scenePage.locator('#sc-set-default').isDisabled(), 'Default button should disable after the avatar becomes default.');
   await scenePage.selectOption('#sc-tts-engine', 'phonon');
   const phononOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
     (options) => options.map((option) => option.value),
