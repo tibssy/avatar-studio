@@ -127,4 +127,6 @@ export interface TinyAsrState {
   detectingLanguage: boolean;
   /** True while the microphone stream is muted during an LLM/TTS reply. */
   paused: boolean;
+  /** Smoothed microphone input level, 0..1, for the UI meter. */
+  micLevel: number;
 }

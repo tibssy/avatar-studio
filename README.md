@@ -69,16 +69,17 @@ either is turned on and stops when both are off:
 
 ## Live voice conversation (on-device STT → local LLM → TTS)
 
-The lab dock has a dedicated Live row with the **Live** toggle, a local-LLM **model selector**
-(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M) and a **download/progress indicator**; **Reset view** took
-Live's old slot in the main button row. Press **Live** to start a hands-free on-device
-conversation:
+The control dock (buttons + status line) sits at the top center of the stage. Its dedicated Live
+row has the **Live** toggle, a local-LLM **model selector** (LFM3-1.7B / LFM2.5-1.2B /
+LFM2.5-350M) and a **download/progress indicator**; **Reset view** took Live's old slot in the main
+button row. Press **Live** to start a hands-free on-device conversation:
 
 - **Streaming STT:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first
   and standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
   `src/lib/tinyasr/tinyasrClient.ts` captures the microphone through an AudioWorklet that resamples
-  to 16 kHz mono. The transcript is logged in the left **Live speech** panel. Microphone audio stays
-  on the device and is never uploaded.
+  to 16 kHz mono. The left **Live speech** panel shows a thin microphone-level line and the current
+  turn's transcript, which clears after each completed turn (history stays in the chat log).
+  Microphone audio stays on the device and is never uploaded.
 - **Silero VAD end-of-utterance auto-send:** the worker requires Silero VAD (`silero_vad.onnx`) and
   emits TinyASR `partial`/`eou`/`commit`/`replace` events. The client marks a pending end-of-turn
   when `eou` confidence is above 0.5 (cancelled if speech resumes before `commit`), then sends only
@@ -88,9 +89,10 @@ conversation:
   a Transformers.js module Worker (`src/lib/llm/llmWorker.ts`, `src/lib/llm/llmClient.ts`). Models
   are hosted on Hugging Face and downloaded/cached in the browser on demand; nothing is sent to a
   server and no weights are committed to this repository. User and streamed assistant replies appear
-  as chat bubbles under the transcript in the left panel. Pressing Live starts downloading the
-  selected model if needed, and the download indicator reports progress, readiness or errors. Changing
-  the selector unloads the current model and loads the new choice when Live is active.
+  as Markdown-rendered chat bubbles (with the current avatar's name above replies) under the
+  transcript in the left panel. Pressing Live starts downloading the selected model if needed, and
+  the download indicator reports progress, readiness or errors. Changing the selector unloads the
+  current model and loads the new choice when Live is active.
 - **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
   whitespace) `tts` segments and queued to the active `MediaPipePlayer` or cloned
   `PocketWebGpuPlayer`. Segments synthesize sequentially while audio is scheduled gaplessly; the

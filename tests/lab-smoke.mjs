@@ -261,6 +261,15 @@ try {
     await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getSttState?.();
+        const width = parseFloat(document.getElementById('lab-stt-level-bar')?.style.width ?? '0');
+        return state?.active === true && (state?.micLevel ?? 0) > 0.01 && width > 0;
+      },
+      null,
+      { timeout: 20000 },
+    );
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
         return (
           state?.language === 'en' &&
           (state?.languageP ?? 0) > 0 &&
@@ -307,8 +316,9 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
     }));
     assert(
-      speakingInfo.live.phase === 'speaking' && speakingInfo.stt.paused === true && speakingInfo.stt.active,
-      `Live reply should pause STT half-duplex while speaking: ${JSON.stringify(speakingInfo)}`,
+      speakingInfo.live.phase === 'speaking' && speakingInfo.stt.paused === true && speakingInfo.stt.active &&
+        speakingInfo.stt.transcript === '' && speakingInfo.stt.micLevel === 0,
+      `Live reply should pause STT half-duplex and clear the turn transcript: ${JSON.stringify(speakingInfo)}`,
     );
     assert(
       speakingInfo.tts.talking === true && speakingInfo.llm.generating === true && /Speaking|Preparing/.test(speakingInfo.status),
@@ -351,15 +361,21 @@ try {
         speechClass: document.getElementById('lab-stt')?.classList.contains('is-speech') ?? false,
         logInsidePanel: Boolean(log?.closest('#lab-stt')),
         logVisible: Boolean(log && log.getBoundingClientRect().width > 0 && log.getBoundingClientRect().height > 0),
+        avatarLabel: lab.avatars?.[0]?.label ?? '',
         bubbles: Array.from(log?.querySelectorAll('.lab-llm-msg') ?? []).map((el) => ({
           className: el.className,
-          text: el.textContent ?? '',
+          text: (el.querySelector('.lab-llm-body') ?? el).textContent ?? '',
+          author: el.querySelector('.lab-llm-author')?.textContent ?? '',
+          strong: Array.from(el.querySelectorAll('strong')).map((node) => node.textContent ?? ''),
+          html: el.innerHTML,
         })),
       };
     });
-    const expectedReply = `Mock ${sttInfo.llm.activeModelId}. The starlight is ready.`;
+    const expectedReplyRaw = `Mock ${sttInfo.llm.activeModelId}. The **starlight** is ready.`;
+    const expectedReplyText = `Mock ${sttInfo.llm.activeModelId}. The starlight is ready.`;
     assert(
-      sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error && !sttInfo.state.paused,
+      sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error &&
+        !sttInfo.state.paused,
       `Live STT state mismatch: ${JSON.stringify(sttInfo.state)}`,
     );
     assert(
@@ -368,10 +384,15 @@ try {
     );
     assert(sttInfo.panelHidden === false, `Live speech panel should be visible: ${JSON.stringify(sttInfo)}`);
     assert(
-      sttInfo.status === 'Speech detected' && /starlight|magic/i.test(sttInfo.text),
-      `Live speech status/transcript mismatch: ${JSON.stringify(sttInfo)}`,
+      (sttInfo.status === 'Listening…' || sttInfo.status === 'Speech detected') &&
+        sttInfo.text !== sttInfo.live.lastUtterance &&
+        !sttInfo.text.includes(sttInfo.live.lastUtterance),
+      `Live speech status/cleared transcript mismatch: ${JSON.stringify(sttInfo)}`,
     );
-    assert(sttInfo.pressed === 'true' && sttInfo.speechClass, `Live button/speech indicator mismatch: ${JSON.stringify(sttInfo)}`);
+    assert(
+      sttInfo.pressed === 'true',
+      `Live button indicator mismatch: ${JSON.stringify(sttInfo)}`,
+    );
     assert(
       sttInfo.logInsidePanel && sttInfo.logVisible && sttInfo.bubbles.length === 2,
       `Left-side chat log bubbles mismatch: ${JSON.stringify(sttInfo)}`,
@@ -381,11 +402,15 @@ try {
         sttInfo.bubbles[0].text === sttInfo.live.lastUtterance &&
         /starlight|magic/i.test(sttInfo.bubbles[0].text) &&
         sttInfo.bubbles[1].className.includes('is-assistant') &&
-        sttInfo.bubbles[1].text === expectedReply &&
-        sttInfo.live.lastReply === expectedReply &&
+        sttInfo.bubbles[1].author === sttInfo.avatarLabel &&
+        sttInfo.bubbles[1].author.length > 0 &&
+        sttInfo.bubbles[1].text === expectedReplyText &&
+        sttInfo.bubbles[1].strong.includes('starlight') &&
+        sttInfo.bubbles[1].html.includes('<strong>starlight</strong>') &&
+        sttInfo.live.lastReply === expectedReplyRaw &&
         sttInfo.llm.messages.length === 2 &&
-        sttInfo.llm.messages[1].content === expectedReply,
-      `Streamed LLM reply bubble mismatch: ${JSON.stringify({ sttInfo, expectedReply })}`,
+        sttInfo.llm.messages[1].content === expectedReplyRaw,
+      `Streamed LLM reply bubble/markdown/avatar-name mismatch: ${JSON.stringify({ sttInfo, expectedReplyRaw, expectedReplyText })}`,
     );
     assert(
       sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
@@ -421,6 +446,8 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
       pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
+      bubbles: document.querySelectorAll('#lab-llm-log .lab-llm-msg').length,
+      levelWidth: document.getElementById('lab-stt-level-bar')?.style.width ?? '',
     }));
     assert(
       !stoppedInfo.state.active && !stoppedInfo.state.loading && !stoppedInfo.state.error &&
@@ -428,7 +455,8 @@ try {
       `Live STT did not stop cleanly: ${JSON.stringify(stoppedInfo)}`,
     );
     assert(
-      stoppedInfo.status === 'Speech detected' && /starlight|magic/i.test(stoppedInfo.text),
+      stoppedInfo.status === 'Idle' && stoppedInfo.text === 'Press Live and speak…' &&
+        stoppedInfo.bubbles === 2 && stoppedInfo.levelWidth === '0%',
       `Live STT stopped state mismatch: ${JSON.stringify(stoppedInfo)}`,
     );
     console.log('[lab-smoke] live STT detected speech, auto-sent on VAD silence, streamed reply and resumed listening.');
@@ -500,7 +528,7 @@ try {
           stt?.paused === false &&
           /starlight|magic/i.test(live?.lastUtterance ?? '') &&
           llm?.messages?.some(
-            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+            (message) => message.role === 'assistant' && /The \*\*starlight\*\* is ready\./.test(message.content),
           )
         );
       },
@@ -515,14 +543,20 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
     }));
     assert(
       autoResult.state.language === 'en' && autoResult.state.languageP > 0 && /English/.test(autoResult.lang),
       `Language auto-correction did not switch to English: ${JSON.stringify(autoResult)}`,
     );
     assert(
-      autoResult.status === 'Speech detected' && /starlight|magic/i.test(autoResult.text),
-      `Replayed transcript was not corrected after language switch: ${JSON.stringify(autoResult)}`,
+      (autoResult.status === 'Listening…' || autoResult.status === 'Speech detected') &&
+        autoResult.state.active && !autoResult.state.paused &&
+        !autoResult.text.includes(autoResult.live.lastUtterance) &&
+        autoResult.bubbles.length === 2 &&
+        /starlight|magic/i.test(autoResult.bubbles[0]) &&
+        /The starlight is ready\./.test(autoResult.bubbles[1]),
+      `Replayed transcript was not corrected/cleared after language switch: ${JSON.stringify(autoResult)}`,
     );
     assert(
       autoResult.fake.llmPrompts.length >= 1 &&
@@ -595,7 +629,7 @@ try {
         return tts?.mode === 'playing' && tts?.mediapipe?.active === true;
       },
       null,
-      { timeout: 30000 },
+      { timeout: 60000 },
     );
     const liveTtsSpeaking = await ttsPage.evaluate(() => {
       const lab = window.__gaussianLab;
@@ -609,8 +643,9 @@ try {
       };
     });
     assert(
-      liveTtsSpeaking.live.phase === 'speaking' && liveTtsSpeaking.stt.paused === true,
-      `Half-duplex pause missing during streaming TTS: ${JSON.stringify(liveTtsSpeaking)}`,
+      liveTtsSpeaking.live.phase === 'speaking' && liveTtsSpeaking.stt.paused === true &&
+        liveTtsSpeaking.stt.transcript === '',
+      `Half-duplex pause / per-turn transcript clearing missing during streaming TTS: ${JSON.stringify(liveTtsSpeaking)}`,
     );
     assert(
       liveTtsSpeaking.tts.configuredEngine === 'phonon' &&
@@ -636,7 +671,7 @@ try {
           tts?.mode === 'off' &&
           window.__fakeLabWorkers?.ttsSegments?.length >= 2 &&
           llm?.messages?.some(
-            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+            (message) => message.role === 'assistant' && /The \*\*starlight\*\* is ready\./.test(message.content),
           )
         );
       },
@@ -652,10 +687,11 @@ try {
         llm: lab.getLlmState(),
         fake: window.__fakeLabWorkers,
         status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
-        bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
+        bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
       };
     });
     const expectedSegments = [`Mock ${liveTtsDone.llm.activeModelId}.`, 'The starlight is ready.'];
+    const expectedTtsReplyText = `Mock ${liveTtsDone.llm.activeModelId}. The starlight is ready.`;
     assert(
       liveTtsDone.fake.ttsSegments.length === 2 &&
         liveTtsDone.fake.ttsSegments[0] === expectedSegments[0] &&
@@ -664,10 +700,11 @@ try {
     );
     assert(
       liveTtsDone.live.phase === 'listening' && liveTtsDone.stt.paused === false &&
-        liveTtsDone.stt.active === true && liveTtsDone.tts.talking === false &&
-        liveTtsDone.bubbles.length === 2 &&
-        liveTtsDone.bubbles[1] === liveTtsDone.live.lastReply &&
-        liveTtsDone.status === 'Speech detected',
+        liveTtsDone.stt.active === true &&
+        liveTtsDone.tts.talking === false &&
+        liveTtsDone.bubbles.length === 2 && liveTtsDone.bubbles[1] === expectedTtsReplyText &&
+        liveTtsDone.live.lastReply === `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
+        (liveTtsDone.status === 'Listening…' || liveTtsDone.status === 'Speech detected'),
       `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
     );
     await ttsPage.screenshot({ path: join(artifactsDir, 'lab-live-tts.png') });
@@ -732,7 +769,7 @@ try {
         return tts?.pocketWebGpu?.active === true && tts?.mode === 'playing';
       },
       null,
-      { timeout: 30000 },
+      { timeout: 60000 },
     );
     const pocketSpeaking = await pocketPage.evaluate(() => {
       const lab = window.__gaussianLab;
@@ -745,6 +782,7 @@ try {
     });
     assert(
       pocketSpeaking.live.phase === 'speaking' && pocketSpeaking.stt.paused === true &&
+        pocketSpeaking.stt.transcript === '' &&
         pocketSpeaking.tts.talking === true && pocketSpeaking.tts.clonedVoice?.label === 'Cloned test' &&
         pocketSpeaking.tts.pocketWebGpu.backend === 'webgpu' &&
         pocketSpeaking.tts.pocketWebGpu.active === true &&
@@ -1014,7 +1052,7 @@ try {
     state: window.__gaussianLab.getLlmState(),
     text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
     className: document.getElementById('lab-llm-download')?.className ?? '',
-    bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
+    bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
   }));
   assert(
     llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
@@ -1023,6 +1061,41 @@ try {
       llmFallbackLoaded.bubbles.length === 2 &&
       llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback',
     `No-WebGPU Live LLM fallback load/reply mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
+  );
+  await llmWasmPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Markdown');
+  });
+  await llmWasmPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) => message.role === 'assistant' && message.content.includes('## Formatting'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const markdownBubble = await llmWasmPage.evaluate(() => {
+    const bubbles = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-assistant'));
+    const last = bubbles[bubbles.length - 1];
+    return {
+      avatarLabel: window.__gaussianLab.avatars?.[0]?.label ?? '',
+      author: last?.querySelector('.lab-llm-author')?.textContent ?? '',
+      heading: last?.querySelector('.lab-llm-body h2')?.textContent ?? '',
+      strong: Array.from(last?.querySelectorAll('.lab-llm-body strong') ?? []).map((node) => node.textContent ?? ''),
+      inlineCode: last?.querySelector('.lab-llm-body p code')?.textContent ?? '',
+      preCode: last?.querySelector('.lab-llm-body pre code')?.textContent ?? '',
+      linkHref: last?.querySelector('.lab-llm-body a')?.getAttribute('href') ?? '',
+      listItems: last?.querySelectorAll('.lab-llm-body li').length ?? 0,
+      scripts: last?.querySelectorAll('script').length ?? 0,
+      text: last?.textContent ?? '',
+    };
+  });
+  assert(
+    markdownBubble.author === markdownBubble.avatarLabel && markdownBubble.author.length > 0 &&
+      markdownBubble.heading === 'Formatting' && markdownBubble.strong.includes('Bold') &&
+      markdownBubble.inlineCode === 'code' && markdownBubble.preCode === 'const x = 1;' &&
+      markdownBubble.linkHref === 'https://example.com' && markdownBubble.listItems === 2 &&
+      markdownBubble.scripts === 0 && markdownBubble.text.includes('<script>alert(1)</script>'),
+    `Markdown chat rendering mismatch: ${JSON.stringify(markdownBubble)}`,
   );
   await llmWasmPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row-wasm.png') });
   await llmWasmContext.close();

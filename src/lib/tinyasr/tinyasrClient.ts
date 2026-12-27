@@ -181,6 +181,8 @@ export class TinyAsrLiveClient {
   private micPeak = 0;
   private switchingMic = false;
   private paused = false;
+  private micLevel = 0;
+  private lastLevelEmit = 0;
 
   private committed: TinyAsrWord[] = [];
   private open: TinyAsrWord[] = [];
@@ -223,6 +225,7 @@ export class TinyAsrLiveClient {
       languageP: 0,
       detectingLanguage: false,
       paused: false,
+      micLevel: 0,
     };
   }
 
@@ -282,6 +285,7 @@ export class TinyAsrLiveClient {
       languageP: this.languageP,
       detectingLanguage: this.detectingLanguage,
       paused: this.paused,
+      micLevel: this.micLevel,
     };
     this.onUpdate?.({ ...this.state });
   }
@@ -447,9 +451,10 @@ export class TinyAsrLiveClient {
     if (type === 'events') {
       const events = Array.isArray(message.events) ? (message.events as TinyAsrEvent[]) : [];
       const replay = message.reset === true;
-      // While half-duplex muted for TTS, drop late audio events from the
-      // previous utterance. A language replay reset is still applied so the
-      // corrected transcript is shown.
+      // Ignore worker events after the user stopped/turned off Live, and drop
+      // late audio events from the previous utterance while half-duplex muted
+      // for TTS. A replay reset is still applied while active.
+      if (!this.active) return;
       if (this.paused && !replay) return;
       if (replay) {
         const pending = this.pendingReplay;
@@ -486,9 +491,13 @@ export class TinyAsrLiveClient {
       return;
     }
     if (type === 'stopped') {
+      // A new session start may already be in-flight; ignore the stale
+      // acknowledgement from the previous stop so its 'started' can finish.
+      if (this.startWaiter) return;
       this.sessionStarted = false;
       this.active = false;
       this.paused = false;
+      this.micLevel = 0;
       this.loading = false;
       this.switchingLanguage = false;
       this.detectingLanguage = false;
@@ -515,6 +524,7 @@ export class TinyAsrLiveClient {
   private handleFailure(error: Error, context = ''): void {
     const message = error.message || 'TinyASR failed.';
     this.paused = false;
+    this.micLevel = 0;
     this.resolveLidWaiters();
     this.switchingLanguage = false;
     this.pendingReplay = null;
@@ -679,7 +689,7 @@ export class TinyAsrLiveClient {
         if (gen !== this.sessionId) return;
         this.lidBusy = false;
         this.detectingLanguage = false;
-        if (!this.active) {
+        if (!this.active || this.paused) {
           this.emit();
           return;
         }
@@ -768,10 +778,17 @@ export class TinyAsrLiveClient {
     if (this.paused) return;
     if (!this.active || !this.capture || !this.sessionStarted || !this.worker) return;
     let peak = 0;
+    let sumSquares = 0;
     for (let i = 0; i < samples.length; i += 1) {
-      const value = Math.abs(samples[i]);
+      const sample = samples[i];
+      sumSquares += sample * sample;
+      const value = Math.abs(sample);
       if (value > peak) peak = value;
     }
+    const rms = Math.sqrt(sumSquares / Math.max(1, samples.length));
+    const target = Math.min(1, Math.max(0, (rms - 0.003) / 0.12));
+    this.micLevel += (target - this.micLevel) * (target > this.micLevel ? 0.6 : 0.18);
+    if (this.micLevel < 0.002) this.micLevel = 0;
     this.micHeard += samples.length;
     if (peak > this.micPeak) this.micPeak = peak;
     if (this.capture.raw && !this.switchingMic && this.micHeard >= 32000 && this.micPeak < 0.001) {
@@ -782,6 +799,11 @@ export class TinyAsrLiveClient {
     this.recordedSamples += samples.length;
     this.worker.postMessage({ type: 'audio', samples }, [samples.buffer]);
     this.autoStep();
+    const now = performance.now();
+    if (now - this.lastLevelEmit >= 45) {
+      this.lastLevelEmit = now;
+      this.emit();
+    }
   }
 
   private async switchToProcessedMic(): Promise<void> {
@@ -827,6 +849,8 @@ export class TinyAsrLiveClient {
     this.recordedChunks = [];
     this.recordedSamples = 0;
     this.paused = false;
+    this.micLevel = 0;
+    this.lastLevelEmit = 0;
     this.active = true;
     this.loading = true;
     this.error = '';
@@ -900,6 +924,12 @@ export class TinyAsrLiveClient {
     this.sessionStarted = false;
     this.detectingLanguage = false;
     this.paused = false;
+    this.micLevel = 0;
+    this.committed = [];
+    this.open = [];
+    this.tail = [];
+    this.recordedChunks = [];
+    this.recordedSamples = 0;
     this.pendingUtterance = [];
     this.pendingEou = null;
     if (this.capture) {
@@ -938,11 +968,32 @@ export class TinyAsrLiveClient {
   pause(): void {
     if (!this.active || this.paused) return;
     this.paused = true;
+    this.micLevel = 0;
     this.pendingUtterance = [];
     this.pendingEou = null;
     this.open = [];
     this.tail = [];
     this.status = 'Paused';
+    this.emit();
+  }
+
+  /**
+   * Clear the per-turn STT text and replay/LID buffers while keeping the
+   * current language and worker session. Called after an utterance is sent so
+   * the left transcript area starts clean on the next turn.
+   */
+  clearTurnTranscript(): void {
+    this.committed = [];
+    this.open = [];
+    this.tail = [];
+    this.pendingUtterance = [];
+    this.pendingEou = null;
+    this.recordedChunks = [];
+    this.recordedSamples = 0;
+    this.lidStep = 0;
+    this.lidRetryAt = 0;
+    this.lidConfirmed = false;
+    this.micLevel = 0;
     this.emit();
   }
 

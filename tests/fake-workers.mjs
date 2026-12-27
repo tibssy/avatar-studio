@@ -74,13 +74,35 @@ export function installFakeLabWorkers(options = {}) {
         [...(message.messages || [])].reverse().find((item) => item.role === 'user')?.content ?? '';
       state.llmPrompts.push(lastUser);
       if (/starlight|magic/i.test(lastUser)) {
-        const reply = `Mock ${this.modelId}. The starlight is ready.`;
+        const reply = `Mock ${this.modelId}. The **starlight** is ready.`;
         this.emit({ type: 'delta', id: message.id, text: 'Mock ' });
         this.later(() => this.emit({ type: 'delta', id: message.id, text: `${this.modelId}. ` }), 20);
         this.later(() => {
-          this.emit({ type: 'delta', id: message.id, text: 'The starlight is ready.' });
+          this.emit({ type: 'delta', id: message.id, text: 'The **starlight** is ready.' });
           this.emit({ type: 'result', id: message.id, text: reply, tokens: 10, ms: 300 });
         }, 300);
+        return;
+      }
+      if (/markdown/i.test(lastUser)) {
+        const reply = [
+          '## Formatting',
+          '',
+          '**Bold** and `code` plus [link](https://example.com).',
+          '',
+          '- one',
+          '- two',
+          '',
+          '```js',
+          'const x = 1;',
+          '```',
+          '',
+          '<script>alert(1)</script>',
+        ].join('\n');
+        this.emit({ type: 'delta', id: message.id, text: reply });
+        this.later(
+          () => this.emit({ type: 'result', id: message.id, text: reply, tokens: 30, ms: 20 }),
+          30,
+        );
         return;
       }
       const reply = `Mock ${this.modelId}: ${lastUser}`;

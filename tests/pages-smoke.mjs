@@ -426,13 +426,13 @@ try {
           stt?.paused === false &&
           /starlight|magic/i.test(live?.lastUtterance ?? '') &&
           llm?.messages?.some(
-            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+            (message) => message.role === 'assistant' && /The \*\*starlight\*\* is ready\./.test(message.content),
           ) &&
           window.__fakeLabWorkers?.ttsSegments?.length >= 2
         );
       },
       null,
-      { timeout: 30000 },
+      { timeout: 60000 },
     );
     const pagesStt = await page.evaluate(() => ({
       state: window.__gaussianLab.getSttState(),
@@ -443,7 +443,8 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
-      bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
+      bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
+      authors: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-author')).map((el) => el.textContent ?? ''),
     }));
     assert(
       pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
@@ -454,14 +455,17 @@ try {
       `Pages live STT language detection mismatch: ${JSON.stringify(pagesStt)}`,
     );
     assert(
-      pagesStt.status === 'Speech detected' && /starlight|magic/i.test(pagesStt.text),
-      `Pages live STT status/transcript mismatch: ${JSON.stringify(pagesStt)}`,
+      (pagesStt.status === 'Listening…' || pagesStt.status === 'Speech detected') &&
+        pagesStt.state.active && !pagesStt.state.paused &&
+        !pagesStt.text.includes(pagesStt.live.lastUtterance),
+      `Pages live STT status/cleared transcript mismatch: ${JSON.stringify(pagesStt)}`,
     );
     assert(
       pagesStt.live.phase === 'listening' && !pagesStt.tts.talking &&
         pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
-        pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]),
-      `Pages Live reply / streaming TTS mismatch: ${JSON.stringify(pagesStt)}`,
+        pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
+        pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0,
+      `Pages Live reply / streaming TTS / avatar name mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {
       assert(

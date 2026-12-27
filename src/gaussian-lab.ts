@@ -74,6 +74,7 @@ import {
 } from './avatarGhost';
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
 import { tinyAsrLanguageName, type TinyAsrUtterance } from './lib/tinyasr/protocol';
+import { markdownToPlainText, renderMarkdown } from './lib/markdown';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
   DEFAULT_LLM_MODEL_ID,
@@ -453,6 +454,7 @@ const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
 const sttPanel = need<HTMLDivElement>('lab-stt');
 const sttLangEl = need<HTMLSpanElement>('lab-stt-lang');
 const sttStateEl = need<HTMLSpanElement>('lab-stt-state');
+const sttLevelBar = need<HTMLElement>('lab-stt-level-bar');
 const sttTextEl = need<HTMLDivElement>('lab-stt-text');
 const llmModelSelect = need<HTMLSelectElement>('lab-llm-model');
 const llmDownloadEl = need<HTMLDivElement>('lab-llm-download');
@@ -833,6 +835,7 @@ let sttState: TinyAsrState = {
   languageP: 0,
   detectingLanguage: false,
   paused: false,
+  micLevel: 0,
 };
 
 type LivePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -2418,10 +2421,14 @@ class LiveSpeechSegmenter {
     const sentence = /[.!?。！？]+(?:\s+|$)|\n+/g;
     let consumed = 0;
     let match: RegExpExecArray | null;
+    const emit = (piece: string): void => {
+      const spoken = markdownToPlainText(piece);
+      if (spoken) out.push(spoken);
+    };
     while ((match = sentence.exec(this.rest))) {
       const end = match.index + match[0].length;
       const piece = this.rest.slice(consumed, end).trim();
-      if (piece) out.push(piece);
+      if (piece) emit(piece);
       consumed = end;
     }
     if (consumed > 0) this.rest = this.rest.slice(consumed);
@@ -2429,12 +2436,12 @@ class LiveSpeechSegmenter {
       const space = this.rest.lastIndexOf(' ', MAX_LIVE_SPEECH_SEGMENT);
       const cut = space > 40 ? space : MAX_LIVE_SPEECH_SEGMENT;
       const piece = this.rest.slice(0, cut).trim();
-      if (piece) out.push(piece);
+      if (piece) emit(piece);
       this.rest = this.rest.slice(cut).trimStart();
     }
     if (flush) {
       const tail = this.rest.trim();
-      if (tail) out.push(tail);
+      if (tail) emit(tail);
       this.rest = '';
     }
     return out;
@@ -2455,6 +2462,10 @@ function renderSttUi(): void {
   sttPanel.classList.toggle('is-active', sttState.active || sttState.loading || liveEnabled);
   sttPanel.classList.toggle('is-speech', sttState.active && !liveBusy && speechDetected);
   sttPanel.classList.toggle('is-error', Boolean(sttState.error));
+  const micLevel = sttState.active && !sttState.paused && !liveBusy
+    ? Math.max(0, Math.min(1, sttState.micLevel ?? 0))
+    : 0;
+  sttLevelBar.style.width = `${Math.round(micLevel * 100)}%`;
   updateToggle(liveBtn, liveEnabled || sttState.active || sttState.loading);
   sttLangEl.hidden = sttPanel.hidden;
   sttLangEl.textContent = sttState.language
@@ -2602,10 +2613,12 @@ function handleLiveUtterance(utterance: TinyAsrUtterance): void {
   const turn = ++liveTurn;
   liveLastUtterance = prompt;
   liveLastReply = '';
-  // Half-duplex: mute TinyASR while the local LLM thinks and TTS speaks, so
-  // the avatar's own voice cannot be transcribed and re-sent in a loop.
-  sttClient?.pause();
   livePhase = 'thinking';
+  // Half-duplex: mute TinyASR while the local LLM thinks and TTS speaks, so
+  // the avatar's own voice cannot be transcribed and re-sent in a loop. The
+  // left transcript area is cleared per turn; history stays in the chat log.
+  sttClient?.pause();
+  sttClient?.clearTurnTranscript();
   renderLlmUi();
   statusDirty = true;
   void runLiveTurn(turn, prompt);
@@ -2815,16 +2828,32 @@ function populateLlmModels(): void {
   }
 }
 
+function avatarChatName(): string {
+  return avatar.label?.trim() || avatar.id || 'Avatar';
+}
+
 function renderLlmMessages(): void {
   const messages = llmState.messages;
   const nodes: HTMLElement[] = [];
+  const avatarName = avatarChatName();
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i];
     const el = document.createElement('div');
     el.className = `lab-llm-msg is-${message.role}`;
-    el.textContent =
-      message.content ||
-      (message.role === 'assistant' && llmState.generating && i === messages.length - 1 ? '…' : '');
+    if (message.role === 'assistant') {
+      const author = document.createElement('span');
+      author.className = 'lab-llm-author';
+      author.textContent = avatarName;
+      const body = document.createElement('div');
+      body.className = 'lab-llm-body';
+      const content =
+        message.content ||
+        (llmState.generating && i === messages.length - 1 ? '…' : '');
+      body.innerHTML = renderMarkdown(content);
+      el.append(author, body);
+    } else {
+      el.textContent = message.content;
+    }
     nodes.push(el);
   }
   if (llmState.error && !llmState.loading) {
