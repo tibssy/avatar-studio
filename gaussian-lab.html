@@ -19,18 +19,33 @@
       <div id="lab-light-shadow" class="lab-light-overlay lab-light-shadow" aria-hidden="true"></div>
 
       <header class="lab-topbar">
-        <div class="lab-brand">
-          <span class="lab-dot"></span>
-          <div>
-            <strong>Avatar Live</strong>
-            <span id="lab-subtitle">Loading lightweight 3DGS avatar…</span>
+        <div class="lab-topbar-head">
+          <div class="lab-brand">
+            <span class="lab-dot"></span>
+            <div>
+              <strong>Avatar Live</strong>
+              <span id="lab-subtitle">Loading lightweight 3DGS avatar…</span>
+            </div>
+          </div>
+          <div class="lab-pills">
+            <span id="lab-progress" class="lab-pill">Loading…</span>
+            <span id="lab-splats" class="lab-pill">20,018 splats</span>
+            <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
+            <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
           </div>
         </div>
-        <div class="lab-pills">
-          <span id="lab-progress" class="lab-pill">Loading…</span>
-          <span id="lab-splats" class="lab-pill">20,018 splats</span>
-          <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
-          <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
+        <div class="lab-topbar-controls">
+          <div class="lab-dock lab-dock-main" role="toolbar" aria-label="Avatar controls">
+            <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
+            <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
+            <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
+            <button id="lab-reset-btn" class="lab-btn" type="button">Reset view</button>
+            <span class="lab-divider" aria-hidden="true"></span>
+            <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
+            <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>
+            <button id="lab-talk-btn" class="lab-btn" type="button" aria-pressed="false">Talk</button>
+            <button id="lab-blink-btn" class="lab-btn" type="button">Blink</button>
+          </div>
         </div>
       </header>
 
@@ -57,17 +72,6 @@
       </div>
 
       <div class="lab-dock-wrap">
-        <div class="lab-dock lab-dock-main" role="toolbar" aria-label="Avatar controls">
-          <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
-          <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
-          <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
-          <button id="lab-reset-btn" class="lab-btn" type="button">Reset view</button>
-          <span class="lab-divider" aria-hidden="true"></span>
-          <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
-          <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>
-          <button id="lab-talk-btn" class="lab-btn" type="button" aria-pressed="false">Talk</button>
-          <button id="lab-blink-btn" class="lab-btn" type="button">Blink</button>
-        </div>
         <div class="lab-dock lab-dock-live" role="group" aria-label="Live voice conversation">
           <button id="lab-live-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Talk hands-free: on-device speech recognition sends each utterance to the local LLM on silence and speaks the streamed reply with TTS">Live</button>
           <select id="lab-llm-model" class="lab-live-model-select" aria-label="Live local LLM model"></select>

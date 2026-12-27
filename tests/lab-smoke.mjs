@@ -875,6 +875,10 @@ try {
     const main = document.querySelector('.lab-dock-main');
     const liveRow = document.querySelector('.lab-dock-live');
     const log = document.getElementById('lab-llm-log');
+    const pillsRect = document.querySelector('.lab-pills')?.getBoundingClientRect();
+    const mainRect = main?.getBoundingClientRect();
+    const liveRect = liveRow?.getBoundingClientRect();
+    const statusRect = document.getElementById('lab-status')?.getBoundingClientRect();
     return {
       mainButtons: Array.from(main?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
       liveButtons: Array.from(liveRow?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
@@ -894,6 +898,21 @@ try {
         value: option.value,
         label: option.textContent?.trim() ?? '',
       })),
+      pillsTopRight: Boolean(
+        pillsRect &&
+          pillsRect.top < window.innerHeight * 0.15 &&
+          Math.abs(pillsRect.right - (window.innerWidth - 22)) < 6,
+      ),
+      mainCenteredHorizontally: Boolean(
+        mainRect &&
+          Math.abs((mainRect.left + mainRect.right) / 2 - window.innerWidth / 2) < 8,
+      ),
+      liveNearBottom: Boolean(liveRect && liveRect.top > window.innerHeight * 0.65),
+      statusUnderLive: Boolean(
+        liveRect && statusRect &&
+          statusRect.top >= liveRect.bottom &&
+          Math.abs((statusRect.left + statusRect.right) / 2 - (liveRect.left + liveRect.right) / 2) < 20,
+      ),
     };
   });
   assert(!llmLayout.hasChatButton && !llmLayout.hasOldPanel, 'Provisional Chat button/panel should be removed.');
@@ -906,6 +925,11 @@ try {
     llmLayout.mainButtons.includes('Reset view') && !llmLayout.mainButtons.includes('Live') &&
       llmLayout.liveButtons.includes('Live') && !llmLayout.liveButtons.includes('Reset view'),
     `Live and Reset view should swap dock rows: ${JSON.stringify(llmLayout)}`,
+  );
+  assert(
+    llmLayout.pillsTopRight && llmLayout.mainCenteredHorizontally &&
+      llmLayout.liveNearBottom && llmLayout.statusUnderLive,
+    `Pills should be top-right, main controls centered and Live/status at the bottom: ${JSON.stringify(llmLayout)}`,
   );
   assert(
     llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&

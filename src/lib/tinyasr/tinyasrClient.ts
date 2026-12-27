@@ -337,10 +337,9 @@ export class TinyAsrLiveClient {
       case 'partial':
         this.open = Array.isArray(event.open) ? event.open : [];
         this.tail = Array.isArray(event.tail) ? event.tail : [];
-        if (!replay && this.pendingEou && (this.open.length > 0 || this.tail.length > 0)) {
-          // Speech resumed before the pause committed: cancel the pending end.
-          this.pendingEou = null;
-        }
+        // Do not cancel a pending end-of-turn on partial updates: TinyASR can
+        // refresh partials between the eou event and its following commit.
+        // The next commit is the authoritative utterance boundary.
         break;
       case 'eou':
         if (!replay && typeof event.p === 'number' && event.p > 0.5) {

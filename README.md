@@ -69,10 +69,12 @@ either is turned on and stops when both are off:
 
 ## Live voice conversation (on-device STT → local LLM → TTS)
 
-The control dock (buttons + status line) sits at the top center of the stage. Its dedicated Live
-row has the **Live** toggle, a local-LLM **model selector** (LFM3-1.7B / LFM2.5-1.2B /
-LFM2.5-350M) and a **download/progress indicator**; **Reset view** took Live's old slot in the main
-button row. Press **Live** to start a hands-free on-device conversation:
+The top bar has the **Avatar Live** brand bubble at left and the status pills at top right, with
+the centered main control dock directly below. The dedicated Live row at the very bottom center
+has the **Live** toggle, a local-LLM **model selector** (LFM3-1.7B / LFM2.5-1.2B /
+LFM2.5-350M) and a **download/progress indicator**, with the status line directly underneath;
+**Reset view** took Live's old slot in the main button row. Press **Live** to start a hands-free
+on-device conversation:
 
 - **Streaming STT:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first
   and standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
@@ -82,8 +84,8 @@ button row. Press **Live** to start a hands-free on-device conversation:
   Microphone audio stays on the device and is never uploaded.
 - **Silero VAD end-of-utterance auto-send:** the worker requires Silero VAD (`silero_vad.onnx`) and
   emits TinyASR `partial`/`eou`/`commit`/`replace` events. The client marks a pending end-of-turn
-  when `eou` confidence is above 0.5 (cancelled if speech resumes before `commit`), then sends only
-  the newly committed words on `commit`. Replayed history after a language switch and manual Stop
+  when `eou` confidence is above 0.5, then sends only the newly committed words on the
+  following `commit` (partial refreshes between `eou` and `commit` do not cancel it). Replayed history after a language switch and manual Stop
   never trigger a send.
 - **Local LLM + left chat log:** the utterance goes to the selected Liquid AI LFM model running in
   a Transformers.js module Worker (`src/lib/llm/llmWorker.ts`, `src/lib/llm/llmClient.ts`). Models

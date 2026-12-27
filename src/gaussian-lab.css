@@ -86,11 +86,26 @@ button {
   right: 0;
   z-index: 10;
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
   padding: 18px 22px;
   pointer-events: none;
+}
+
+.lab-topbar-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 12px;
+  min-width: 0;
+}
+
+.lab-topbar-controls {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
 }
 
 .lab-brand {
@@ -237,7 +252,7 @@ button {
 .lab-error {
   position: absolute;
   left: 50%;
-  top: 246px;
+  top: 165px;
   z-index: 12;
   width: min(620px, calc(100vw - 36px));
   padding: 12px 15px;
@@ -260,7 +275,7 @@ button {
 
 .lab-preview {
   position: absolute;
-  top: 246px;
+  top: 165px;
   right: 22px;
   z-index: 8;
   width: 154px;
@@ -318,7 +333,7 @@ button {
 
 .lab-stt {
   position: absolute;
-  top: 246px;
+  top: 165px;
   left: 22px;
   z-index: 8;
   width: min(370px, calc(100vw - 44px));
@@ -684,8 +699,7 @@ button {
 .lab-dock-wrap {
   position: absolute;
   left: 50%;
-  top: 84px;
-  bottom: auto;
+  bottom: 54px;
   z-index: 10;
   display: flex;
   flex-direction: column;
@@ -881,8 +895,13 @@ button {
 @media (max-width: 820px) {
   .lab-topbar {
     padding: 12px;
+    gap: 8px;
+  }
+
+  .lab-topbar-head {
     flex-direction: column;
     align-items: stretch;
+    gap: 6px;
   }
 
   .lab-brand {
@@ -899,17 +918,17 @@ button {
   }
 
   .lab-error {
-    top: 330px;
+    top: 228px;
   }
 
   .lab-preview {
-    top: 330px;
+    top: 228px;
     right: 12px;
     width: 118px;
   }
 
   .lab-stt {
-    top: 330px;
+    top: 228px;
     left: 12px;
     width: min(260px, calc(100vw - 148px));
   }
@@ -946,8 +965,7 @@ button {
   }
 
   .lab-dock-wrap {
-    top: 126px;
-    bottom: auto;
+    bottom: 52px;
   }
 
   .lab-dock {
@@ -988,7 +1006,7 @@ button {
   .lab-watermark {
     top: auto;
     right: 12px;
-    bottom: 46px;
+    bottom: 164px;
     font-size: 0.62rem;
     padding: 3px 9px;
   }
