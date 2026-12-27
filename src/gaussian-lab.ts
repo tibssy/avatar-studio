@@ -433,7 +433,6 @@ function need<T extends HTMLElement>(id: string): T {
 const stage = need<HTMLDivElement>('avatar-stage');
 const subtitle = need<HTMLSpanElement>('lab-subtitle');
 const progressPill = need<HTMLSpanElement>('lab-progress');
-const splatsPill = need<HTMLSpanElement>('lab-splats');
 const loader = need<HTMLDivElement>('lab-loader');
 const loaderText = need<HTMLSpanElement>('lab-loader-text');
 const errorBox = need<HTMLDivElement>('lab-error');
@@ -444,7 +443,6 @@ const statusEl = need<HTMLDivElement>('lab-status');
 const trackFaceBtn = need<HTMLButtonElement>('lab-track-face-btn');
 const copyEmotionBtn = need<HTMLButtonElement>('lab-copy-emotion-btn');
 const recenterBtn = need<HTMLButtonElement>('lab-recenter-btn');
-const idleBtn = need<HTMLButtonElement>('lab-idle-btn');
 const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
 const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
@@ -636,7 +634,7 @@ let eyeRecolorTexture: DataTexture | null = null;
 const currentWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
 
-let idleMotion = true;
+const idleMotion = true;
 let smiling = false;
 let talking = false;
 let smileLevel = 0;
@@ -2397,9 +2395,6 @@ function configureScene(): void {
   installEyeRecolor();
   installAvatarGhost();
 
-  const count = viewer.gaussianSplatCount ?? 0;
-  if (count > 0) splatsPill.textContent = `${count.toLocaleString('en-US')} splats`;
-  else splatsPill.hidden = true;
 }
 
 const MAX_LIVE_SPEECH_SEGMENT = 180;
@@ -2951,11 +2946,6 @@ function bindControls(): void {
     if (liveEnabled) void ensureLiveLlm();
     renderLlmUi();
   });
-  idleBtn.addEventListener('click', () => {
-    idleMotion = !idleMotion;
-    updateToggle(idleBtn, idleMotion);
-    statusDirty = true;
-  });
   smileBtn.addEventListener('click', () => {
     smiling = !smiling;
     updateToggle(smileBtn, smiling);
@@ -3011,7 +3001,6 @@ function bindControls(): void {
   });
   recenterBtn.addEventListener('click', recenterTracking);
   recenterBtn.disabled = true;
-  updateToggle(idleBtn, idleMotion);
   updateToggle(trackFaceBtn, false);
   updateToggle(copyEmotionBtn, false);
 }

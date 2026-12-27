@@ -157,7 +157,7 @@ try {
   );
   const subtitle = await page.locator('#lab-subtitle').innerText();
   assert(subtitle.includes('LAM-20K'), `Unexpected lab subtitle: ${subtitle}`);
-  assert((await page.locator('#lab-splats').innerText()).trim() === '20,018 splats', 'Splat count pill mismatch.');
+  assert((await page.locator('#lab-splats').count()) === 0, 'Splat count pill should be removed from the top-right area.');
   assert(await page.locator('#lab-preview').isHidden(), 'Camera preview should be hidden before starting the camera.');
   const labInfo = await page.evaluate(() => {
     const lab = window.__gaussianLab;
@@ -875,13 +875,32 @@ try {
     const main = document.querySelector('.lab-dock-main');
     const liveRow = document.querySelector('.lab-dock-live');
     const log = document.getElementById('lab-llm-log');
+    const brandRect = document.querySelector('.lab-brand')?.getBoundingClientRect();
     const pillsRect = document.querySelector('.lab-pills')?.getBoundingClientRect();
     const mainRect = main?.getBoundingClientRect();
     const liveRect = liveRow?.getBoundingClientRect();
-    const statusRect = document.getElementById('lab-status')?.getBoundingClientRect();
+    const statusEl = document.getElementById('lab-status');
+    const statusRect = statusEl?.getBoundingClientRect();
     return {
-      mainButtons: Array.from(main?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
+      mainButtons: Array.from(main?.querySelectorAll('button') ?? []).map(
+        (b) => b.textContent?.trim() || b.getAttribute('aria-label')?.trim() || '',
+      ),
+      mainIconButtons: Array.from(main?.querySelectorAll('.lab-icon-btn') ?? []).map((b) => ({
+        id: b.id,
+        label: b.getAttribute('aria-label') ?? '',
+        svg: Boolean(b.querySelector('svg')),
+      })),
       liveButtons: Array.from(liveRow?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
+      idleButtonExists: document.getElementById('lab-idle-btn') !== null,
+      copyEmotionLabel: document.getElementById('lab-copy-emotion-btn')?.textContent?.trim() ?? '',
+      statusText: statusEl?.textContent?.trim() ?? '',
+      statusInFooter: Boolean(statusEl?.closest('.lab-footer')),
+      statusInLeftFooter: Boolean(
+        statusRect && statusRect.left >= 16 && statusRect.left <= 28 && statusRect.bottom > window.innerHeight - 60,
+      ),
+      footerLeftHintExists: Array.from(document.querySelectorAll('.lab-footer > span')).some(
+        (el) => !el.classList.contains('lab-disclosure') && /Drag to turn head/.test(el.textContent ?? ''),
+      ),
       liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
       resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
       liveInLiveRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
@@ -907,12 +926,14 @@ try {
         mainRect &&
           Math.abs((mainRect.left + mainRect.right) / 2 - window.innerWidth / 2) < 8,
       ),
-      liveNearBottom: Boolean(liveRect && liveRect.top > window.innerHeight * 0.65),
-      statusUnderLive: Boolean(
-        liveRect && statusRect &&
-          statusRect.top >= liveRect.bottom &&
-          Math.abs((statusRect.left + statusRect.right) / 2 - (liveRect.left + liveRect.right) / 2) < 20,
+      mainSameRowAsBrandAndPills: Boolean(
+        brandRect && mainRect && pillsRect &&
+          Math.abs(brandRect.top - mainRect.top) < 20 &&
+          Math.abs(pillsRect.top - mainRect.top) < 20 &&
+          mainRect.left >= brandRect.right &&
+          mainRect.right <= pillsRect.left,
       ),
+      liveNearBottom: Boolean(liveRect && liveRect.top > window.innerHeight * 0.65),
     };
   });
   assert(!llmLayout.hasChatButton && !llmLayout.hasOldPanel, 'Provisional Chat button/panel should be removed.');
@@ -922,14 +943,24 @@ try {
     `Live dock row / left chat log layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmLayout.mainButtons.includes('Reset view') && !llmLayout.mainButtons.includes('Live') &&
-      llmLayout.liveButtons.includes('Live') && !llmLayout.liveButtons.includes('Reset view'),
-    `Live and Reset view should swap dock rows: ${JSON.stringify(llmLayout)}`,
+    !llmLayout.idleButtonExists && llmLayout.copyEmotionLabel === 'Copy face' &&
+      llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Idle motion') &&
+      !llmLayout.mainButtons.includes('Copy face emotion') && !llmLayout.mainButtons.includes('Live') &&
+      llmLayout.mainButtons.includes('Recenter face') && llmLayout.mainButtons.includes('Reset view') &&
+      llmLayout.mainButtons.includes('Smile') && llmLayout.mainButtons.includes('Talk') &&
+      llmLayout.mainButtons.includes('Blink') &&
+      llmLayout.liveButtons.includes('Live') && !llmLayout.liveButtons.includes('Reset view') &&
+      llmLayout.mainIconButtons.length === 2 &&
+      llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
+    `Control button labels/icon buttons/idle removal mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmLayout.pillsTopRight && llmLayout.mainCenteredHorizontally &&
-      llmLayout.liveNearBottom && llmLayout.statusUnderLive,
-    `Pills should be top-right, main controls centered and Live/status at the bottom: ${JSON.stringify(llmLayout)}`,
+    llmLayout.pillsTopRight && llmLayout.mainCenteredHorizontally && llmLayout.mainSameRowAsBrandAndPills &&
+      llmLayout.liveNearBottom && llmLayout.statusInFooter && llmLayout.statusInLeftFooter &&
+      !llmLayout.footerLeftHintExists &&
+      llmLayout.statusText.includes('Idle motion on') &&
+      llmLayout.statusText.includes('use Track face or Copy face emotion to start the camera'),
+    `Topbar/footer layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
     llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&

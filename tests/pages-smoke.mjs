@@ -325,6 +325,9 @@ try {
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
   const pagesLiveRow = await page.evaluate(() => ({
     liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
+    statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
+    hasSplatsPill: document.getElementById('lab-splats') !== null,
+    hasIdleButton: document.getElementById('lab-idle-btn') !== null,
     resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
     liveInRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
     modelInRow: Boolean(document.getElementById('lab-llm-model')?.closest('.lab-dock-live')),
@@ -335,7 +338,9 @@ try {
     hasOldChat: document.getElementById('lab-llm-btn') !== null || document.getElementById('lab-llm') !== null,
   }));
   assert(
-    pagesLiveRow.liveText === 'Live' && pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
+    pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter &&
+      !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
+      pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
       pagesLiveRow.options.join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
       pagesLiveRow.logInsideStt && !pagesLiveRow.hasOldChat,

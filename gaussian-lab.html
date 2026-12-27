@@ -19,7 +19,7 @@
       <div id="lab-light-shadow" class="lab-light-overlay lab-light-shadow" aria-hidden="true"></div>
 
       <header class="lab-topbar">
-        <div class="lab-topbar-head">
+        <div class="lab-topbar-row">
           <div class="lab-brand">
             <span class="lab-dot"></span>
             <div>
@@ -27,24 +27,20 @@
               <span id="lab-subtitle">Loading lightweight 3DGS avatar…</span>
             </div>
           </div>
-          <div class="lab-pills">
-            <span id="lab-progress" class="lab-pill">Loading…</span>
-            <span id="lab-splats" class="lab-pill">20,018 splats</span>
-            <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
-            <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
-          </div>
-        </div>
-        <div class="lab-topbar-controls">
           <div class="lab-dock lab-dock-main" role="toolbar" aria-label="Avatar controls">
             <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
-            <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
-            <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
-            <button id="lab-reset-btn" class="lab-btn" type="button">Reset view</button>
+            <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face</button>
+            <button id="lab-recenter-btn" class="lab-btn lab-icon-btn" type="button" disabled aria-label="Recenter face" title="Set your current face position as the neutral center"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
+            <button id="lab-reset-btn" class="lab-btn lab-icon-btn" type="button" aria-label="Reset view" title="Reset camera and head view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
             <span class="lab-divider" aria-hidden="true"></span>
-            <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
             <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>
             <button id="lab-talk-btn" class="lab-btn" type="button" aria-pressed="false">Talk</button>
             <button id="lab-blink-btn" class="lab-btn" type="button">Blink</button>
+          </div>
+          <div class="lab-pills">
+            <span id="lab-progress" class="lab-pill">Loading…</span>
+            <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
+            <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
           </div>
         </div>
       </header>
@@ -80,11 +76,10 @@
             <span id="lab-llm-download-text" class="lab-llm-download-text">Idle</span>
           </div>
         </div>
-        <div id="lab-status" class="lab-status" role="status">Loading avatar…</div>
       </div>
 
       <footer class="lab-footer">
-        <span>Drag to turn head · scroll to zoom</span>
+        <div id="lab-status" class="lab-status" role="status">Loading avatar…</div>
         <span class="lab-disclosure">Non-commercial research demo · AI-generated · <a href="./notices.html">Notices</a></span>
       </footer>
 
