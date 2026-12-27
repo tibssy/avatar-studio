@@ -100,7 +100,9 @@
         <strong>Research demo · non-commercial use only.</strong>
         The avatars shown here are AI-generated 3D Gaussian reconstructions. They are not real
         photographs or videos of the person depicted. The demo is not affiliated with or endorsed
-        by NASA, Neil Armstrong, or any third-party model or asset author.
+        by NASA, Neil Armstrong, or any third-party model or asset author. Project source code and
+        the TinyASR speech runtime are licensed under <strong>GPL-3.0-or-later</strong>; the
+        non-commercial LAM/FLAME avatar assets remain under their own research terms.
       </p>
 
       <section class="card">
@@ -152,11 +154,11 @@
         <li><strong>Silero VAD</strong> (<code>silero_vad.onnx</code>, fetched from the public <code>tts-models</code> bucket and required by TinyASR) — MIT. Source: <a href="https://github.com/snakers4/silero-vad">snakers4/silero-vad</a>.</li>
       </ul>
       <p>
-        <strong>TinyASR licensing:</strong> TinyASR and its model files are licensed under the GNU
-        General Public License v3.0 or later, not the project's MIT license. Distributing or modifying
-        the combined application with TinyASR code or models may trigger GPL source-sharing
-        obligations; review the license before redistribution or commercial use. The Live button
-        is optional and only begins listening after you press it.
+        <strong>TinyASR licensing and corresponding source:</strong> TinyASR and its model files are
+        licensed under the GNU General Public License v3.0 or later, the same license as this
+        project. Exact upstream commit, build steps, model checksums and the written source offer
+        are documented in <a href="./tinyasr/SOURCE.md">tinyasr/SOURCE.md</a>. The Live button is
+        optional and only begins listening after you press it.
       </p>
       <p>
         OMG-Avatar, its preset and its watermark image are not included in this site.
@@ -172,18 +174,22 @@
 
       <h2>Project code</h2>
       <p>
-        Project source code is released under the <a href="./LICENSE">MIT License</a>. That license
-        does not cover avatar bundles, LAM/FLAME-derived assets, or third-party components, which
-        remain under their own terms. See
-        <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a> and
-        <a href="./LICENSE">LICENSE</a>.
+        Project source code and the combined distributed application are released under the
+        <a href="https://www.gnu.org/licenses/gpl-3.0.html">GNU General Public License v3.0 or later</a>
+        (Copyright &copy; 2026 avatar-studio contributors); see
+        <a href="./LICENSE">LICENSE</a>. This matches the GPL-3.0-or-later license of TinyASR.
+        Avatar bundles, LAM/FLAME-derived assets and third-party components are not covered by the
+        GPL and remain under their own terms (the LAM/FLAME avatar assets are non-commercial).
+        Corresponding source and build details for the TinyASR runtime are in
+        <a href="./tinyasr/SOURCE.md">tinyasr/SOURCE.md</a>; see also
+        <a href="./THIRD_PARTY_NOTICES.md">THIRD_PARTY_NOTICES.md</a>.
       </p>
 
       <footer>
         Do not use these non-commercial research weights, derived avatars or demo assets in a
-        commercial product without replacing them with appropriately licensed components. TinyASR is
-        GPL-3.0-or-later and is not covered by the project's MIT license. This page is a good-faith
-        notice summary, not legal advice.
+        commercial product without replacing them with appropriately licensed components. Project
+        code and TinyASR are GPL-3.0-or-later; the avatar assets remain non-commercial. This page
+        is a good-faith notice summary, not legal advice.
       </footer>
     </main>
   </body>

@@ -344,7 +344,7 @@ public/
   avatars/elf-me-01-refined.zip default avatar bundle
   models/                      MediaPipe face_landmarker.task + canonical mesh
   mediapipe/wasm/              synced from @mediapipe/tasks-vision (gitignored)
-  tinyasr/                     TinyASR WASM runtime + GPL-3.0-or-later license (models fetched at runtime)
+  tinyasr/                     TinyASR WASM runtime + GPL license + corresponding-source/build info (models fetched at runtime)
   notices.html                 deployed licensing/disclosure page
 src/
   gaussian-lab.ts              renderer, face-follow tracking, expressions, lighting, backgrounds, manifest
@@ -396,39 +396,47 @@ supabase/migrations/0010_avatar_job_morph_modes.sql  allow full/reduced 30-morph
 supabase/migrations/0011_tts_models_bucket.sql  public tts-models storage bucket for deployed TTS models
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
-LICENSE                        MIT (project source code only)
+LICENSE                        GNU GPL v3.0 or later (combined app; third-party components remain under their own licenses)
 THIRD_PARTY_NOTICES.md
 ```
 
 ## Licensing
 
-- **Project source code:** MIT — see [LICENSE](LICENSE).
+- **Project source code / combined app:** **GNU GPL v3.0 or later** — see [LICENSE](LICENSE).
+  Copyright (c) 2026 avatar-studio contributors. Third-party components remain under their own
+  licenses below; the GPL-3.0-or-later license applies to the project code and the combined
+  distributed application (including the TinyASR integration).
 - **Default avatar / LAM-20K / LAM_WebRender / FLAME:** LAM code is Apache-2.0; LAM weights are
   **CC BY-NC 4.0** per the repo's `LICENSE_WEIGHT` (HF model-card metadata says CC BY 4.0; treat as
   non-commercial until clarified). FLAME is non-commercial. The avatar bundle is a modified derived
   work (jaw/likeness offset refinement, iris-occlusion metadata, runtime relighting shader); source
-  portrait not distributed. Attribution: [aigc3d/LAM](https://github.com/aigc3d/LAM),
+  portrait not distributed. These non-commercial avatar assets are **not** covered by the GPL
+  license and keep the demo research/non-commercial. Attribution: [aigc3d/LAM](https://github.com/aigc3d/LAM),
   [3DAIGC/LAM-20K](https://huggingface.co/3DAIGC/LAM-20K),
   [aigc3d/LAM_WebRender](https://github.com/aigc3d/LAM_WebRender),
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
   (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), Inter/JetBrains Mono fonts (OFL 1.1).
-  Local TTS model bundles are downloaded under their own licences (PocketTTS/Kokoro/Phonon
-  CC-BY-4.0 / Apache-2.0; see the upstream model cards) and are gitignored, not committed.
-- **TinyASR (Live speech detection):** runtime + speech/punctuation models and Silero VAD are
-  downloaded/used under their own licences. **TinyASR is GPL-3.0-or-later** (`public/tinyasr/LICENSE`);
-  the tinyasr project asks redistributors to release their app's source code under GPL-compatible
-  terms. It is not covered by this repository's MIT license. Silero VAD is MIT. Review the
-  copyleft impact before merging or deploying the Live STT feature publicly.
+  These are compatible with GPL-3.0-or-later and remain under their own licenses. Local TTS model
+  bundles are downloaded under their own licences (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0;
+  see the upstream model cards) and are gitignored, not committed.
+- **TinyASR (Live speech detection):** runtime + speech/punctuation models are
+  **GPL-3.0-or-later**, matching the project license (`public/tinyasr/LICENSE`). Corresponding
+  source, exact upstream commit, build steps and model checksums are documented in
+  [public/tinyasr/SOURCE.md](public/tinyasr/SOURCE.md) (upstream
+  [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) commit
+  `39021c5372df3d311c9968583c60331e03ab097b`; models also at
+  [TelegramMessenger/TinyASR](https://huggingface.co/TelegramMessenger/TinyASR)). Silero VAD is MIT.
 - **Not shipped:** OMG-Avatar checkpoint/preset/watermark asset, ffmpeg.wasm, personal avatars,
-  source photos, model weights/checkpoints. Optional OMG tooling in the repo is academic
-  research-only, non-commercial.
+  source photos, TTS model weights/checkpoints. TinyASR's GPL runtime and models are used only by
+  the optional Live feature and are documented in `public/tinyasr/`; OMG tooling in the repo is
+  academic research-only, non-commercial.
 - **Test fixtures:** NASA portrait of Neil Armstrong (public domain, Wikimedia Commons) and a
   synthetic TTS speech WAV for STT tests; not loaded by the deployed app. See
   [tests/fixtures/README.md](tests/fixtures/README.md).
 - **Visible on the lab:** plain-text “AI Generated” badge, non-commercial research disclosure, and a
   link to [public/notices.html](public/notices.html) (deployed as `/notices.html`), plus
-  `LICENSE` and `THIRD_PARTY_NOTICES.md` in the Pages artifact.
+  `LICENSE`, `THIRD_PARTY_NOTICES.md` and `tinyasr/SOURCE.md` in the Pages artifact.
 
 Do not use these non-commercial research weights, derived avatars or demo assets in a commercial
 product without replacing them with appropriately licensed components. This is a good-faith

@@ -152,7 +152,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -338,6 +338,24 @@ try {
   assert(
     noticesHtml.includes('TinyASR') && noticesHtml.includes('GPL-3.0-or-later') && noticesHtml.includes('Silero VAD'),
     'Notices page missing TinyASR/Silero VAD licence information.',
+  );
+  assert(noticesHtml.includes('tinyasr/SOURCE.md'), 'Notices page missing TinyASR corresponding-source link.');
+  const licenseHtml = await page.request.get(`${origin}${BASE}LICENSE`);
+  assert(licenseHtml.ok(), `LICENSE HTTP ${licenseHtml.status()}`);
+  const licenseText = await licenseHtml.text();
+  assert(
+    licenseText.includes('GNU GENERAL PUBLIC LICENSE') && licenseText.includes('Version 3, 29 June 2007'),
+    'Project LICENSE is not GPL-3.0.',
+  );
+  const tinyAsrSource = await page.request.get(`${origin}${BASE}tinyasr/SOURCE.md`);
+  assert(tinyAsrSource.ok(), `tinyasr/SOURCE.md HTTP ${tinyAsrSource.status()}`);
+  const sourceText = await tinyAsrSource.text();
+  assert(
+    sourceText.includes('39021c5372df3d311c9968583c60331e03ab097b') &&
+      sourceText.includes('GPL-3.0-or-later') &&
+      sourceText.includes('en-ru-uk.tzf.gz') &&
+      sourceText.includes('silero_vad.onnx.gz'),
+    'TinyASR source documentation is missing required source/build/model details.',
   );
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
     const response = await page.request.get(`${origin}${BASE}${file}`);

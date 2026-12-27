@@ -228,7 +228,13 @@ try {
   const noticesResponse = await page.request.get(`${baseUrl}/notices.html`);
   assert(noticesResponse.ok(), `notices.html failed to load: HTTP ${noticesResponse.status()}`);
   const noticesHtml = await noticesResponse.text();
-  assert(noticesHtml.includes('CC BY-NC 4.0') && noticesHtml.includes('Elf me 01'), 'notices.html is missing licence or avatar information.');
+  assert(
+    noticesHtml.includes('CC BY-NC 4.0') &&
+      noticesHtml.includes('Elf me 01') &&
+      noticesHtml.includes('GPL-3.0-or-later') &&
+      noticesHtml.includes('tinyasr/SOURCE.md'),
+    'notices.html is missing licence, TinyASR source or avatar information.',
+  );
   await page.waitForTimeout(1200);
   await page.screenshot({ path: join(artifactsDir, 'lab-desktop.png') });
 

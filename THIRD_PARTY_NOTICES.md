@@ -1,8 +1,12 @@
 # Third-party notices
 
-This repository contains Gaussian Avatar Live and the Gaussian Avatar Studio tooling (research notes use the name Gaussian Avatar Lab). Project **source code** is licensed under the
-[MIT License](LICENSE). That license does **not** cover avatar bundles, LAM/FLAME-derived assets, or
-third-party components; those remain under the licenses below.
+This repository contains Gaussian Avatar Live and the Gaussian Avatar Studio tooling (research notes use the name Gaussian Avatar Lab). Project **source code** and the combined distributed
+application are licensed under the **GNU General Public License v3.0 or later** — see [LICENSE](LICENSE).
+Copyright (c) 2026 avatar-studio contributors. The GPL matches the license of the
+**TinyASR** runtime/models used by the optional Live speech-detection feature; corresponding
+source/build details are in [public/tinyasr/SOURCE.md](public/tinyasr/SOURCE.md). The GPL does
+**not** cover avatar bundles or LAM/FLAME-derived assets, which remain under their non-commercial
+research terms, or third-party components, which remain under the licenses below.
 
 ## Bundled / deployed assets
 
@@ -19,8 +23,8 @@ third-party components; those remain under the licenses below.
 | MediaPipe `canonical_face_model.obj` | Canonical mesh topology (development/legacy only; not loaded by the lab) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
 | `@fontsource-variable/inter` 5.3.2 | Inter variable font | SIL OFL 1.1 | https://github.com/rsms/inter |
 | `@fontsource-variable/jetbrains-mono` 5.3.1 | JetBrains Mono variable font | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
-| `public/tinyasr/tinyasr.wasm`, `public/tinyasr/tinyasr-relaxed.wasm` | TinyASR on-device streaming speech-recognition runtime (loaded in a module Worker by the optional Live button) | **GPL-3.0-or-later** (license text at `public/tinyasr/LICENSE`) | https://github.com/dkaraush/tinyasr (commit `39021c5372df3d311c9968583c60331e03ab097b`) |
-| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR English/Russian/Ukrainian speech model + punctuation model, fetched at runtime from the public Supabase `tts-models` bucket only when Live is pressed (not committed) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| `public/tinyasr/tinyasr.wasm`, `public/tinyasr/tinyasr-relaxed.wasm` | TinyASR on-device streaming speech-recognition runtime (loaded in a module Worker by the optional Live button); corresponding source in `public/tinyasr/SOURCE.md` | **GPL-3.0-or-later** (license text at `public/tinyasr/LICENSE`) | https://github.com/dkaraush/tinyasr (commit `39021c5372df3d311c9968583c60331e03ab097b`) |
+| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR English/Russian/Ukrainian speech model + punctuation model, fetched at runtime from the public Supabase `tts-models` bucket only when Live is pressed (not committed; exact upstream paths + checksums in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
 | `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
 
 ## Development-only tools (not part of the deployed site)
@@ -48,11 +52,13 @@ fixtures are not loaded by the deployed application.
   until clarified). FLAME is non-commercial. OMG-Avatar is academic research only. Do not ship
   these non-commercial weights or derived avatars in a commercial product without replacing them
   with appropriately licensed components.
-- **GPL-3.0-or-later (TinyASR).** The TinyASR WASM runtime and model files are GPL-3.0-or-later
-  (`public/tinyasr/LICENSE`), not MIT. The tinyasr README states that distributing the app with the
-  library or models requires releasing the app's source code under GPL-compatible terms. Do not
-  merge/deploy the Live STT feature into a proprietary or permissively licensed distribution
-  without resolving that copyleft obligation. The Silero VAD model is MIT (separate terms).
+- **GPL-3.0-or-later (project + TinyASR).** The project source and combined distributed app are
+  GPL-3.0-or-later (`LICENSE`), matching the TinyASR WASM runtime and model files
+  (`public/tinyasr/LICENSE`). The project repo is public and the exact TinyASR upstream commit
+  `39021c5372df3d311c9968583c60331e03ab097b`, build script, model paths/checksums and written
+  source offer are in `public/tinyasr/SOURCE.md`. The shipped TinyASR WASM binaries are unmodified
+  upstream builds; the served speech/punctuation models are unmodified upstream files. Silero VAD
+  is MIT (separate terms).
 - **Attribution / changes.** The default avatar is generated with LAM-20K and then modified by
   `scripts/refine_avatar.py` (jaw/likeness canonical-space offset warp) and
   `scripts/iris_occlusion.py` (blink occlusion metadata). Dynamic face relighting is applied at
