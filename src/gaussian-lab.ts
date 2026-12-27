@@ -699,7 +699,6 @@ let copyEmotionEnabled = false;
 let trackingFace = false;
 let trackingReady = false;
 let lastFaceAt = 0;
-let lastVideoTime = -1;
 let lastDetectAt = 0;
 
 let faceSampleValid = false;
@@ -1129,9 +1128,8 @@ function startCameraLoop(): void {
     const engine = faceEngine;
     const tracker = trackingModule;
     if (!engine || !tracker || video.readyState < 2 || video.videoWidth === 0) return;
-    if (now - lastDetectAt < 30 || video.currentTime === lastVideoTime) return;
+    if (now - lastDetectAt < 30) return;
     lastDetectAt = now;
-    lastVideoTime = video.currentTime;
 
     let frame = null;
     try {
@@ -1247,6 +1245,86 @@ function startCameraLoop(): void {
   cameraLoopHandle = requestAnimationFrame(step);
 }
 
+async function requestCameraStream(): Promise<MediaStream> {
+  if (!navigator.mediaDevices?.getUserMedia) {
+    throw new Error('Camera access is not available in this browser.');
+  }
+  const attempts: MediaStreamConstraints[] = [
+    {
+      audio: false,
+      video: {
+        facingMode: { ideal: 'user' },
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+        frameRate: { ideal: 30 },
+      },
+    },
+    { audio: false, video: { facingMode: { ideal: 'user' } } },
+    { audio: false, video: true },
+  ];
+  let lastError: unknown;
+  for (const constraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia(constraints);
+    } catch (error) {
+      lastError = error;
+      const name = error instanceof DOMException ? error.name : '';
+      // Only retry when the requested camera profile is unsupported; permission
+      // or busy-camera errors should be shown to the user immediately.
+      if (name !== 'OverconstrainedError' && name !== 'NotFoundError' && name !== 'TypeError') {
+        throw error;
+      }
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Could not start the camera.');
+}
+
+function attachCameraVideo(stream: MediaStream): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = (): void => {
+      window.clearTimeout(timer);
+      video.removeEventListener('loadeddata', onReady);
+      video.removeEventListener('canplay', onReady);
+      video.removeEventListener('playing', onReady);
+    };
+    const onReady = (): void => {
+      if (settled) return;
+      if (video.readyState < 2) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error('The camera video did not start.'));
+    }, 8000);
+    video.muted = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.setAttribute('webkit-playsinline', '');
+    video.addEventListener('loadeddata', onReady);
+    video.addEventListener('canplay', onReady);
+    video.addEventListener('playing', onReady);
+    // Android Chrome can leave an initially hidden <video> undecoded: expose
+    // the preview before assigning/playing the stream, then wait for frames.
+    preview.hidden = false;
+    video.srcObject = stream;
+    const playResult = video.play();
+    if (playResult && typeof playResult.catch === 'function') {
+      playResult.catch((error: unknown) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(error);
+      });
+    }
+    if (video.readyState >= 2) onReady();
+  });
+}
+
 async function startCameraStream(): Promise<void> {
   if (cameraStarting || cameraOn) return;
   if (!trackFaceEnabled && !copyEmotionEnabled) return;
@@ -1261,20 +1339,10 @@ async function startCameraStream(): Promise<void> {
 
   let acquiredStream: MediaStream | null = null;
   try {
-    if (!navigator.mediaDevices?.getUserMedia) {
-      throw new Error('Camera access is not available in this browser.');
-    }
-    const streamPromise = navigator.mediaDevices.getUserMedia({
-      audio: false,
-      video: {
-        facingMode: 'user',
-        width: { ideal: 640 },
-        height: { ideal: 480 },
-        frameRate: { ideal: 30, max: 30 },
-      },
-    });
-
-    const [streamResult, engineResult] = await Promise.allSettled([streamPromise, ensureFaceEngine()]);
+    const [streamResult, engineResult] = await Promise.allSettled([
+      requestCameraStream(),
+      ensureFaceEngine(),
+    ]);
     if (streamResult.status === 'rejected') throw streamResult.reason;
     const stream = streamResult.value;
     acquiredStream = stream;
@@ -1285,8 +1353,7 @@ async function startCameraStream(): Promise<void> {
     if (engineResult.status === 'rejected') throw engineResult.reason;
     const engine = engineResult.value;
 
-    video.srcObject = stream;
-    await video.play();
+    await attachCameraVideo(stream);
     if (token !== cameraStartToken || (!trackFaceEnabled && !copyEmotionEnabled)) {
       for (const track of stream.getTracks()) track.stop();
       video.pause();
@@ -1299,7 +1366,6 @@ async function startCameraStream(): Promise<void> {
     preview.hidden = false;
     cameraOn = true;
     cameraStarting = false;
-    lastVideoTime = -1;
     lastDetectAt = 0;
     lastFaceAt = performance.now();
     updateCameraButtons();
