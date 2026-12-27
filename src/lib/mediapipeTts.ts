@@ -37,6 +37,14 @@ export interface MediaPipeSpeakOptions {
   onProgress?: (progress: MediaPipeProgress) => void;
 }
 
+/** Incremental text input for a single spoken response (streamed LLM output). */
+export interface TtsStreamHandle {
+  push(text: string): void;
+  end(): void;
+  cancel(): void;
+  readonly done: Promise<void>;
+}
+
 const MODEL_LABELS: Record<MediaPipeModel, string> = {
   kokoro: 'Kokoro-82M',
   phonon: 'Phonon-31M',
@@ -188,6 +196,12 @@ export class MediaPipePlayer {
   private lastChunkMetrics: ChunkMetric[] = [];
   private loadMetrics: LoadMetrics = {};
   private speakMetrics: Record<string, unknown> = {};
+  private streamMode = false;
+  private streamEndRequested = false;
+  private streamBusy = false;
+  private streamQueue: string[] = [];
+  private streamResolve: (() => void) | null = null;
+  private streamReject: ((error: Error) => void) | null = null;
 
   constructor(
     model: MediaPipeModel = 'kokoro',
@@ -402,24 +416,26 @@ export class MediaPipePlayer {
     });
     this.lastAudioParts.push(samples.slice());
 
-    if (final) {
-      this.lastSource = source;
-      source.onended = () => {
-        if (this.lastSource !== source || token !== this.generation) return;
-        this.lastSource = null;
-        this.active = false;
-        this.segments = [];
-        for (const item of this.sources) {
-          try {
-            item.disconnect();
-          } catch {
-            // Already disconnected.
-          }
+    if (final) this.lastSource = source;
+    source.onended = () => {
+      if (this.lastSource !== source || token !== this.generation) return;
+      this.lastSource = null;
+      if (this.streamMode) {
+        this.maybeFinishStream(token);
+        return;
+      }
+      this.active = false;
+      this.segments = [];
+      for (const item of this.sources) {
+        try {
+          item.disconnect();
+        } catch {
+          // Already disconnected.
         }
-        this.sources = [];
-        this.onEnd?.();
-      };
-    }
+      }
+      this.sources = [];
+      this.onEnd?.();
+    };
     source.start(when);
     if (first) this.onStart?.();
   }
@@ -488,6 +504,120 @@ export class MediaPipePlayer {
     }
   }
 
+  startSpeechStream(options: MediaPipeSpeakOptions = {}): TtsStreamHandle {
+    this.stop();
+    const token = ++this.generation;
+    const voice = options.voice ?? this.requestedVoice;
+    this.streamMode = true;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    this.resetDebug(voice);
+    const done = new Promise<void>((resolve, reject) => {
+      this.streamResolve = resolve;
+      this.streamReject = reject;
+    });
+    const fail = (error: unknown): void => {
+      if (token !== this.generation || !this.streamMode) return;
+      this.streamMode = false;
+      this.streamEndRequested = false;
+      this.streamBusy = false;
+      this.streamQueue = [];
+      const reject = this.streamReject;
+      this.streamResolve = null;
+      this.streamReject = null;
+      this.stopSource();
+      reject?.(error instanceof Error ? error : new Error(String(error)));
+    };
+    const pump = async (): Promise<void> => {
+      if (token !== this.generation || !this.streamMode || this.streamBusy) return;
+      const text = this.streamQueue.shift();
+      if (!text) {
+        this.maybeFinishStream(token);
+        return;
+      }
+      this.streamBusy = true;
+      try {
+        const context = this.ensureContext();
+        const resume = context.state === 'suspended' ? context.resume() : Promise.resolve();
+        await this.ensureLoaded(options.delegate ?? this.requestedDelegate, options.onProgress);
+        if (token !== this.generation || !this.streamMode) return;
+        await resume;
+        if (token !== this.generation || !this.streamMode) return;
+        const audioContext = this.ensureContext();
+        if (audioContext.state === 'suspended') await audioContext.resume();
+        if (token !== this.generation || !this.streamMode) return;
+        this.emitProgress({ phase: 'synthesize', text: 'rendering speech…' });
+        const synthStart = performance.now();
+        const doneMetrics = await new Promise<WorkerDoneMetrics>((resolve, reject) => {
+          const worker = this.ensureWorker();
+          const id = this.nextRequestId++;
+          this.pendingGenerate.set(id, {
+            onChunk: (chunk) => {
+              if (token !== this.generation || !this.streamMode) return;
+              this.handleChunk(chunk, audioContext, token, synthStart);
+            },
+            resolve,
+            reject,
+          });
+          worker.postMessage({ type: 'generate', id, text, voice: voice || undefined });
+        });
+        if (token !== this.generation || !this.streamMode) return;
+        if (doneMetrics.chunks === 0) throw new Error('MediaPipe TextToSpeech produced no audio chunks.');
+        this.streamBusy = false;
+        void pump();
+      } catch (error) {
+        if (token !== this.generation || !this.streamMode) return;
+        fail(error);
+      }
+    };
+    return {
+      push: (text: string) => {
+        if (token !== this.generation || !this.streamMode) return;
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        this.streamQueue.push(trimmed);
+        void pump();
+      },
+      end: () => {
+        if (token !== this.generation || !this.streamMode) return;
+        this.streamEndRequested = true;
+        void pump();
+      },
+      cancel: () => {
+        if (token === this.generation) this.stop();
+      },
+      done,
+    };
+  }
+
+  private maybeFinishStream(token: number): void {
+    if (token !== this.generation || !this.streamMode) return;
+    if (!this.streamEndRequested || this.streamBusy || this.streamQueue.length > 0) return;
+    if (this.lastSource) return;
+    this.streamMode = false;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    this.active = false;
+    this.segments = [];
+    this.lastSource = null;
+    for (const source of this.sources) {
+      source.onended = null;
+      try {
+        source.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+    this.sources = [];
+    const resolve = this.streamResolve;
+    this.streamResolve = null;
+    this.streamReject = null;
+    resolve?.();
+    this.onEnd?.();
+  }
+
   private segmentAt(time: number): PlaybackSegment | null {
     for (const segment of this.segments) {
       if (time >= segment.startAt && time < segment.endAt) return segment;
@@ -523,6 +653,14 @@ export class MediaPipePlayer {
     this.pendingGenerate.clear();
     this.worker?.postMessage({ type: 'cancel' });
     this.stopSource();
+    this.streamMode = false;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    const resolve = this.streamResolve;
+    this.streamResolve = null;
+    this.streamReject = null;
+    resolve?.();
   }
 
   sampleMouth(): TtsMouthShape {

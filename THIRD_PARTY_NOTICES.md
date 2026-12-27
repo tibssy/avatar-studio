@@ -27,9 +27,9 @@ research terms, or third-party components, which remain under the licenses below
 | `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/hu-fi-et.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR speech models (English/Russian/Ukrainian and Hungarian/Finnish/Estonian) + punctuation model, fetched on demand from the public Supabase `tts-models` bucket while Live is used (not committed; exact upstream paths + checksums in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
 | `tts-models/tinyasr/tinylid.bin.gz` | TinyASR tinylid spoken-language identification model, fetched on demand from the public `tts-models` bucket for automatic language detection/correction (not committed; checksum in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
 | `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
-| `@huggingface/transformers` 4.3.2 | Browser inference runtime for local LLM chat (loaded in a module Worker) | Apache-2.0 | https://github.com/huggingface/transformers.js |
+| `@huggingface/transformers` 4.3.2 | Browser inference runtime for Live's local LLM replies (loaded in a module Worker) | Apache-2.0 | https://github.com/huggingface/transformers.js |
 | `onnxruntime-web` 1.31.0-dev (via Transformers.js; 1.30.0 direct) + `public/llm/ort-wasm-simd-threaded.asyncify.{wasm,mjs}` (build-generated, gitignored) | ONNX inference runtime for local LLMs and PocketTTS | MIT | https://github.com/microsoft/onnxruntime |
-| Hugging Face `LiquidAI/LFM3-1.7B-ONNX`, `LiquidAI/LFM2.5-1.2B-Instruct-ONNX`, `LiquidAI/LFM2.5-350M-ONNX` | Local LLM chat models (LFM3-1.7B primary; LFM2.5-1.2B / LFM2.5-350M fallbacks), fetched on demand from Hugging Face and cached in the browser; not committed or proxied by this site | **LFM Open License v1.0** (free under $10M annual revenue; commercial licence required above; weights not covered by project GPL) | https://huggingface.co/LiquidAI/LFM3-1.7B-ONNX · https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX · https://huggingface.co/LiquidAI/LFM2.5-350M-ONNX |
+| Hugging Face `LiquidAI/LFM3-1.7B-ONNX`, `LiquidAI/LFM2.5-1.2B-Instruct-ONNX`, `LiquidAI/LFM2.5-350M-ONNX` | Local LLM models for Live voice replies (LFM3-1.7B primary; LFM2.5-1.2B / LFM2.5-350M fallbacks), fetched on demand from Hugging Face and cached in the browser; not committed or proxied by this site | **LFM Open License v1.0** (free under $10M annual revenue; commercial licence required above; weights not covered by project GPL) | https://huggingface.co/LiquidAI/LFM3-1.7B-ONNX · https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX · https://huggingface.co/LiquidAI/LFM2.5-350M-ONNX |
 
 ## Development-only tools (not part of the deployed site)
 
@@ -51,7 +51,7 @@ fixtures are not loaded by the deployed application.
 
 ## Notes
 
-- **LFM Open License v1.0 (local LLM chat).** Liquid AI's LFM3/LFM2.5 models are published under a
+- **LFM Open License v1.0 (Live local LLM).** Liquid AI's LFM3/LFM2.5 models are published under a
   separate open-weight license, not GPL/MIT. They may be used free of charge (including
   commercially) by organizations under $10M annual revenue; larger organizations need a separate
   commercial license. If you redistribute the weights, include the LFM license and attribution.

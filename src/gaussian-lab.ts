@@ -34,6 +34,7 @@ import {
   type MediaPipeModel,
   type MediaPipeProgress,
   type TtsMouthShape,
+  type TtsStreamHandle,
 } from './lib/mediapipeTts';
 import {
   PocketWebGpuPlayer,
@@ -72,7 +73,7 @@ import {
   type AvatarGhostSettings,
 } from './avatarGhost';
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
-import { tinyAsrLanguageName } from './lib/tinyasr/protocol';
+import { tinyAsrLanguageName, type TinyAsrUtterance } from './lib/tinyasr/protocol';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
   DEFAULT_LLM_MODEL_ID,
@@ -448,23 +449,16 @@ const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
 const liveBtn = need<HTMLButtonElement>('lab-live-btn');
-const llmBtn = need<HTMLButtonElement>('lab-llm-btn');
 const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
 const sttPanel = need<HTMLDivElement>('lab-stt');
 const sttLangEl = need<HTMLSpanElement>('lab-stt-lang');
 const sttStateEl = need<HTMLSpanElement>('lab-stt-state');
 const sttTextEl = need<HTMLDivElement>('lab-stt-text');
-const llmPanel = need<HTMLDivElement>('lab-llm');
-const llmStateEl = need<HTMLSpanElement>('lab-llm-state');
 const llmModelSelect = need<HTMLSelectElement>('lab-llm-model');
-const llmLoadBtn = need<HTMLButtonElement>('lab-llm-load-btn');
-const llmProgressEl = need<HTMLDivElement>('lab-llm-progress');
-const llmProgressBar = need<HTMLElement>('lab-llm-progress-bar');
-const llmStatusEl = need<HTMLDivElement>('lab-llm-status');
+const llmDownloadEl = need<HTMLDivElement>('lab-llm-download');
+const llmDownloadBar = need<HTMLElement>('lab-llm-download-bar');
+const llmDownloadText = need<HTMLSpanElement>('lab-llm-download-text');
 const llmLogEl = need<HTMLDivElement>('lab-llm-log');
-const llmForm = need<HTMLFormElement>('lab-llm-form');
-const llmInput = need<HTMLInputElement>('lab-llm-input');
-const llmSendBtn = need<HTMLButtonElement>('lab-llm-send-btn');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
@@ -674,6 +668,7 @@ function attachMediaPipeHooks(player: MediaPipePlayer): void {
     ttsProgressText = '';
     ttsMode = 'playing';
     statusDirty = true;
+    if (liveEnabled) renderSttUi();
   };
   player.onEnd = finishTtsSpeech;
 }
@@ -837,11 +832,26 @@ let sttState: TinyAsrState = {
   language: '',
   languageP: 0,
   detectingLanguage: false,
+  paused: false,
 };
 
+type LivePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
+
+interface LiveVoice {
+  push(piece: string): void;
+  finish(): Promise<void>;
+  cancel(): void;
+}
+
 let llmClient: LocalLlmClient | null = null;
-let llmVisible = false;
 let llmState: LlmState = createEmptyLlmState(LLM_MODEL_OVERRIDE ?? DEFAULT_LLM_MODEL_ID);
+let liveEnabled = false;
+let livePhase: LivePhase = 'idle';
+let liveTurn = 0;
+let liveLlmLoadPromise: Promise<boolean> | null = null;
+let liveTtsStream: TtsStreamHandle | null = null;
+let liveLastUtterance = '';
+let liveLastReply = '';
 
 let backgroundMode: BackgroundMode = 'studio';
 let backgroundTab: BackgroundMode = 'studio';
@@ -1036,6 +1046,7 @@ function activeVoiceLabel(): string {
 
 function talkStatusSuffix(): string {
   if (!talking) return '';
+  const verb = liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'speaking magic';
   if (ttsMode === 'loading') {
     if (ttsProgressText) return ttsProgressText;
     if (usesClonedPocket() && clonedVoiceAsset) return `loading PocketTTS clone ${clonedVoiceAsset.label}…`;
@@ -1044,15 +1055,15 @@ function talkStatusSuffix(): string {
   }
   if (ttsMode === 'playing') {
     if (usesClonedPocket() && clonedVoiceAsset) {
-      return `speaking magic · PocketTTS clone ${clonedVoiceAsset.label} · ${pocketWebGpuPlayer.getBackend() === 'webgpu' ? 'WebGPU' : 'WASM'}`;
+      return `${verb} · PocketTTS clone ${clonedVoiceAsset.label} · ${pocketWebGpuPlayer.getBackend() === 'webgpu' ? 'WebGPU' : 'WASM'}`;
     }
     if (mediaPipePlayer) {
-      return `speaking magic · MediaPipe ${mediaPipePlayer.getModelLabel()} · ${mediaPipePlayer.getBackend() === 'mediapipe-gpu' ? 'GPU' : 'CPU'} · ${activeVoiceLabel()}`;
+      return `${verb} · MediaPipe ${mediaPipePlayer.getModelLabel()} · ${mediaPipePlayer.getBackend() === 'mediapipe-gpu' ? 'GPU' : 'CPU'} · ${activeVoiceLabel()}`;
     }
-    return 'speaking magic';
+    return verb;
   }
   if (ttsFallbackNotice) return `talking (${ttsFallbackNotice})`;
-  return 'talking';
+  return liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'talking';
 }
 
 function updateMediaPipeProgress(progress: MediaPipeProgress): void {
@@ -1070,6 +1081,7 @@ function updateMediaPipeProgress(progress: MediaPipeProgress): void {
     ttsProgressText = progress.text ?? 'rendering speech…';
   }
   statusDirty = true;
+  if (liveEnabled) renderSttUi();
 }
 
 function updatePocketWebGpuProgress(progress: PocketWebGpuProgress): void {
@@ -1087,6 +1099,7 @@ function updatePocketWebGpuProgress(progress: PocketWebGpuProgress): void {
     ttsProgressText = progress.text ?? 'rendering speech…';
   }
   statusDirty = true;
+  if (liveEnabled) renderSttUi();
 }
 
 async function startMagicSpeech(text: string = activeTalkText): Promise<void> {
@@ -1126,6 +1139,8 @@ async function startMagicSpeech(text: string = activeTalkText): Promise<void> {
 
 function stopTtsSpeech(): void {
   ttsRequestToken += 1;
+  liveTtsStream?.cancel();
+  liveTtsStream = null;
   mediaPipePlayer?.stop();
   pocketWebGpuPlayer.stop();
   ttsMode = 'off';
@@ -2384,13 +2399,63 @@ function configureScene(): void {
   else splatsPill.hidden = true;
 }
 
+const MAX_LIVE_SPEECH_SEGMENT = 180;
+
+class LiveSpeechSegmenter {
+  private rest = '';
+
+  push(delta: string): string[] {
+    this.rest += delta;
+    return this.take(false);
+  }
+
+  finish(): string[] {
+    return this.take(true);
+  }
+
+  private take(flush: boolean): string[] {
+    const out: string[] = [];
+    const sentence = /[.!?。！？]+(?:\s+|$)|\n+/g;
+    let consumed = 0;
+    let match: RegExpExecArray | null;
+    while ((match = sentence.exec(this.rest))) {
+      const end = match.index + match[0].length;
+      const piece = this.rest.slice(consumed, end).trim();
+      if (piece) out.push(piece);
+      consumed = end;
+    }
+    if (consumed > 0) this.rest = this.rest.slice(consumed);
+    while (this.rest.length > MAX_LIVE_SPEECH_SEGMENT) {
+      const space = this.rest.lastIndexOf(' ', MAX_LIVE_SPEECH_SEGMENT);
+      const cut = space > 40 ? space : MAX_LIVE_SPEECH_SEGMENT;
+      const piece = this.rest.slice(0, cut).trim();
+      if (piece) out.push(piece);
+      this.rest = this.rest.slice(cut).trimStart();
+    }
+    if (flush) {
+      const tail = this.rest.trim();
+      if (tail) out.push(tail);
+      this.rest = '';
+    }
+    return out;
+  }
+}
+
 function renderSttUi(): void {
+  const liveBusy = liveEnabled && (livePhase === 'thinking' || livePhase === 'speaking');
   const speechDetected = Boolean(sttState.transcript);
-  sttPanel.hidden = !(sttVisible || sttState.active || sttState.loading || Boolean(sttState.error));
-  sttPanel.classList.toggle('is-active', sttState.active || sttState.loading);
-  sttPanel.classList.toggle('is-speech', sttState.active && speechDetected);
+  sttPanel.hidden = !(
+    sttVisible ||
+    sttState.active ||
+    sttState.loading ||
+    Boolean(sttState.error) ||
+    Boolean(llmState.error) ||
+    llmState.messages.length > 0
+  );
+  sttPanel.classList.toggle('is-active', sttState.active || sttState.loading || liveEnabled);
+  sttPanel.classList.toggle('is-speech', sttState.active && !liveBusy && speechDetected);
   sttPanel.classList.toggle('is-error', Boolean(sttState.error));
-  updateToggle(liveBtn, sttState.active || sttState.loading);
+  updateToggle(liveBtn, liveEnabled || sttState.active || sttState.loading);
   sttLangEl.hidden = sttPanel.hidden;
   sttLangEl.textContent = sttState.language
     ? `${tinyAsrLanguageName(sttState.language)}${sttState.languageP > 0 ? ` · ${Math.round(sttState.languageP * 100)}%` : ''}`
@@ -2399,25 +2464,47 @@ function renderSttUi(): void {
   sttLangEl.title = sttState.language
     ? `Speech language: ${tinyAsrLanguageName(sttState.language)}`
     : 'Automatic language detection';
-  sttStateEl.textContent = sttState.error
-    ? 'Error'
-    : sttState.loading
-      ? sttState.status || 'Loading…'
-      : sttState.active
-        ? speechDetected
-          ? 'Speech detected'
-          : 'Listening…'
-        : speechDetected
-          ? 'Speech detected'
-          : 'Idle';
+  const modelLabel = getLlmModel(llmState.modelId)?.label ?? 'local LLM';
+  let stateText: string;
+  if (sttState.error) {
+    stateText = 'Error';
+  } else if (liveEnabled && livePhase === 'thinking') {
+    if (llmState.loading) {
+      const pct = llmState.totalBytes > 0
+        ? Math.round(Math.max(0, Math.min(1, llmState.progress)) * 100)
+        : 0;
+      stateText = pct > 0 ? `Loading ${modelLabel} ${pct}%` : `Loading ${modelLabel}…`;
+    } else if (llmState.generating) {
+      stateText = 'Thinking…';
+    } else {
+      stateText = 'Preparing…';
+    }
+  } else if (liveEnabled && livePhase === 'speaking') {
+    stateText = ttsProgressText || (ttsMode === 'loading' ? 'Preparing voice…' : 'Speaking…');
+  } else if (sttState.loading) {
+    stateText = sttState.status || 'Loading…';
+  } else if (sttState.active) {
+    stateText = speechDetected ? 'Speech detected' : 'Listening…';
+  } else if (sttState.paused) {
+    stateText = 'Paused';
+  } else if (speechDetected) {
+    stateText = 'Speech detected';
+  } else {
+    stateText = 'Idle';
+  }
+  sttStateEl.textContent = stateText;
   sttTextEl.textContent = sttState.error
     ? sttState.error
     : sttState.transcript ||
-      (sttState.loading
-        ? 'Loading on-device speech detection (Silero VAD + TinyASR)…'
-        : sttState.active
-          ? 'Speak — speech is detected on-device…'
-          : 'Press Live and speak…');
+      (liveEnabled && livePhase === 'thinking'
+        ? 'Waiting for the local model…'
+        : liveEnabled && livePhase === 'speaking'
+          ? 'Speaking the reply…'
+          : sttState.loading
+            ? 'Loading on-device speech detection (Silero VAD + TinyASR)…'
+            : sttState.active
+              ? 'Speak — speech is detected on-device…'
+              : 'Press Live and speak…');
 }
 
 function getSttClient(): TinyAsrLiveClient {
@@ -2429,27 +2516,292 @@ function getSttClient(): TinyAsrLiveClient {
         sttState = state;
         renderSttUi();
       },
+      onEndOfUtterance: (utterance) => {
+        handleLiveUtterance(utterance);
+      },
     });
   }
   return sttClient;
 }
 
+function ensureLiveLlm(): Promise<boolean> {
+  const client = getLlmClient();
+  if (client.getState().loaded) return Promise.resolve(true);
+  if (liveLlmLoadPromise) return liveLlmLoadPromise;
+  let promise: Promise<boolean>;
+  promise = client
+    .load()
+    .then(() => true)
+    .catch(() => false)
+    .finally(() => {
+      if (liveLlmLoadPromise === promise) liveLlmLoadPromise = null;
+    });
+  liveLlmLoadPromise = promise;
+  return promise;
+}
+
+function setLivePhase(phase: LivePhase): void {
+  livePhase = phase;
+  renderLlmUi();
+  statusDirty = true;
+}
+
 function startLiveStt(): void {
-  if (EMBEDDED) return;
+  if (EMBEDDED || liveEnabled) return;
   if (talking) {
     talking = false;
     stopTtsSpeech();
     updateToggle(talkBtn, false);
     statusDirty = true;
   }
+  liveEnabled = true;
+  liveTurn += 1;
+  livePhase = 'listening';
+  liveLastUtterance = '';
+  liveLastReply = '';
   sttVisible = true;
   renderSttUi();
-  void getSttClient().start();
+  const client = getSttClient();
+  void client.start().then(() => {
+    if (!liveEnabled) return;
+    if (client.getState().error) {
+      liveEnabled = false;
+      livePhase = 'idle';
+      liveTurn += 1;
+      renderLlmUi();
+    }
+  });
+  // Download/load the selected local LLM in parallel with microphone startup;
+  // the first utterance waits for the same idempotent load promise.
+  void ensureLiveLlm();
+  statusDirty = true;
 }
 
 function stopLiveStt(): void {
+  const wasEnabled = liveEnabled || livePhase !== 'idle';
+  liveEnabled = false;
+  livePhase = 'idle';
+  liveTurn += 1;
+  const stream = liveTtsStream;
+  liveTtsStream = null;
+  stream?.cancel();
   sttClient?.stop();
-  renderSttUi();
+  if (wasEnabled && talking) {
+    talking = false;
+    stopTtsSpeech();
+    updateToggle(talkBtn, false);
+    statusDirty = true;
+  }
+  renderLlmUi();
+}
+
+function handleLiveUtterance(utterance: TinyAsrUtterance): void {
+  if (!liveEnabled || livePhase !== 'listening') return;
+  const prompt = utterance.text.trim();
+  if (!prompt) return;
+  const turn = ++liveTurn;
+  liveLastUtterance = prompt;
+  liveLastReply = '';
+  // Half-duplex: mute TinyASR while the local LLM thinks and TTS speaks, so
+  // the avatar's own voice cannot be transcribed and re-sent in a loop.
+  sttClient?.pause();
+  livePhase = 'thinking';
+  renderLlmUi();
+  statusDirty = true;
+  void runLiveTurn(turn, prompt);
+}
+
+async function runLiveTurn(turn: number, prompt: string): Promise<void> {
+  let voice: LiveVoice | null = null;
+  try {
+    const ready = await ensureLiveLlm();
+    if (turn !== liveTurn || !liveEnabled) return;
+    if (!ready) {
+      throw new Error(getLlmClient().getState().error || 'The local LLM could not be loaded.');
+    }
+    const client = getLlmClient();
+    if (!client.getState().loaded) throw new Error('The local LLM is not ready.');
+    voice = startLiveVoice(turn);
+    setLivePhase('speaking');
+    const segmenter = new LiveSpeechSegmenter();
+    const reply = await client.generate(prompt, {
+      onDelta: (delta, fullText) => {
+        if (turn !== liveTurn || !liveEnabled) return;
+        liveLastReply = fullText;
+        for (const piece of segmenter.push(delta)) voice?.push(piece);
+      },
+    });
+    if (turn !== liveTurn || !liveEnabled) return;
+    liveLastReply = reply;
+    for (const piece of segmenter.finish()) voice.push(piece);
+    await voice.finish();
+    if (turn !== liveTurn || !liveEnabled) return;
+    livePhase = 'listening';
+    sttClient?.resume();
+    renderLlmUi();
+    statusDirty = true;
+  } catch (error) {
+    if (turn !== liveTurn || !liveEnabled) return;
+    console.warn('[lab] Live reply failed.', error);
+    voice?.cancel();
+    if (livePhase === 'thinking' || livePhase === 'speaking') {
+      livePhase = 'listening';
+      sttClient?.resume();
+      renderLlmUi();
+      statusDirty = true;
+    }
+  }
+}
+
+function startLiveVoice(turn: number): LiveVoice {
+  const owns = (): boolean => liveEnabled && liveTurn === turn;
+
+  if (activeTtsEngine === 'off') {
+    talking = true;
+    ttsMode = 'off';
+    ttsFallbackNotice = '';
+    ttsProgressText = '';
+    proceduralTalkActive = true;
+    updateToggle(talkBtn, true);
+    statusDirty = true;
+    let ended = false;
+    const finishSilent = (): void => {
+      if (ended) return;
+      ended = true;
+      if (!owns()) return;
+      if (talking) {
+        talking = false;
+        ttsMode = 'off';
+        proceduralTalkActive = false;
+        updateToggle(talkBtn, false);
+        statusDirty = true;
+      }
+    };
+    return {
+      push: () => {},
+      finish: async () => {
+        finishSilent();
+      },
+      cancel: () => {
+        finishSilent();
+      },
+    };
+  }
+
+  talking = true;
+  ttsMode = 'loading';
+  ttsFallbackNotice = '';
+  ttsProgressText = '';
+  proceduralTalkActive = false;
+  updateToggle(talkBtn, true);
+  statusDirty = true;
+  let handle: TtsStreamHandle;
+  try {
+    if (usesClonedPocket() && clonedVoiceAsset) {
+      handle = pocketWebGpuPlayer.startSpeechStream({
+        backend: POCKET_WEBGPU_BACKEND,
+        seed: TTS_SEED,
+        voice: { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label },
+        onProgress: updatePocketWebGpuProgress,
+      });
+    } else {
+      const player = mediaPipePlayer ?? ensureMediaPipePlayer();
+      if (!player) throw new Error('No local TTS player is available.');
+      handle = player.startSpeechStream({
+        voice: activeTtsVoice,
+        delegate: MEDIAPIPE_DELEGATE,
+        onProgress: updateMediaPipeProgress,
+      });
+    }
+  } catch (error) {
+    console.warn('[lab] Local TTS stream unavailable; using silent procedural talk.', error);
+    talking = true;
+    ttsMode = 'off';
+    proceduralTalkActive = true;
+    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'local TTS voice failed';
+    ttsProgressText = '';
+    statusDirty = true;
+    let ended = false;
+    const finishFallback = (): void => {
+      if (ended) return;
+      ended = true;
+      if (!owns()) return;
+      if (talking) {
+        talking = false;
+        ttsMode = 'off';
+        proceduralTalkActive = false;
+        ttsFallbackNotice = '';
+        updateToggle(talkBtn, false);
+        statusDirty = true;
+      }
+    };
+    return {
+      push: () => {},
+      finish: async () => {
+        finishFallback();
+      },
+      cancel: () => {
+        finishFallback();
+      },
+    };
+  }
+
+  liveTtsStream = handle;
+  let failed = false;
+  let cancelled = false;
+  const failToProcedural = (error: unknown): void => {
+    if (failed) return;
+    failed = true;
+    if (!owns()) return;
+    console.warn('[lab] Local TTS stream unavailable; using silent procedural talk.', error);
+    if (liveTtsStream === handle) liveTtsStream = null;
+    talking = true;
+    ttsMode = 'off';
+    proceduralTalkActive = true;
+    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'local TTS voice failed';
+    ttsProgressText = '';
+    updateToggle(talkBtn, true);
+    statusDirty = true;
+    renderSttUi();
+  };
+  const settled = handle.done.then(
+    () => undefined,
+    (error: unknown) => {
+      failToProcedural(error);
+    },
+  );
+  const finishState = (): void => {
+    if (liveTtsStream === handle) liveTtsStream = null;
+    if (!owns()) return;
+    if (talking) {
+      talking = false;
+      ttsMode = 'off';
+      ttsProgressText = '';
+      ttsFallbackNotice = '';
+      proceduralTalkActive = false;
+      updateToggle(talkBtn, false);
+      statusDirty = true;
+    }
+  };
+  return {
+    push: (piece: string) => {
+      if (!owns() || cancelled || failed) return;
+      handle.push(piece);
+    },
+    finish: async () => {
+      if (!owns() || cancelled) return;
+      if (!failed) handle.end();
+      await settled;
+      if (cancelled) return;
+      finishState();
+    },
+    cancel: () => {
+      cancelled = true;
+      if (liveTtsStream === handle) liveTtsStream = null;
+      handle.cancel();
+      if (owns() && talking) finishState();
+    },
+  };
 }
 
 function populateLlmModels(): void {
@@ -2465,15 +2817,6 @@ function populateLlmModels(): void {
 
 function renderLlmMessages(): void {
   const messages = llmState.messages;
-  if (!messages.length) {
-    const empty = document.createElement('div');
-    empty.className = 'lab-llm-empty';
-    empty.textContent = llmState.loaded
-      ? `Loaded ${getLlmModel(llmState.activeModelId ?? '')?.label ?? 'local model'} on-device from Hugging Face. Ask something short.`
-      : 'Choose a model and click Load. Weights download from Hugging Face on first use and stay cached in this browser.';
-    llmLogEl.replaceChildren(empty);
-    return;
-  }
   const nodes: HTMLElement[] = [];
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i];
@@ -2484,45 +2827,64 @@ function renderLlmMessages(): void {
       (message.role === 'assistant' && llmState.generating && i === messages.length - 1 ? '…' : '');
     nodes.push(el);
   }
+  if (llmState.error && !llmState.loading) {
+    const errorEl = document.createElement('div');
+    errorEl.className = 'lab-llm-msg is-error';
+    errorEl.textContent = llmState.error;
+    nodes.push(errorEl);
+  }
+  if (!nodes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'lab-llm-empty';
+    const modelLabel = getLlmModel(llmState.modelId)?.label ?? 'local LLM';
+    empty.textContent = llmState.loaded
+      ? `Press Live and speak — ${modelLabel} answers here and through the local voice.`
+      : `Press Live and speak. ${modelLabel} downloads from Hugging Face on first use and stays cached in this browser.`;
+    llmLogEl.replaceChildren(empty);
+    return;
+  }
   llmLogEl.replaceChildren(...nodes);
   llmLogEl.scrollTop = llmLogEl.scrollHeight;
 }
 
 function renderLlmUi(): void {
-  llmPanel.hidden = !llmVisible;
-  updateToggle(llmBtn, llmVisible);
-  if (!llmVisible) return;
   if (llmModelSelect.value !== llmState.modelId) llmModelSelect.value = llmState.modelId;
-  llmModelSelect.disabled = llmState.loading || llmState.loaded || llmState.generating;
-  llmLoadBtn.disabled = llmState.generating;
-  llmLoadBtn.textContent = llmState.loading ? 'Cancel' : llmState.loaded ? 'Unload' : 'Load';
-  llmLoadBtn.classList.toggle('is-on', llmState.loading || llmState.loaded);
-  llmLoadBtn.title = llmState.loading
-    ? 'Cancel model download/load'
-    : llmState.loaded
-      ? 'Unload the local model from memory'
-      : 'Download the selected model from Hugging Face and load it on this device';
-  llmInput.disabled = !llmState.loaded || llmState.generating;
-  llmSendBtn.disabled = !llmState.loaded || llmState.generating;
-  llmPanel.classList.toggle('is-active', llmState.loading || llmState.generating);
-  llmPanel.classList.toggle('is-loaded', llmState.loaded);
-  llmPanel.classList.toggle('is-error', Boolean(llmState.error));
-  llmStateEl.textContent = llmState.error
-    ? 'Error'
-    : llmState.loading
-      ? 'Loading…'
-      : llmState.generating
-        ? 'Generating…'
-        : llmState.loaded
-          ? llmState.backend === 'webgpu'
-            ? 'WebGPU'
-            : 'WASM'
-          : 'Idle';
-  llmStatusEl.textContent = llmState.status || 'Model loads from Hugging Face on first use.';
-  llmStatusEl.classList.toggle('is-error', Boolean(llmState.error));
-  llmProgressEl.hidden = !llmState.loading;
-  llmProgressBar.style.width = `${Math.round(Math.max(0, Math.min(1, llmState.progress)) * 100)}%`;
+  const backend = llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
+  for (const option of Array.from(llmModelSelect.options)) {
+    const spec = getLlmModel(option.value);
+    if (!spec) continue;
+    const label = `${spec.label} · ~${formatLlmDownloadSize(spec, backend)}`;
+    if (option.textContent !== label) option.textContent = label;
+  }
+  llmModelSelect.disabled = llmState.loading || llmState.generating;
+  const pct = Math.round(Math.max(0, Math.min(1, llmState.progress)) * 100);
+  const failed = Boolean(llmState.error) && !llmState.loading;
+  let text = 'Idle';
+  let stateClass = '';
+  let title = llmState.status || 'Local LLM models load from Hugging Face on first use.';
+  if (failed) {
+    text = 'Error';
+    stateClass = 'is-error';
+    llmDownloadBar.style.width = '100%';
+    title = llmState.error || title;
+  } else if (llmState.loading) {
+    text = llmState.totalBytes > 0 || llmState.progress > 0 ? `${pct}%` : 'Loading…';
+    stateClass = 'is-loading';
+    llmDownloadBar.style.width = `${pct}%`;
+  } else if (llmState.loaded) {
+    text = llmState.generating ? 'Thinking…' : 'Ready';
+    stateClass = 'is-ready';
+    llmDownloadBar.style.width = '100%';
+  } else {
+    llmDownloadBar.style.width = '0%';
+  }
+  llmDownloadEl.classList.toggle('is-loading', stateClass === 'is-loading');
+  llmDownloadEl.classList.toggle('is-ready', stateClass === 'is-ready');
+  llmDownloadEl.classList.toggle('is-error', stateClass === 'is-error');
+  llmDownloadEl.title = title;
+  llmDownloadText.textContent = text;
   renderLlmMessages();
+  renderSttUi();
 }
 
 function getLlmClient(): LocalLlmClient {
@@ -2542,41 +2904,23 @@ function getLlmClient(): LocalLlmClient {
   return llmClient;
 }
 
-function setLlmPanelVisible(visible: boolean): void {
-  if (EMBEDDED) return;
-  llmVisible = visible;
-  if (visible) getLlmClient();
-  renderLlmUi();
-}
-
 function bindControls(): void {
   liveBtn.addEventListener('click', () => {
-    const client = getSttClient();
-    const state = client.getState();
-    if (state.active || state.loading) stopLiveStt();
+    if (liveEnabled) stopLiveStt();
     else startLiveStt();
   });
-  llmBtn.addEventListener('click', () => setLlmPanelVisible(!llmVisible));
   llmModelSelect.addEventListener('change', () => {
-    getLlmClient().setModel(llmModelSelect.value);
-  });
-  llmLoadBtn.addEventListener('click', () => {
     const client = getLlmClient();
+    const next = llmModelSelect.value;
     const state = client.getState();
-    if (state.loading || state.loaded) {
-      client.unload();
-    } else {
-      void client.load().catch(() => {});
+    if (state.loading || state.generating || !isLlmModelId(next)) {
+      llmModelSelect.value = state.modelId;
+      return;
     }
-  });
-  llmForm.addEventListener('submit', (event) => {
-    event.preventDefault();
-    const client = getLlmClient();
-    const state = client.getState();
-    const text = llmInput.value.trim();
-    if (!text || !state.loaded || state.generating) return;
-    llmInput.value = '';
-    void client.generate(text).catch(() => {});
+    if (state.loaded) client.unload();
+    client.setModel(next);
+    if (liveEnabled) void ensureLiveLlm();
+    renderLlmUi();
   });
   idleBtn.addEventListener('click', () => {
     idleMotion = !idleMotion;
@@ -2593,9 +2937,11 @@ function bindControls(): void {
     ttsProgressText = '';
     ttsMode = 'playing';
     statusDirty = true;
+    if (liveEnabled) renderSttUi();
   };
   pocketWebGpuPlayer.onEnd = finishTtsSpeech;
   talkBtn.addEventListener('click', () => {
+    if (liveEnabled) stopLiveStt();
     if (talking) {
       talking = false;
       stopTtsSpeech();
@@ -2642,6 +2988,9 @@ function bindControls(): void {
 }
 
 async function cleanup(): Promise<void> {
+  liveEnabled = false;
+  livePhase = 'idle';
+  liveTurn += 1;
   stopTtsSpeech();
   sttClient?.dispose();
   sttClient = null;
@@ -2836,12 +3185,25 @@ async function loadAvatar(): Promise<void> {
       getSttState: () => ({ ...sttState, ...(sttClient?.getState() ?? {}) }),
       startLiveStt,
       stopLiveStt,
+      getLiveState: () => ({
+        enabled: liveEnabled,
+        phase: livePhase,
+        turn: liveTurn,
+        lastUtterance: liveLastUtterance,
+        lastReply: liveLastReply,
+        ttsStreamActive: Boolean(liveTtsStream),
+      }),
       getLlmState: () => ({ ...llmState, ...(llmClient?.getState() ?? {}) }),
-      openLlmPanel: () => setLlmPanelVisible(true),
-      closeLlmPanel: () => setLlmPanelVisible(false),
       loadLlmModel: async (modelId: unknown) => {
         const client = getLlmClient();
-        if (typeof modelId === 'string' && isLlmModelId(modelId)) client.setModel(modelId);
+        if (typeof modelId === 'string' && isLlmModelId(modelId)) {
+          const current = client.getState();
+          if (current.loading || current.generating) return current;
+          if (current.modelId !== modelId) {
+            if (current.loaded) client.unload();
+            client.setModel(modelId);
+          }
+        }
         await client.load();
         return client.getState();
       },

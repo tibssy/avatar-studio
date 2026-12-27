@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build, preview } from 'vite';
 import { startLocalSttModelServer } from './stt-model-server.mjs';
+import { installFakeLabWorkers } from './fake-workers.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -84,42 +85,6 @@ function makeFakeCameraVideo() {
   }
 }
 
-function installFakeLlmWorker() {
-  class FakeWorker {
-    constructor(url) {
-      this.url = String(url);
-      this.onmessage = null;
-      this.onerror = null;
-      this.modelId = '';
-      this.terminated = false;
-    }
-    emit(data) {
-      if (!this.terminated) this.onmessage?.({ data });
-    }
-    postMessage(message) {
-      if (this.terminated || !message) return;
-      if (message.type === 'init') {
-        this.modelId = message.modelId;
-        setTimeout(() => this.emit({ type: 'progress', phase: 'download', loaded: 50, total: 100 }), 10);
-        setTimeout(() => this.emit({ type: 'ready', modelId: message.modelId, backend: message.device }), 1200);
-      } else if (message.type === 'generate') {
-        const lastUser =
-          [...(message.messages || [])].reverse().find((item) => item.role === 'user')?.content ?? '';
-        const reply = `Mock ${this.modelId}: ${lastUser}`;
-        this.emit({ type: 'delta', id: message.id, text: 'Mock ' });
-        setTimeout(() => {
-          this.emit({ type: 'delta', id: message.id, text: `${this.modelId}: ${lastUser}` });
-          this.emit({ type: 'result', id: message.id, text: reply, tokens: 4, ms: 10 });
-        }, 30);
-      }
-    }
-    terminate() {
-      this.terminated = true;
-    }
-  }
-  Object.defineProperty(window, 'Worker', { configurable: true, writable: true, value: FakeWorker });
-}
-
 let previewServer;
 let sttModelServer;
 let browser;
@@ -156,6 +121,7 @@ try {
       '--use-angle=swiftshader',
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',
+      '--autoplay-policy=no-user-gesture-required',
       `--use-file-for-fake-audio-capture=${resolve(root, 'tests/fixtures/stt-speech.wav')}`,
       ...(fakeCamera ? [`--use-file-for-fake-video-capture=${fakeCamera}`] : []),
     ],
@@ -281,6 +247,7 @@ try {
   assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Live button label mismatch.');
   assert(await page.locator('#lab-stt').isHidden(), 'Live speech panel should be hidden before Live is pressed.');
   if (sttModelServer) {
+    await page.evaluate(installFakeLabWorkers, { mediapipeTts: false, readyDelay: 300 });
     await page.click('#lab-live-btn');
     await page.waitForFunction(
       () => {
@@ -303,17 +270,96 @@ try {
       null,
       { timeout: 30000 },
     );
-    const sttInfo = await page.evaluate(() => ({
-      state: window.__gaussianLab.getSttState(),
-      panelHidden: document.getElementById('lab-stt')?.hidden,
+    // Silero VAD end-of-utterance must auto-send the transcript to the local
+    // LLM, pause the microphone half-duplex, stream the reply into the left
+    // chat log, and drive the (TTS-off procedural) mouth during the reply.
+    await page.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const llm = lab?.getLlmState?.();
+        const bubbles = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => ({
+          className: el.className,
+          text: el.textContent ?? '',
+        }));
+        const user = bubbles.find((item) => item.className.includes('is-user'));
+        return (
+          live?.phase === 'speaking' &&
+          stt?.paused === true &&
+          stt?.active === true &&
+          typeof live?.lastUtterance === 'string' &&
+          /starlight|magic/i.test(live.lastUtterance) &&
+          llm?.loaded === true &&
+          llm?.generating === true &&
+          /Mock/.test(live?.lastReply ?? '') &&
+          Boolean(user && /starlight|magic/i.test(user.text))
+        );
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const speakingInfo = await page.evaluate(() => ({
+      live: window.__gaussianLab.getLiveState(),
+      stt: window.__gaussianLab.getSttState(),
+      tts: window.__gaussianLab.getTtsState(),
+      llm: window.__gaussianLab.getLlmState(),
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
-      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
-      text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
-      pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
-      speechClass: document.getElementById('lab-stt')?.classList.contains('is-speech') ?? false,
     }));
     assert(
-      sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error,
+      speakingInfo.live.phase === 'speaking' && speakingInfo.stt.paused === true && speakingInfo.stt.active,
+      `Live reply should pause STT half-duplex while speaking: ${JSON.stringify(speakingInfo)}`,
+    );
+    assert(
+      speakingInfo.tts.talking === true && speakingInfo.llm.generating === true && /Speaking|Preparing/.test(speakingInfo.status),
+      `Live reply should drive avatar talking state while streaming: ${JSON.stringify(speakingInfo)}`,
+    );
+    await page.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const llm = lab?.getLlmState?.();
+        const assistant = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-assistant'))
+          .map((el) => el.textContent ?? '')
+          .pop();
+        return (
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          llm?.generating === false &&
+          /The starlight is ready\./.test(assistant ?? '') &&
+          !lab.getTtsState().talking
+        );
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const sttInfo = await page.evaluate(() => {
+      const lab = window.__gaussianLab;
+      const log = document.getElementById('lab-llm-log');
+      return {
+        state: lab.getSttState(),
+        live: lab.getLiveState(),
+        llm: lab.getLlmState(),
+        tts: lab.getTtsState(),
+        fake: window.__fakeLabWorkers,
+        panelHidden: document.getElementById('lab-stt')?.hidden,
+        status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+        lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
+        text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+        pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
+        speechClass: document.getElementById('lab-stt')?.classList.contains('is-speech') ?? false,
+        logInsidePanel: Boolean(log?.closest('#lab-stt')),
+        logVisible: Boolean(log && log.getBoundingClientRect().width > 0 && log.getBoundingClientRect().height > 0),
+        bubbles: Array.from(log?.querySelectorAll('.lab-llm-msg') ?? []).map((el) => ({
+          className: el.className,
+          text: el.textContent ?? '',
+        })),
+      };
+    });
+    const expectedReply = `Mock ${sttInfo.llm.activeModelId}. The starlight is ready.`;
+    assert(
+      sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error && !sttInfo.state.paused,
       `Live STT state mismatch: ${JSON.stringify(sttInfo.state)}`,
     );
     assert(
@@ -326,6 +372,26 @@ try {
       `Live speech status/transcript mismatch: ${JSON.stringify(sttInfo)}`,
     );
     assert(sttInfo.pressed === 'true' && sttInfo.speechClass, `Live button/speech indicator mismatch: ${JSON.stringify(sttInfo)}`);
+    assert(
+      sttInfo.logInsidePanel && sttInfo.logVisible && sttInfo.bubbles.length === 2,
+      `Left-side chat log bubbles mismatch: ${JSON.stringify(sttInfo)}`,
+    );
+    assert(
+      sttInfo.bubbles[0].className.includes('is-user') &&
+        sttInfo.bubbles[0].text === sttInfo.live.lastUtterance &&
+        /starlight|magic/i.test(sttInfo.bubbles[0].text) &&
+        sttInfo.bubbles[1].className.includes('is-assistant') &&
+        sttInfo.bubbles[1].text === expectedReply &&
+        sttInfo.live.lastReply === expectedReply &&
+        sttInfo.llm.messages.length === 2 &&
+        sttInfo.llm.messages[1].content === expectedReply,
+      `Streamed LLM reply bubble mismatch: ${JSON.stringify({ sttInfo, expectedReply })}`,
+    );
+    assert(
+      sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
+        sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance,
+      `Live EOU auto-send / resume mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
+    );
     assert(
       sttModelServer.requests.includes('silero_vad.onnx.gz'),
       `Silero VAD asset was not fetched before speech detection: ${JSON.stringify(sttModelServer.requests)}`,
@@ -343,26 +409,29 @@ try {
     await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getSttState?.();
-        return Boolean(state && !state.active && !state.loading);
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
       },
       null,
       { timeout: 10000 },
     );
     const stoppedInfo = await page.evaluate(() => ({
       state: window.__gaussianLab.getSttState(),
+      live: window.__gaussianLab.getLiveState(),
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
       pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
     }));
     assert(
-      !stoppedInfo.state.active && !stoppedInfo.state.loading && !stoppedInfo.state.error && stoppedInfo.pressed === 'false',
+      !stoppedInfo.state.active && !stoppedInfo.state.loading && !stoppedInfo.state.error &&
+        !stoppedInfo.state.paused && stoppedInfo.live.phase === 'idle' && stoppedInfo.pressed === 'false',
       `Live STT did not stop cleanly: ${JSON.stringify(stoppedInfo)}`,
     );
     assert(
       stoppedInfo.status === 'Speech detected' && /starlight|magic/i.test(stoppedInfo.text),
       `Live STT stopped state mismatch: ${JSON.stringify(stoppedInfo)}`,
     );
-    console.log('[lab-smoke] live STT detected speech with Silero VAD + TinyASR + tinylid.');
+    console.log('[lab-smoke] live STT detected speech, auto-sent on VAD silence, streamed reply and resumed listening.');
 
     // 1c. Auto language correction: start in Hungarian (browser locale hu-HU),
     // feed English speech, and verify tinylid switches to English and replays
@@ -390,6 +459,7 @@ try {
       null,
       { timeout: 60000 },
     );
+    await autoPage.evaluate(installFakeLabWorkers, { mediapipeTts: false, readyDelay: 300 });
     await autoPage.click('#lab-live-btn');
     await autoPage.waitForFunction(
       () => {
@@ -419,8 +489,29 @@ try {
       null,
       { timeout: 60000 },
     );
+    await autoPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const llm = lab?.getLlmState?.();
+        return (
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          /starlight|magic/i.test(live?.lastUtterance ?? '') &&
+          llm?.messages?.some(
+            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+          )
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
     const autoResult = await autoPage.evaluate(() => ({
       state: window.__gaussianLab.getSttState(),
+      live: window.__gaussianLab.getLiveState(),
+      llm: window.__gaussianLab.getLlmState(),
+      fake: window.__fakeLabWorkers,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
@@ -433,6 +524,13 @@ try {
       autoResult.status === 'Speech detected' && /starlight|magic/i.test(autoResult.text),
       `Replayed transcript was not corrected after language switch: ${JSON.stringify(autoResult)}`,
     );
+    assert(
+      autoResult.fake.llmPrompts.length >= 1 &&
+        /starlight|magic/i.test(autoResult.fake.llmPrompts[autoResult.fake.llmPrompts.length - 1]) &&
+        autoResult.llm.messages[0]?.role === 'user' &&
+        /starlight|magic/i.test(autoResult.llm.messages[0].content),
+      `Auto-language replay sent the wrong utterance to the LLM: ${JSON.stringify(autoResult)}`,
+    );
     for (const file of ['tinylid.bin.gz', 'hu-fi-et.tzf.gz', 'en-ru-uk.tzf.gz']) {
       assert(
         sttModelServer.requests.includes(file),
@@ -444,21 +542,267 @@ try {
     await autoPage.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getSttState?.();
-        return Boolean(state && !state.active && !state.loading);
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
       },
       null,
       { timeout: 10000 },
     );
     await autoContext.close();
     console.log('[lab-smoke] auto language detection corrected hu -> en by replaying history.');
+
+    // 1c2. Live STT -> LLM stream -> streaming TTS: fake MediaPipe TTS worker
+    // records incremental sentence segments and the mic stays paused until the
+    // last audio source ends.
+    const ttsContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'en-US',
+    });
+    await ttsContext.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            info: { isFallbackAdapter: false },
+            features: { has: (name) => name === 'shader-f16' },
+          }),
+        },
+      });
+    });
+    const ttsPage = await ttsContext.newPage();
+    ttsPage.on('pageerror', (error) => pageErrors.push(`[live-tts] ${error.message}`));
+    ttsPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[live-tts] ${text}`);
+    });
+    ttsPage.on('requestfailed', (request) =>
+      failedRequests.push(`[live-tts] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await ttsPage.goto(`${baseUrl}/gaussian-lab.html?tts=phonon`, { waitUntil: 'domcontentloaded' });
+    await ttsPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await ttsPage.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
+    await ttsPage.click('#lab-live-btn');
+    await ttsPage.waitForFunction(
+      () => {
+        const tts = window.__gaussianLab?.getTtsState?.();
+        return tts?.mode === 'playing' && tts?.mediapipe?.active === true;
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const liveTtsSpeaking = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+        chatState: lab.renderer.getChatState?.() ?? '',
+      };
+    });
+    assert(
+      liveTtsSpeaking.live.phase === 'speaking' && liveTtsSpeaking.stt.paused === true,
+      `Half-duplex pause missing during streaming TTS: ${JSON.stringify(liveTtsSpeaking)}`,
+    );
+    assert(
+      liveTtsSpeaking.tts.configuredEngine === 'phonon' &&
+        liveTtsSpeaking.tts.talking === true &&
+        liveTtsSpeaking.tts.mode === 'playing' &&
+        liveTtsSpeaking.tts.mediapipe.active === true &&
+        liveTtsSpeaking.fake.ttsLoads === 1 &&
+        liveTtsSpeaking.fake.ttsSegments.length >= 1 &&
+        liveTtsSpeaking.chatState === 'Responding',
+      `Streaming TTS state mismatch: ${JSON.stringify(liveTtsSpeaking)}`,
+    );
+    await ttsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const tts = lab?.getTtsState?.();
+        const llm = lab?.getLlmState?.();
+        return (
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          tts?.talking === false &&
+          tts?.mode === 'off' &&
+          window.__fakeLabWorkers?.ttsSegments?.length >= 2 &&
+          llm?.messages?.some(
+            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+          )
+        );
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const liveTtsDone = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+        status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+        bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
+      };
+    });
+    const expectedSegments = [`Mock ${liveTtsDone.llm.activeModelId}.`, 'The starlight is ready.'];
+    assert(
+      liveTtsDone.fake.ttsSegments.length === 2 &&
+        liveTtsDone.fake.ttsSegments[0] === expectedSegments[0] &&
+        liveTtsDone.fake.ttsSegments[1] === expectedSegments[1],
+      `Streaming LLM output was not segmented into TTS chunks: ${JSON.stringify({ fake: liveTtsDone.fake, expectedSegments })}`,
+    );
+    assert(
+      liveTtsDone.live.phase === 'listening' && liveTtsDone.stt.paused === false &&
+        liveTtsDone.stt.active === true && liveTtsDone.tts.talking === false &&
+        liveTtsDone.bubbles.length === 2 &&
+        liveTtsDone.bubbles[1] === liveTtsDone.live.lastReply &&
+        liveTtsDone.status === 'Speech detected',
+      `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
+    );
+    await ttsPage.screenshot({ path: join(artifactsDir, 'lab-live-tts.png') });
+    await ttsPage.click('#lab-live-btn');
+    await ttsPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await ttsContext.close();
+
+    // 1c3. Same Live streaming path through the cloned PocketTTS WebGPU
+    // player (fake Pocket worker) to cover the second TTS stream player.
+    const pocketContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'en-US',
+    });
+    await pocketContext.addInitScript(() => {
+      Object.defineProperty(navigator, 'gpu', {
+        configurable: true,
+        value: {
+          requestAdapter: async () => ({
+            info: { isFallbackAdapter: false },
+            features: { has: (name) => name === 'shader-f16' },
+          }),
+        },
+      });
+    });
+    const pocketPage = await pocketContext.newPage();
+    pocketPage.on('pageerror', (error) => pageErrors.push(`[live-pocket] ${error.message}`));
+    pocketPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[live-pocket] ${text}`);
+    });
+    pocketPage.on('requestfailed', (request) =>
+      failedRequests.push(`[live-pocket] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await pocketPage.goto(`${baseUrl}/gaussian-lab.html?pocketBackend=webgpu`, { waitUntil: 'domcontentloaded' });
+    await pocketPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await pocketPage.evaluate(installFakeLabWorkers, { pocketTts: true, readyDelay: 300 });
+    await pocketPage.evaluate(() => {
+      window.__gaussianLab.configurePreviewTts(
+        { engine: 'pocket', voice: 'clone:remote-clone' },
+        [{ id: 'remote-clone', label: 'Cloned test', url: 'https://example.test/voice.safetensors' }],
+      );
+    });
+    await pocketPage.click('#lab-live-btn');
+    await pocketPage.waitForFunction(
+      () => {
+        const tts = window.__gaussianLab?.getTtsState?.();
+        return tts?.pocketWebGpu?.active === true && tts?.mode === 'playing';
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const pocketSpeaking = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    assert(
+      pocketSpeaking.live.phase === 'speaking' && pocketSpeaking.stt.paused === true &&
+        pocketSpeaking.tts.talking === true && pocketSpeaking.tts.clonedVoice?.label === 'Cloned test' &&
+        pocketSpeaking.tts.pocketWebGpu.backend === 'webgpu' &&
+        pocketSpeaking.tts.pocketWebGpu.active === true &&
+        pocketSpeaking.fake.ttsLoads === 1 && pocketSpeaking.fake.ttsSegments.length >= 1 &&
+        pocketSpeaking.fake.ttsVoices[0] === 'safetensors',
+      `PocketTTS cloned stream state mismatch: ${JSON.stringify(pocketSpeaking)}`,
+    );
+    await pocketPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const tts = lab?.getTtsState?.();
+        return (
+          live?.phase === 'listening' && stt?.paused === false &&
+          tts?.talking === false && window.__fakeLabWorkers?.ttsSegments?.length >= 2
+        );
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const pocketDone = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    const pocketExpected = [`Mock ${pocketDone.llm.activeModelId}.`, 'The starlight is ready.'];
+    assert(
+      pocketDone.fake.ttsSegments.length === 2 &&
+        pocketDone.fake.ttsSegments[0] === pocketExpected[0] &&
+        pocketDone.fake.ttsSegments[1] === pocketExpected[1] &&
+        pocketDone.tts.talking === false && pocketDone.stt.paused === false &&
+        pocketDone.live.phase === 'listening' && pocketDone.fake.ttsVoices.every((voice) => voice === 'safetensors'),
+      `PocketTTS cloned stream completion mismatch: ${JSON.stringify({ pocketDone, pocketExpected })}`,
+    );
+    await pocketPage.click('#lab-live-btn');
+    await pocketPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await pocketContext.close();
+    console.log('[lab-smoke] live STT -> streamed LLM -> segmented TTS worked with MediaPipe and cloned PocketTTS players.');
   } else {
     console.warn('[lab-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
   }
 
-  // 1d. Local LLM chat: deterministic mock worker for the panel, model
-  // selection, progress, streaming reply and unload; WebGPU primary and
-  // WASM/no-WebGPU fallback paths.
-  // Primary WebGPU path (mock hardware adapter + mock worker).
+  // 1d. Live LLM row: model selector, download indicator and left chat log
+  // with a deterministic mock worker (WebGPU primary + WASM/no-WebGPU fallback).
   const llmWebGpuContext = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     locale: 'en-US',
@@ -488,115 +832,130 @@ try {
     null,
     { timeout: 60000 },
   );
-  await llmWebGpuPage.evaluate(installFakeLlmWorker);
-  assert(await llmWebGpuPage.locator('#lab-llm').isHidden(), 'Local LLM panel should start hidden.');
-  assert((await llmWebGpuPage.locator('#lab-llm-btn').innerText()).trim() === 'Chat', 'Local LLM button label mismatch.');
-  await llmWebGpuPage.click('#lab-llm-btn');
-  await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().hasWebGpu === true);
-  const llmOptions = await llmWebGpuPage.locator('#lab-llm-model option').evaluateAll((options) =>
-    options.map((option) => ({ value: option.value, label: option.textContent?.trim() ?? '' })),
+  await llmWebGpuPage.evaluate(installFakeLabWorkers, { mediapipeTts: false, readyDelay: 700 });
+  const llmLayout = await llmWebGpuPage.evaluate(() => {
+    const main = document.querySelector('.lab-dock-main');
+    const liveRow = document.querySelector('.lab-dock-live');
+    const log = document.getElementById('lab-llm-log');
+    return {
+      mainButtons: Array.from(main?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
+      liveButtons: Array.from(liveRow?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
+      liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
+      resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
+      liveInLiveRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
+      modelInLiveRow: Boolean(document.getElementById('lab-llm-model')?.closest('.lab-dock-live')),
+      downloadInLiveRow: Boolean(document.getElementById('lab-llm-download')?.closest('.lab-dock-live')),
+      hasChatButton: document.getElementById('lab-llm-btn') !== null,
+      hasOldPanel: document.getElementById('lab-llm') !== null,
+      logInsidePanel: Boolean(log?.closest('#lab-stt')),
+      downloadText: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+      downloadClass: document.getElementById('lab-llm-download')?.className ?? '',
+      selected: document.getElementById('lab-llm-model')?.value ?? '',
+      selectDisabled: document.getElementById('lab-llm-model')?.disabled ?? false,
+      options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => ({
+        value: option.value,
+        label: option.textContent?.trim() ?? '',
+      })),
+    };
+  });
+  assert(!llmLayout.hasChatButton && !llmLayout.hasOldPanel, 'Provisional Chat button/panel should be removed.');
+  assert(
+    llmLayout.liveText === 'Live' && llmLayout.resetInMain && llmLayout.liveInLiveRow &&
+      llmLayout.modelInLiveRow && llmLayout.downloadInLiveRow && llmLayout.logInsidePanel,
+    `Live dock row / left chat log layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmOptions.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
-      llmOptions[0].label.includes('LFM3-1.7B') &&
-      llmOptions[1].label.includes('LFM2.5-1.2B') &&
-      llmOptions[2].label.includes('LFM2.5-350M'),
-    `Local LLM model options mismatch: ${JSON.stringify(llmOptions)}`,
+    llmLayout.mainButtons.includes('Reset view') && !llmLayout.mainButtons.includes('Live') &&
+      llmLayout.liveButtons.includes('Live') && !llmLayout.liveButtons.includes('Reset view'),
+    `Live and Reset view should swap dock rows: ${JSON.stringify(llmLayout)}`,
   );
-  const llmInitial = await llmWebGpuPage.evaluate(() => ({
-    state: window.__gaussianLab.getLlmState(),
-    selected: document.getElementById('lab-llm-model')?.value,
-    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
-    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
-    sendDisabled: document.getElementById('lab-llm-send-btn')?.disabled,
-    panelVisible: !document.getElementById('lab-llm')?.hidden,
-    pressed: document.getElementById('lab-llm-btn')?.getAttribute('aria-pressed'),
-  }));
   assert(
-    llmInitial.panelVisible && llmInitial.pressed === 'true' &&
-      llmInitial.state.modelId === 'lfm3-1.7b' && llmInitial.selected === 'lfm3-1.7b' &&
-      llmInitial.loadText === 'Load' && llmInitial.inputDisabled === true && llmInitial.sendDisabled === true,
-    `Local LLM initial WebGPU state mismatch: ${JSON.stringify(llmInitial)}`,
+    llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      llmLayout.options[0].label.includes('LFM3-1.7B') &&
+      llmLayout.options[1].label.includes('LFM2.5-1.2B') &&
+      llmLayout.options[2].label.includes('LFM2.5-350M'),
+    `Live LLM model options mismatch: ${JSON.stringify(llmLayout.options)}`,
   );
-  await llmWebGpuPage.click('#lab-llm-load-btn');
+  assert(
+    llmLayout.downloadText === 'Idle' && !/is-(loading|ready|error)/.test(llmLayout.downloadClass) &&
+      llmLayout.selected === 'lfm3-1.7b' && llmLayout.selectDisabled === false,
+    `Initial Live LLM row state mismatch: ${JSON.stringify(llmLayout)}`,
+  );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.loadLlmModel();
+  });
   await llmWebGpuPage.waitForFunction(
-    () => /Downloading LFM3-1\.7B.*50%/.test(document.getElementById('lab-llm-status')?.textContent ?? ''),
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return state?.hasWebGpu === true && state?.loading === true && Math.abs((state?.progress ?? 0) - 0.5) < 0.01;
+    },
     null,
     { timeout: 5000 },
   );
   const llmProgress = await llmWebGpuPage.evaluate(() => ({
-    status: document.getElementById('lab-llm-status')?.textContent ?? '',
-    width: document.getElementById('lab-llm-progress-bar')?.style.width ?? '',
-    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
     state: window.__gaussianLab.getLlmState(),
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    width: document.getElementById('lab-llm-download-bar')?.style.width ?? '',
+    className: document.getElementById('lab-llm-download')?.className ?? '',
+    title: document.getElementById('lab-llm-download')?.title ?? '',
+    selectDisabled: document.getElementById('lab-llm-model')?.disabled ?? false,
   }));
   assert(
-    llmProgress.state.loading && llmProgress.status.includes('Downloading LFM3-1.7B') &&
-      llmProgress.width === '50%' && llmProgress.loadText === 'Cancel',
-    `Local LLM loading/progress state mismatch: ${JSON.stringify(llmProgress)}`,
+    llmProgress.state.loading && llmProgress.state.modelId === 'lfm3-1.7b' &&
+      llmProgress.text === '50%' && llmProgress.width === '50%' &&
+      llmProgress.className.includes('is-loading') && llmProgress.selectDisabled === true &&
+      /Downloading LFM3-1\.7B/.test(llmProgress.title),
+    `Live LLM download indicator mismatch: ${JSON.stringify(llmProgress)}`,
   );
   await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === true);
   const llmLoaded = await llmWebGpuPage.evaluate(() => ({
     state: window.__gaussianLab.getLlmState(),
-    status: document.getElementById('lab-llm-status')?.textContent ?? '',
-    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
-    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
-    sendDisabled: document.getElementById('lab-llm-send-btn')?.disabled,
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    width: document.getElementById('lab-llm-download-bar')?.style.width ?? '',
+    className: document.getElementById('lab-llm-download')?.className ?? '',
+    title: document.getElementById('lab-llm-download')?.title ?? '',
+    selectDisabled: document.getElementById('lab-llm-model')?.disabled ?? false,
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
     log: document.getElementById('lab-llm-log')?.textContent ?? '',
+    live: window.__gaussianLab.getLiveState(),
+    pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
   }));
   assert(
     llmLoaded.state.loaded && llmLoaded.state.backend === 'webgpu' &&
-      llmLoaded.state.activeModelId === 'lfm3-1.7b' &&
-      llmLoaded.status.includes('Ready') && llmLoaded.loadText === 'Unload' &&
-      llmLoaded.inputDisabled === false && llmLoaded.sendDisabled === false &&
-      llmLoaded.log.includes('LFM3-1.7B'),
-    `Local LLM loaded state mismatch: ${JSON.stringify(llmLoaded)}`,
+      llmLoaded.state.activeModelId === 'lfm3-1.7b' && llmLoaded.state.modelId === 'lfm3-1.7b' &&
+      llmLoaded.text === 'Ready' && llmLoaded.width === '100%' &&
+      llmLoaded.className.includes('is-ready') && llmLoaded.title.includes('Ready') &&
+      llmLoaded.selectDisabled === false && llmLoaded.selected === 'lfm3-1.7b' &&
+      llmLoaded.log.includes('LFM3-1.7B') && !llmLoaded.live.enabled && llmLoaded.pressed === 'false',
+    `Live LLM loaded indicator mismatch: ${JSON.stringify(llmLoaded)}`,
   );
-  await llmWebGpuPage.fill('#lab-llm-input', 'Hello test');
-  await llmWebGpuPage.click('#lab-llm-send-btn');
+  await llmWebGpuPage.selectOption('#lab-llm-model', 'lfm2.5-1.2b');
   await llmWebGpuPage.waitForFunction(
-    () =>
-      window.__gaussianLab?.getLlmState?.().messages.some(
-        (message) => message.role === 'assistant' && message.content.includes('Mock lfm3-1.7b: Hello test'),
-      ),
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return state?.modelId === 'lfm2.5-1.2b' && state?.loaded === false;
+    },
     null,
     { timeout: 5000 },
   );
-  const llmReply = await llmWebGpuPage.evaluate(() => ({
+  const llmSwitched = await llmWebGpuPage.evaluate(() => ({
     state: window.__gaussianLab.getLlmState(),
-    messages: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => ({
-      className: el.className,
-      text: el.textContent ?? '',
-    })),
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    className: document.getElementById('lab-llm-download')?.className ?? '',
+    selectDisabled: document.getElementById('lab-llm-model')?.disabled ?? false,
+    label: document.querySelector('#lab-llm-model option[value="lfm2.5-1.2b"]')?.textContent?.trim() ?? '',
   }));
   assert(
-    llmReply.state.messages.length === 2 &&
-      llmReply.state.messages[0].role === 'user' && llmReply.state.messages[0].content === 'Hello test' &&
-      llmReply.state.messages[1].role === 'assistant' &&
-      llmReply.state.messages[1].content === 'Mock lfm3-1.7b: Hello test' &&
-      !llmReply.state.generating &&
-      llmReply.messages.length === 2 &&
-      llmReply.messages[1].className.includes('is-assistant'),
-    `Local LLM streaming reply mismatch: ${JSON.stringify(llmReply)}`,
+    llmSwitched.state.modelId === 'lfm2.5-1.2b' && llmSwitched.state.activeModelId === null &&
+      llmSwitched.selected === 'lfm2.5-1.2b' && llmSwitched.text === 'Idle' &&
+      !/is-(loading|ready|error)/.test(llmSwitched.className) && llmSwitched.selectDisabled === false &&
+      llmSwitched.label.includes('LFM2.5-1.2B') && llmSwitched.label.includes('855 MB'),
+    `Live LLM model selector switch mismatch: ${JSON.stringify(llmSwitched)}`,
   );
-  await llmWebGpuPage.screenshot({ path: join(artifactsDir, 'lab-llm.png') });
-  await llmWebGpuPage.click('#lab-llm-load-btn');
-  await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === false);
-  const llmUnloaded = await llmWebGpuPage.evaluate(() => ({
-    state: window.__gaussianLab.getLlmState(),
-    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
-    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
-    selectDisabled: document.getElementById('lab-llm-model')?.disabled,
-  }));
-  assert(
-    !llmUnloaded.state.loaded && llmUnloaded.loadText === 'Load' &&
-      llmUnloaded.inputDisabled === true && llmUnloaded.selectDisabled === false,
-    `Local LLM unload state mismatch: ${JSON.stringify(llmUnloaded)}`,
-  );
+  await llmWebGpuPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row.png') });
   await llmWebGpuContext.close();
 
-  // No-WebGPU fallback path: default model becomes LFM2.5-350M on WASM and
-  // also loads/replies through the mock worker.
   const llmWasmContext = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     locale: 'en-US',
@@ -615,33 +974,34 @@ try {
     null,
     { timeout: 60000 },
   );
-  await llmWasmPage.evaluate(installFakeLlmWorker);
-  await llmWasmPage.click('#lab-llm-btn');
-  await llmWasmPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().hasWebGpu === false);
+  await llmWasmPage.evaluate(installFakeLabWorkers, { mediapipeTts: false, readyDelay: 700 });
+  await llmWasmPage.evaluate(() => {
+    void window.__gaussianLab.loadLlmModel();
+  });
+  await llmWasmPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return state?.hasWebGpu === false && state?.modelId === 'lfm2.5-350m' && state?.loading === true;
+    },
+    null,
+    { timeout: 5000 },
+  );
   const llmFallback = await llmWasmPage.evaluate(() => ({
     state: window.__gaussianLab.getLlmState(),
-    selected: document.getElementById('lab-llm-model')?.value,
-    status: document.getElementById('lab-llm-status')?.textContent ?? '',
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    label: document.querySelector('#lab-llm-model option[value="lfm2.5-350m"]')?.textContent?.trim() ?? '',
   }));
   assert(
-    llmFallback.state.modelId === 'lfm2.5-350m' && llmFallback.selected === 'lfm2.5-350m' &&
-      /Model loads from Hugging Face/.test(llmFallback.status),
-    `No-WebGPU local LLM fallback selection mismatch: ${JSON.stringify(llmFallback)}`,
+    llmFallback.state.modelId === 'lfm2.5-350m' && llmFallback.state.modelId === llmFallback.selected &&
+      llmFallback.state.loading && /^(\d+%|Loading…)$/.test(llmFallback.text) &&
+      llmFallback.label.includes('LFM2.5-350M') && llmFallback.label.includes('490 MB'),
+    `No-WebGPU Live LLM fallback selection mismatch: ${JSON.stringify(llmFallback)}`,
   );
-  await llmWasmPage.click('#lab-llm-load-btn');
   await llmWasmPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === true);
-  const llmFallbackLoaded = await llmWasmPage.evaluate(() => ({
-    state: window.__gaussianLab.getLlmState(),
-    status: document.getElementById('lab-llm-status')?.textContent ?? '',
-  }));
-  assert(
-    llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
-      llmFallbackLoaded.state.backend === 'wasm' &&
-      llmFallbackLoaded.status.includes('LFM2.5-350M') && llmFallbackLoaded.status.includes('WASM'),
-    `No-WebGPU local LLM fallback load mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
-  );
-  await llmWasmPage.fill('#lab-llm-input', 'Fallback');
-  await llmWasmPage.click('#lab-llm-send-btn');
+  await llmWasmPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Fallback');
+  });
   await llmWasmPage.waitForFunction(
     () =>
       window.__gaussianLab?.getLlmState?.().messages.some(
@@ -650,9 +1010,23 @@ try {
     null,
     { timeout: 5000 },
   );
-  await llmWasmPage.screenshot({ path: join(artifactsDir, 'lab-llm-fallback.png') });
+  const llmFallbackLoaded = await llmWasmPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    className: document.getElementById('lab-llm-download')?.className ?? '',
+    bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
+  }));
+  assert(
+    llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
+      llmFallbackLoaded.state.backend === 'wasm' &&
+      llmFallbackLoaded.text === 'Ready' && llmFallbackLoaded.className.includes('is-ready') &&
+      llmFallbackLoaded.bubbles.length === 2 &&
+      llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback',
+    `No-WebGPU Live LLM fallback load/reply mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
+  );
+  await llmWasmPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row-wasm.png') });
   await llmWasmContext.close();
-  console.log('[lab-smoke] local LLM panel works with mocked WebGPU and WASM fallback workers.');
+  console.log('[lab-smoke] local LLM Live row selector/download indicator/left chat log work with mocked WebGPU and WASM fallback workers.');
 
   // 2. Smile button drives real ARKit smile blendshapes.
   await page.click('#lab-smile-btn');
@@ -1098,7 +1472,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection + auto language correction, local LLM chat mock, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection + auto language correction, Live STT → local LLM → streaming TTS conversation, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {

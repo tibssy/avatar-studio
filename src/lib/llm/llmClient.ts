@@ -45,6 +45,7 @@ interface GenerateWaiter {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   spec: LlmModelSpec;
+  onDelta?: (delta: string, fullText: string) => void;
 }
 
 export class LocalLlmClient {
@@ -57,6 +58,7 @@ export class LocalLlmClient {
 
   private worker: Worker | null = null;
   private loadWaiter: LoadWaiter | null = null;
+  private loadPromise: Promise<LlmModelId> | null = null;
   private generateWaiter: GenerateWaiter | null = null;
   private generateSeq = 0;
 
@@ -161,7 +163,7 @@ export class LocalLlmClient {
   }
 
   load(requested?: LlmModelId): Promise<LlmModelId> {
-    if (this.loading) return Promise.reject(new Error('Model is already loading.'));
+    if (this.loading && this.loadPromise) return this.loadPromise;
     if (this.loaded) return Promise.resolve(this.modelId);
     if (this.generating) return Promise.reject(new Error('Wait for the current reply to finish.'));
     if (requested && isLlmModelId(requested)) this.setModel(requested);
@@ -172,11 +174,13 @@ export class LocalLlmClient {
     this.totalBytes = 0;
     this.status = 'Checking WebGPU…';
     this.emit();
-    return new Promise<LlmModelId>((resolve, reject) => {
+    const promise = new Promise<LlmModelId>((resolve, reject) => {
       const waiter: LoadWaiter = { resolve, reject };
       this.loadWaiter = waiter;
       void this.startLoad(waiter);
     });
+    this.loadPromise = promise;
+    return promise;
   }
 
   private async startLoad(waiter: LoadWaiter): Promise<void> {
@@ -283,6 +287,7 @@ export class LocalLlmClient {
       const waiter = this.loadWaiter;
       if (!waiter?.modelId || !waiter.spec) return;
       this.loadWaiter = null;
+      this.loadPromise = null;
       this.loading = false;
       this.loaded = true;
       this.activeModelId = waiter.modelId;
@@ -299,8 +304,10 @@ export class LocalLlmClient {
       if (!this.generateWaiter || this.generateWaiter.id !== Number(message.id ?? 0)) return;
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
-        last.content += String(message.text ?? '');
+        const delta = String(message.text ?? '');
+        last.content += delta;
         this.emit();
+        this.generateWaiter?.onDelta?.(delta, last.content);
       }
       return;
     }
@@ -344,6 +351,7 @@ export class LocalLlmClient {
   private handleInitFailure(detail: string): void {
     const waiter = this.loadWaiter;
     this.loadWaiter = null;
+    this.loadPromise = null;
     this.terminateWorker();
     this.loading = false;
     this.loaded = false;
@@ -397,7 +405,10 @@ export class LocalLlmClient {
     ];
   }
 
-  generate(text: string): Promise<string> {
+  generate(
+    text: string,
+    options: { onDelta?: (delta: string, fullText: string) => void } = {},
+  ): Promise<string> {
     if (!this.loaded || this.loading || !this.worker || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));
     }
@@ -415,7 +426,7 @@ export class LocalLlmClient {
     this.emit();
     const payload = this.buildHistory();
     return new Promise<string>((resolve, reject) => {
-      this.generateWaiter = { id, resolve, reject, spec };
+      this.generateWaiter = { id, resolve, reject, spec, onDelta: options.onDelta };
       try {
         this.worker!.postMessage({
           type: 'generate',
@@ -445,6 +456,7 @@ export class LocalLlmClient {
     if (this.loading) {
       const waiter = this.loadWaiter;
       this.loadWaiter = null;
+      this.loadPromise = null;
       this.terminateWorker();
       this.loading = false;
       this.loaded = false;
@@ -484,6 +496,7 @@ export class LocalLlmClient {
     const loadWaiter = this.loadWaiter;
     const generateWaiter = this.generateWaiter;
     this.loadWaiter = null;
+    this.loadPromise = null;
     this.generateWaiter = null;
     this.terminateWorker();
     this.loading = false;

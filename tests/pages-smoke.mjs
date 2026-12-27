@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { startLocalSttModelServer } from './stt-model-server.mjs';
+import { installFakeLabWorkers } from './fake-workers.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -322,9 +323,23 @@ try {
     `PocketTTS cloned voices from manifest were not normalized: ${JSON.stringify(info.pocketVoices)}`,
   );
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
+  const pagesLiveRow = await page.evaluate(() => ({
+    liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
+    resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
+    liveInRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
+    modelInRow: Boolean(document.getElementById('lab-llm-model')?.closest('.lab-dock-live')),
+    downloadInRow: Boolean(document.getElementById('lab-llm-download')?.closest('.lab-dock-live')),
+    downloadText: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => option.value),
+    logInsideStt: Boolean(document.getElementById('lab-llm-log')?.closest('#lab-stt')),
+    hasOldChat: document.getElementById('lab-llm-btn') !== null || document.getElementById('lab-llm') !== null,
+  }));
   assert(
-    (await page.locator('#lab-llm-btn').innerText()).trim() === 'Chat' && await page.locator('#lab-llm').isHidden(),
-    'Pages lab should include the local LLM Chat button and a hidden chat panel.',
+    pagesLiveRow.liveText === 'Live' && pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
+      pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
+      pagesLiveRow.options.join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      pagesLiveRow.logInsideStt && !pagesLiveRow.hasOldChat,
+    `Pages Live LLM row / left chat log mismatch: ${JSON.stringify(pagesLiveRow)}`,
   );
   const sceneControlIds = await page.evaluate(() =>
     ['lab-bg-btn', 'lab-bg-panel', 'lab-bg-file', 'lab-light-btn', 'lab-light-panel'].filter(
@@ -378,6 +393,7 @@ try {
   // subpath and the model + Silero VAD from the configured model base.
   assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Pages Live button label mismatch.');
   if (sttModelServer) {
+    await page.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
     await page.click('#lab-live-btn');
     await page.waitForFunction(
       () => {
@@ -399,12 +415,35 @@ try {
       null,
       { timeout: 30000 },
     );
+    await page.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const llm = lab?.getLlmState?.();
+        return (
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          /starlight|magic/i.test(live?.lastUtterance ?? '') &&
+          llm?.messages?.some(
+            (message) => message.role === 'assistant' && message.content.includes('The starlight is ready.'),
+          ) &&
+          window.__fakeLabWorkers?.ttsSegments?.length >= 2
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
     const pagesStt = await page.evaluate(() => ({
       state: window.__gaussianLab.getSttState(),
+      live: window.__gaussianLab.getLiveState(),
+      tts: window.__gaussianLab.getTtsState(),
+      fake: window.__fakeLabWorkers,
       panelHidden: document.getElementById('lab-stt')?.hidden,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => el.textContent ?? ''),
     }));
     assert(
       pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
@@ -417,6 +456,12 @@ try {
     assert(
       pagesStt.status === 'Speech detected' && /starlight|magic/i.test(pagesStt.text),
       `Pages live STT status/transcript mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
+      pagesStt.live.phase === 'listening' && !pagesStt.tts.talking &&
+        pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
+        pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]),
+      `Pages Live reply / streaming TTS mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {
       assert(

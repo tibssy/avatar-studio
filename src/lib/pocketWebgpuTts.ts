@@ -11,7 +11,7 @@ import {
   EMPTY_MOUTH,
   mouthFromEnvelope,
 } from './mediapipeTts';
-import type { TtsMouthShape } from './mediapipeTts';
+import type { TtsMouthShape, TtsStreamHandle } from './mediapipeTts';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';
 
@@ -128,6 +128,12 @@ export class PocketWebGpuPlayer {
   private doneMetrics: PocketDoneMessage | null = null;
   private synthStartedAt = 0;
   private firstChunkObservedMs: number | null = null;
+  private streamMode = false;
+  private streamEndRequested = false;
+  private streamBusy = false;
+  private streamQueue: string[] = [];
+  private streamResolve: (() => void) | null = null;
+  private streamReject: ((error: Error) => void) | null = null;
 
   constructor(private readonly requestedBackend: PocketWebGpuBackendRequest = 'auto') {}
 
@@ -327,6 +333,10 @@ export class PocketWebGpuPlayer {
     source.onended = () => {
       if (source !== this.lastScheduledSource) return;
       this.lastSourceEnded = true;
+      if (this.streamMode) {
+        this.maybeFinishStream(token);
+        return;
+      }
       if (this.streamDone) this.finishPlayback(token);
     };
     source.start(when);
@@ -349,6 +359,137 @@ export class PocketWebGpuPlayer {
       }
     }
     this.sources = [];
+    this.onEnd?.();
+  }
+
+  startSpeechStream(options: PocketWebGpuSpeakOptions = {}): TtsStreamHandle {
+    this.stop();
+    const token = ++this.generation;
+    const voice = options.voice ?? { kind: 'alba' as const };
+    this.voice = voice.label || (voice.kind === 'safetensors' ? 'cloned' : 'alba');
+    this.streamMode = true;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    this.resetDebug();
+    this.streamDone = false;
+    this.lastScheduledSource = null;
+    this.lastSourceEnded = false;
+    this.synthStartedAt = performance.now();
+    const done = new Promise<void>((resolve, reject) => {
+      this.streamResolve = resolve;
+      this.streamReject = reject;
+    });
+    const fail = (error: unknown): void => {
+      if (token !== this.generation || !this.streamMode) return;
+      this.streamMode = false;
+      this.streamEndRequested = false;
+      this.streamBusy = false;
+      this.streamQueue = [];
+      const reject = this.streamReject;
+      this.streamResolve = null;
+      this.streamReject = null;
+      this.stopSource();
+      reject?.(error instanceof Error ? error : new Error(String(error)));
+    };
+    const pump = async (): Promise<void> => {
+      if (token !== this.generation || !this.streamMode || this.streamBusy) return;
+      const text = this.streamQueue.shift();
+      if (!text) {
+        this.maybeFinishStream(token);
+        return;
+      }
+      this.streamBusy = true;
+      try {
+        const context = this.ensureContext();
+        const resume = context.state === 'suspended' ? context.resume() : Promise.resolve();
+        await this.ensureLoaded(options.backend ?? this.requestedBackend, options.onProgress);
+        if (token !== this.generation || !this.streamMode) return;
+        await resume;
+        if (token !== this.generation || !this.streamMode) return;
+        const audioContext = this.ensureContext();
+        if (audioContext.state === 'suspended') await audioContext.resume();
+        if (token !== this.generation || !this.streamMode) return;
+        await new Promise<void>((resolve, reject) => {
+          const worker = this.ensureWorker();
+          const id = this.nextRequestId++;
+          this.pendingGenerate.set(id, {
+            onChunk: (message) => {
+              if (token !== this.generation || !this.streamMode) return;
+              this.handleChunk(message, audioContext, token);
+            },
+            onDone: (detail) => {
+              if (token !== this.generation || !this.streamMode) {
+                resolve();
+                return;
+              }
+              this.doneMetrics = detail;
+              if (detail.backend) this.backend = detail.backend;
+              if (detail.voice) this.voice = detail.voice;
+              resolve();
+            },
+            reject,
+          });
+          worker.postMessage({
+            type: 'generate',
+            id,
+            text,
+            seed: options.seed ?? 7,
+            voice,
+          });
+        });
+        if (token !== this.generation || !this.streamMode) return;
+        this.streamBusy = false;
+        void pump();
+      } catch (error) {
+        if (token !== this.generation || !this.streamMode) return;
+        fail(error);
+      }
+    };
+    return {
+      push: (text: string) => {
+        if (token !== this.generation || !this.streamMode) return;
+        const trimmed = text.trim();
+        if (!trimmed) return;
+        this.streamQueue.push(trimmed);
+        void pump();
+      },
+      end: () => {
+        if (token !== this.generation || !this.streamMode) return;
+        this.streamEndRequested = true;
+        void pump();
+      },
+      cancel: () => {
+        if (token === this.generation) this.stop();
+      },
+      done,
+    };
+  }
+
+  private maybeFinishStream(token: number): void {
+    if (token !== this.generation || !this.streamMode) return;
+    if (!this.streamEndRequested || this.streamBusy || this.streamQueue.length > 0) return;
+    if (this.lastScheduledSource && !this.lastSourceEnded) return;
+    this.streamMode = false;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    this.active = false;
+    this.segments = [];
+    this.lastScheduledSource = null;
+    for (const source of this.sources) {
+      source.onended = null;
+      try {
+        source.disconnect();
+      } catch {
+        // Already disconnected.
+      }
+    }
+    this.sources = [];
+    const resolve = this.streamResolve;
+    this.streamResolve = null;
+    this.streamReject = null;
+    resolve?.();
     this.onEnd?.();
   }
 
@@ -448,6 +589,14 @@ export class PocketWebGpuPlayer {
     for (const pending of this.pendingGenerate.values()) pending.reject(new Error('PocketTTS request cancelled.'));
     this.pendingGenerate.clear();
     this.stopSource();
+    this.streamMode = false;
+    this.streamEndRequested = false;
+    this.streamBusy = false;
+    this.streamQueue = [];
+    const resolve = this.streamResolve;
+    this.streamResolve = null;
+    this.streamReject = null;
+    resolve?.();
   }
 
   sampleMouth(): TtsMouthShape {
