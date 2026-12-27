@@ -20,7 +20,16 @@ interface AvatarRow {
   tts_voice: string;
 }
 
-type JobMode = 'hybrid-80k' | 'lam-20k';
+type JobMode =
+  | 'hybrid-80k'
+  | 'lam-20k'
+  | 'lam-20k-reduced'
+  | 'lam-80k'
+  | 'lam-80k-reduced'
+  | 'omg-20k'
+  | 'omg-80k'
+  | 'uika-82k'
+  | 'uika-82k-reduced';
 type JobStatus = 'queued' | 'running' | 'done' | 'error';
 
 interface AvatarJob {
@@ -46,6 +55,13 @@ const MAX_PORTRAIT_BYTES = 10 * 1024 * 1024;
 const JOB_MODE_LABELS: Record<JobMode, string> = {
   'hybrid-80k': 'Hybrid 80k',
   'lam-20k': 'LAM 20k',
+  'lam-20k-reduced': 'LAM 20k reduced',
+  'lam-80k': 'LAM 80k',
+  'lam-80k-reduced': 'LAM 80k reduced',
+  'omg-20k': 'OMG 20k',
+  'omg-80k': 'OMG 80k',
+  'uika-82k': 'UIKA 82k',
+  'uika-82k-reduced': 'UIKA 82k reduced',
 };
 
 const PORTRAIT_MIME: Record<string, string> = {
@@ -126,7 +142,7 @@ const createSubtitle = need<HTMLInputElement>('admin-create-subtitle');
 const createFile = need<HTMLInputElement>('admin-create-file');
 const createPublished = need<HTMLInputElement>('admin-create-published');
 const createSubmit = need<HTMLButtonElement>('admin-create-submit');
-const jobsEmpty = need<HTMLDivElement>('admin-jobs-empty');
+const activeJobsSection = need<HTMLDivElement>('admin-active-jobs');
 const jobsList = need<HTMLDivElement>('admin-jobs-list');
 
 const refreshBtn = need<HTMLButtonElement>('admin-refresh');
@@ -335,29 +351,26 @@ function jobStatusLabel(job: AvatarJob): string {
 
 function renderJobs(): void {
   if (jobsError) {
-    jobsEmpty.hidden = true;
+    activeJobsSection.hidden = false;
     jobsList.innerHTML = `<div class="admin-empty admin-error-note">Creation jobs could not load: ${escapeHtml(jobsError)}. Apply <code>supabase/migrations/0006_avatar_jobs.sql</code> in Supabase if you have not yet.</div>`;
     return;
   }
-  jobsEmpty.hidden = jobs.length > 0;
-  if (jobs.length === 0) {
+  const activeJobs = jobs.filter((job) => job.status === 'queued' || job.status === 'running');
+  activeJobsSection.hidden = activeJobs.length === 0;
+  if (activeJobs.length === 0) {
     jobsList.innerHTML = '';
     return;
   }
-  jobsList.innerHTML = jobs
+  jobsList.innerHTML = activeJobs
     .map((job) => {
       const id = escapeHtml(job.avatar_id);
       const label = escapeHtml(job.label || job.avatar_id);
       const mode = escapeHtml(JOB_MODE_LABELS[job.mode] ?? job.mode);
       const status = escapeHtml(jobStatusLabel(job));
-      const when = escapeHtml(formatJobTime(job.status === 'done' ? job.completed_at : job.created_at));
+      const when = escapeHtml(formatJobTime(job.created_at));
       const error = job.error
         ? `<span class="admin-job-error">${escapeHtml(job.error)}</span>`
         : '';
-      const link =
-        job.status === 'done'
-          ? `<a class="admin-btn admin-btn-small" href="${job.published ? './gaussian-lab.html' : './editor.html'}?avatar=${encodeURIComponent(job.avatar_id)}" target="_blank" rel="noopener">${job.published ? 'Open lab' : 'Open editor'}</a>`
-          : '';
       return `
         <div class="admin-job-item is-${escapeHtml(job.status)}" data-job-id="${escapeHtml(job.id)}">
           <div class="admin-job-main">
@@ -372,7 +385,6 @@ function renderJobs(): void {
               ${error}
             </div>
           </div>
-          ${link}
         </div>
       `;
     })
@@ -451,7 +463,18 @@ async function handleCreateJob(event: SubmitEvent): Promise<void> {
   const label = createLabel.value.trim();
   const subtitle = createSubtitle.value.trim();
   const rawMode = createMode.value;
-  const mode: JobMode | null = rawMode === 'hybrid-80k' || rawMode === 'lam-20k' ? rawMode : null;
+  const mode: JobMode | null =
+    rawMode === 'hybrid-80k' ||
+    rawMode === 'lam-20k' ||
+    rawMode === 'lam-20k-reduced' ||
+    rawMode === 'lam-80k' ||
+    rawMode === 'lam-80k-reduced' ||
+    rawMode === 'omg-20k' ||
+    rawMode === 'omg-80k' ||
+    rawMode === 'uika-82k' ||
+    rawMode === 'uika-82k-reduced'
+      ? rawMode
+      : null;
   const published = createPublished.checked;
   const file = createFile.files?.[0];
   if (!mode) {

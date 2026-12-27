@@ -60,8 +60,15 @@ loadEnvFile(join(ROOT, '.env.local'));
 loadEnvFile(join(ROOT, '.env.worker.local'), true);
 
 const MODES = {
-  'hybrid-80k': { label: 'Hybrid 80k', mode: 'hybrid', verts: '80k' },
-  'lam-20k': { label: 'LAM 20k', mode: 'lam', verts: '20k' },
+  'hybrid-80k': { label: 'Hybrid 80k', mode: 'hybrid', verts: '80k', morphs: null },
+  'lam-20k': { label: 'LAM 20k', mode: 'lam', verts: '20k', morphs: 'all' },
+  'lam-20k-reduced': { label: 'LAM 20k reduced', mode: 'lam', verts: '20k', morphs: 'app' },
+  'lam-80k': { label: 'LAM 80k', mode: 'lam', verts: '80k', morphs: 'all' },
+  'lam-80k-reduced': { label: 'LAM 80k reduced', mode: 'lam', verts: '80k', morphs: 'app' },
+  'omg-80k': { label: 'OMG 80k', mode: 'omg', verts: '80k', morphs: null },
+  'omg-20k': { label: 'OMG 20k', mode: 'omg', verts: '20k', morphs: null },
+  'uika-82k': { label: 'UIKA 82k', mode: 'uika', verts: null, morphs: 'all' },
+  'uika-82k-reduced': { label: 'UIKA 82k reduced', mode: 'uika', verts: null, morphs: 'app' },
 };
 
 function parseArgs(argv) {
@@ -221,10 +228,32 @@ async function readPlyVertexCount(zipPath) {
 }
 
 function defaultSubtitle(mode, splats, zipSize) {
-  const count = splats ? splats.toLocaleString('en-US') : mode === 'lam-20k' ? '20,018' : '85,000';
+  const fallback =
+    mode === 'lam-20k' || mode === 'lam-20k-reduced' || mode === 'omg-20k'
+      ? '20,018'
+      : mode === 'lam-80k' || mode === 'lam-80k-reduced'
+        ? '79,936'
+        : mode === 'uika-82k' || mode === 'uika-82k-reduced'
+          ? '82,564'
+          : '85,000';
+  const count = splats ? splats.toLocaleString('en-US') : fallback;
   const mb = (zipSize / 1_000_000).toFixed(1);
+  const reduced = mode.endsWith('-reduced');
+  const morphLabel = reduced ? '30 ARKit morphs' : '51 ARKit morphs';
   if (mode === 'hybrid-80k') {
     return `Hybrid 80k · OMG face + LAM ears/hat/eyes · ${count} Gaussians · ${mb} MB ZIP`;
+  }
+  if (mode === 'lam-20k' || mode === 'lam-20k-reduced') {
+    return `LAM-20K${reduced ? ' reduced' : ''} · ${morphLabel} · ${count} Gaussians · ${mb} MB ZIP`;
+  }
+  if (mode === 'lam-80k' || mode === 'lam-80k-reduced') {
+    return `LAM 80k${reduced ? ' reduced' : ''} · LAM-20K upsampled · ${morphLabel} · ${count} Gaussians · ${mb} MB ZIP`;
+  }
+  if (mode === 'omg-80k' || mode === 'omg-20k') {
+    return `${MODES[mode]?.label ?? 'OMG'} · OMG-Avatar · ${count} Gaussians · ${mb} MB ZIP`;
+  }
+  if (mode === 'uika-82k' || mode === 'uika-82k-reduced') {
+    return `UIKA 82k${reduced ? ' reduced' : ''} · UIKA-only · ${morphLabel} · ${count} Gaussians · ${mb} MB ZIP`;
   }
   return `LAM-20K · ${count} Gaussians · ${mb} MB ZIP`;
 }
@@ -295,19 +324,15 @@ async function processJob(job, options, python) {
     const pipelineWorkDir = join(jobDir, 'work');
     mkdirSync(pipelineWorkDir, { recursive: true });
     log(`job ${job.id}: building ${job.avatar_id} with ${modeInfo.label}…`);
-    await runPipeline(
-      python,
-      [
-        join(ROOT, 'scripts', 'omg', 'test_omg_80k.py'),
-        imagePath,
-        '--mode', modeInfo.mode,
-        '--verts', modeInfo.verts,
-        '--out', zipPath,
-        '--name', job.avatar_id,
-        '--work-dir', pipelineWorkDir,
-      ],
-      job.id,
-    );
+    const pipelineArgs = [
+      join(ROOT, 'scripts', 'omg', 'test_omg_80k.py'),
+      imagePath,
+      '--mode', modeInfo.mode,
+    ];
+    if (modeInfo.verts) pipelineArgs.push('--verts', modeInfo.verts);
+    if (modeInfo.morphs) pipelineArgs.push('--morph-names', modeInfo.morphs);
+    pipelineArgs.push('--out', zipPath, '--name', job.avatar_id, '--work-dir', pipelineWorkDir);
+    await runPipeline(python, pipelineArgs, job.id);
     if (!existsSync(zipPath)) throw new Error('Pipeline finished without producing an avatar ZIP.');
     const zipSize = statSync(zipPath).size;
     const splats = await readPlyVertexCount(zipPath);

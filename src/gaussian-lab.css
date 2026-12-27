@@ -163,6 +163,32 @@ button {
   border-color: rgba(94, 234, 212, 0.24);
 }
 
+.lab-pill-btn {
+  pointer-events: auto;
+  cursor: pointer;
+  font-family: inherit;
+  transition:
+    background 0.16s ease,
+    border-color 0.16s ease,
+    color 0.16s ease;
+}
+
+.lab-pill-btn:hover {
+  background: rgba(148, 163, 184, 0.12);
+  color: #f1f6fc;
+}
+
+.lab-pill-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.lab-pill-btn.is-on {
+  border-color: rgba(94, 234, 212, 0.24);
+  background: rgba(94, 234, 212, 0.1);
+  color: #b8f7e9;
+}
+
 .lab-pill-error {
   color: var(--danger);
   border-color: rgba(251, 113, 133, 0.4);
@@ -502,7 +528,7 @@ button {
     justify-content: flex-start;
   }
 
-  .lab-pill:not(.lab-pill-ok):not(#lab-progress) {
+  .lab-pill:not(.lab-pill-ok):not(#lab-progress):not(#lab-fps-btn) {
     display: none;
   }
 

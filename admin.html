@@ -95,7 +95,14 @@
                   <span>Build mode</span>
                   <select id="admin-create-mode" required>
                     <option value="hybrid-80k">Hybrid 80k (OMG face + LAM ears/hat/eyes, ~85k splats)</option>
-                    <option value="lam-20k">LAM 20k (LAM-only, 20,018 splats)</option>
+                    <option value="lam-20k">LAM 20k (LAM-only, 20,018 splats, 51 ARKit morphs)</option>
+                    <option value="lam-20k-reduced">LAM 20k reduced (LAM-only, 20,018 splats, 30 ARKit morphs)</option>
+                    <option value="lam-80k">LAM 80k (LAM 20k upsampled, 79,936 splats, 51 ARKit morphs)</option>
+                    <option value="lam-80k-reduced">LAM 80k reduced (LAM 20k upsampled, 79,936 splats, 30 ARKit morphs)</option>
+                    <option value="omg-80k">OMG 80k (OMG-only, 79,936 splats)</option>
+                    <option value="omg-20k">OMG 20k (OMG-only, 20,018 splats)</option>
+                    <option value="uika-82k">UIKA 82k (UIKA-only, ~82k active splats, 51 ARKit morphs)</option>
+                    <option value="uika-82k-reduced">UIKA 82k reduced (UIKA-only, ~82k active splats, 30 ARKit morphs)</option>
                   </select>
                 </label>
                 <label class="admin-field">
@@ -118,11 +125,12 @@
               <code>scripts/avatar-worker.mjs</code>. Start the local worker to build it; the source portrait is
               removed after a successful build. Max 10 MB (JPEG/PNG/WebP).
             </p>
-            <div class="admin-jobs-head">
-              <h3>Recent creation jobs</h3>
+            <div id="admin-active-jobs" hidden>
+              <div class="admin-jobs-head">
+                <h3>Queued &amp; running jobs</h3>
+              </div>
+              <div id="admin-jobs-list" class="admin-jobs-list"></div>
             </div>
-            <div id="admin-jobs-empty" class="admin-empty" hidden>No creation jobs yet.</div>
-            <div id="admin-jobs-list" class="admin-jobs-list"></div>
           </section>
 
           <section class="admin-card">

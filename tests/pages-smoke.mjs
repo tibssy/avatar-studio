@@ -330,7 +330,7 @@ try {
 
   // MediaPipe must load from the subpath too.
   if (fakeCamera) {
-    await page.click('#lab-camera-btn');
+    await page.click('#lab-track-face-btn');
     await page.waitForFunction(
       () => /Camera following your face/.test(document.querySelector('#lab-status')?.textContent ?? ''),
       null,
@@ -341,8 +341,31 @@ try {
       state: window.__gaussianLab.getTrackingState(),
     }));
     assert(pagesTracking.tracking && pagesTracking.state.tracking, 'Camera tracking did not start on Pages build.');
+    assert(pagesTracking.state.trackFace && !pagesTracking.state.copyEmotion, 'Track face should be the active mode first.');
     assert(pagesTracking.state.recenterEnabled, 'Recenter should be enabled while tracking on Pages build.');
-    await page.click('#lab-camera-btn');
+    await page.click('#lab-copy-emotion-btn');
+    await page.waitForFunction(
+      () => window.__gaussianLab?.getTrackingState?.().emotionActive === true,
+      null,
+      { timeout: 45000 },
+    );
+    const pagesCopy = await page.evaluate(() => ({
+      copying: window.__gaussianLab.isCopyingEmotion(),
+      state: window.__gaussianLab.getTrackingState(),
+    }));
+    assert(pagesCopy.copying && pagesCopy.state.copyEmotion && pagesCopy.state.trackFace, 'Copy face emotion should share the camera on Pages build.');
+    assert(await page.locator('#lab-preview').isVisible(), 'Camera preview should stay visible with both modes on Pages build.');
+    await page.click('#lab-track-face-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getTrackingState?.();
+        return state && !state.trackFace && state.cameraOn && state.copyEmotion;
+      },
+      null,
+      { timeout: 5000 },
+    );
+    assert(await page.locator('#lab-preview').isVisible(), 'Preview should stay visible while Copy face emotion remains active.');
+    await page.click('#lab-copy-emotion-btn');
     await page.waitForFunction(
       () => document.querySelector('#lab-preview')?.hasAttribute('hidden') === true,
       null,
@@ -432,6 +455,22 @@ try {
       created_at: '2026-12-25T00:00:00Z',
       started_at: '2026-12-25T00:00:01Z',
       completed_at: '2026-12-25T00:02:00Z',
+    },
+    {
+      id: 'job-active',
+      avatar_id: 'active-demo',
+      label: 'Active Demo',
+      subtitle: null,
+      mode: 'lam-80k',
+      status: 'running',
+      source_path: 'active-demo.png',
+      published: false,
+      result_url: null,
+      error: null,
+      worker: 'test-worker',
+      created_at: '2026-12-25T00:01:00Z',
+      started_at: '2026-12-25T00:01:01Z',
+      completed_at: null,
     },
   ];
   const adminPatches = [];
@@ -602,7 +641,7 @@ try {
     { timeout: 15000 },
   );
   await adminAppPage.waitForFunction(
-    () => (document.getElementById('admin-jobs-list')?.textContent ?? '').includes('Elf me 01'),
+    () => (document.getElementById('admin-jobs-list')?.textContent ?? '').includes('Active Demo'),
     null,
     { timeout: 10000 },
   );
@@ -617,6 +656,13 @@ try {
     createFormInfo.hasForm &&
       createFormInfo.modeOptions.includes('hybrid-80k') &&
       createFormInfo.modeOptions.includes('lam-20k') &&
+      createFormInfo.modeOptions.includes('lam-20k-reduced') &&
+      createFormInfo.modeOptions.includes('lam-80k') &&
+      createFormInfo.modeOptions.includes('lam-80k-reduced') &&
+      createFormInfo.modeOptions.includes('omg-80k') &&
+      createFormInfo.modeOptions.includes('omg-20k') &&
+      createFormInfo.modeOptions.includes('uika-82k') &&
+      createFormInfo.modeOptions.includes('uika-82k-reduced') &&
       createFormInfo.selectedMode === 'hybrid-80k' &&
       createFormInfo.fileAccept.includes('image/jpeg') &&
       createFormInfo.fileAccept.includes('image/png') &&
@@ -624,8 +670,12 @@ try {
     `Portrait creation form mismatch: ${JSON.stringify(createFormInfo)}`,
   );
   assert(
-    /Elf me 01/.test(createFormInfo.jobsText) && /Hybrid 80k/.test(createFormInfo.jobsText) && /Done/.test(createFormInfo.jobsText),
-    `Seeded creation job not rendered: ${createFormInfo.jobsText}`,
+    /Active Demo/.test(createFormInfo.jobsText) &&
+      /LAM 80k/.test(createFormInfo.jobsText) &&
+      /Building avatar/.test(createFormInfo.jobsText) &&
+      !/Elf me 01/.test(createFormInfo.jobsText) &&
+      !/Done/.test(createFormInfo.jobsText),
+    `Only queued/running creation jobs should be rendered: ${createFormInfo.jobsText}`,
   );
   const editLinks = await adminAppPage.locator('.admin-avatar-card a[href^="./editor.html?avatar="]').count();
   assert(editLinks === 1, `Admin dashboard should show one Editor link per avatar card, got ${editLinks}.`);
@@ -710,6 +760,34 @@ try {
     () => {
       const text = document.getElementById('admin-jobs-list')?.textContent ?? '';
       return text.includes('Generated Test') && text.includes('Waiting for local worker') && text.includes('LAM 20k');
+    },
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.fill('#admin-create-id', 'generated-uika');
+  await adminAppPage.fill('#admin-create-label', 'Generated UIKA');
+  await adminAppPage.selectOption('#admin-create-mode', 'uika-82k-reduced');
+  await adminAppPage.setInputFiles('#admin-create-file', resolve(root, 'tests/fixtures/source-portrait.jpg'));
+  await adminAppPage.click('#admin-create-submit');
+  await adminAppPage.waitForFunction(
+    () => /Queued Generated UIKA/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  const createdUikaJob = adminJobs.find((job) => job.avatar_id === 'generated-uika');
+  assert(
+    createdUikaJob &&
+      createdUikaJob.label === 'Generated UIKA' &&
+      createdUikaJob.mode === 'uika-82k-reduced' &&
+      createdUikaJob.status === 'queued' &&
+      createdUikaJob.published === true &&
+      createdUikaJob.subtitle === null,
+    `UIKA avatar creation job was not queued correctly: ${JSON.stringify(createdUikaJob)}`,
+  );
+  await adminAppPage.waitForFunction(
+    () => {
+      const text = document.getElementById('admin-jobs-list')?.textContent ?? '';
+      return text.includes('Generated UIKA') && text.includes('UIKA 82k') && text.includes('Waiting for local worker');
     },
     null,
     { timeout: 5000 },

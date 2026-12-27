@@ -6,18 +6,23 @@ import {
 } from '@myned-ai/gsplat-flame-avatar-renderer';
 import {
   CanvasTexture,
+  DataTexture,
   Euler,
+  FloatType,
   Group,
   LinearFilter,
+  NearestFilter,
   Quaternion,
+  RGBAFormat,
   SRGBColorSpace,
   PerspectiveCamera,
+  Vector2,
   Vector3,
   type Scene,
   type WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { AvatarFaceEngine, FaceTarget } from './lib/avatarTracking';
+import type { AvatarFaceEngine, FaceTarget, HeadPose } from './lib/avatarTracking';
 import {
   MediaPipePlayer,
   type MediaPipeDelegate,
@@ -270,6 +275,14 @@ const HOME_TARGET = new Vector3(0, PORTRAIT_VIEW ? 1.68 : 1.67, 0);
 const CALIBRATION_MS = 800;
 const CALIBRATION_MIN_FRAMES = 4;
 const CALIBRATION_MAX_FRAMES = 40;
+const TRACK_GAIN = 1.25;
+const WEIGHT_DEADZONE = 0.05;
+const EMOTION_SMOOTHING = 0.36;
+const COPY_POSE_SMOOTHING = 0.24;
+const COPY_HEAD_GAIN_YAW = 0.85;
+const COPY_HEAD_GAIN_PITCH = 0.8;
+const COPY_HEAD_GAIN_ROLL = 0.55;
+const COPY_HEAD_SMOOTHING = 12;
 const FACE_TARGET_SMOOTHING = 0.3;
 const FACE_FOLLOW_DEADZONE = 0.012;
 const FACE_FOLLOW_FULL_X = 0.14;
@@ -288,7 +301,7 @@ const MANUAL_HEAD_SMOOTHING = 12;
 /* ------------------------------------------------------------------- types */
 
 interface SplatUniform {
-  value: Vector3 | number;
+  value: Vector2 | Vector3 | DataTexture | number;
 }
 
 interface SplatMaterialLike {
@@ -318,6 +331,19 @@ interface ViewerLike {
 interface GazeOffset {
   yawDeg: number;
   pitchDeg: number;
+}
+
+interface EyeRecolorConfig {
+  width: number;
+  height: number;
+  blinkStart?: number;
+  blinkEnd?: number;
+  always?: boolean;
+  entries?: Array<[number, number, number, number, number]>;
+}
+
+interface IrisOcclusionConfigLike {
+  eye_recolor?: EyeRecolorConfig | null;
 }
 
 interface LabRendererOptions extends GaussianSplatRendererOptions {
@@ -376,13 +402,15 @@ const preview = need<HTMLDivElement>('lab-preview');
 const video = need<HTMLVideoElement>('lab-camera');
 const previewState = need<HTMLSpanElement>('lab-preview-state');
 const statusEl = need<HTMLDivElement>('lab-status');
-const cameraBtn = need<HTMLButtonElement>('lab-camera-btn');
+const trackFaceBtn = need<HTMLButtonElement>('lab-track-face-btn');
+const copyEmotionBtn = need<HTMLButtonElement>('lab-copy-emotion-btn');
 const recenterBtn = need<HTMLButtonElement>('lab-recenter-btn');
 const idleBtn = need<HTMLButtonElement>('lab-idle-btn');
 const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
 const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
+const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
@@ -390,6 +418,57 @@ const lightOverlayShadow = need<HTMLDivElement>('lab-light-shadow');
 
 const params = new URLSearchParams(window.location.search);
 const EMBEDDED = params.get('embed') === '1';
+// Rendering is capped to 60 fps by default, even on high-refresh displays;
+// ?fps=30 selects the lower-power option and the topbar pill toggles live.
+let targetFps: 30 | 60 = params.get('fps') === '30' ? 30 : 60;
+let nextRenderAt = 0;
+let renderedFrameCount = 0;
+const renderTimestamps: number[] = [];
+
+function updateFpsButton(): void {
+  fpsBtn.textContent = `${targetFps} FPS`;
+  fpsBtn.title =
+    targetFps === 30
+      ? 'Rendering capped at 30 fps to reduce GPU and battery use — click for 60 fps'
+      : 'Rendering capped at 60 fps — click for 30 fps';
+  updateToggle(fpsBtn, targetFps === 30);
+}
+
+function setTargetFps(fps: number): void {
+  const next: 30 | 60 = fps >= 50 ? 60 : 30;
+  if (next === targetFps) return;
+  targetFps = next;
+  nextRenderAt = 0;
+  updateFpsButton();
+  statusDirty = true;
+}
+
+function getRenderStats(): { targetFps: number; renderedFrames: number; actualFps: number } {
+  const span =
+    renderTimestamps.length > 1
+      ? (renderTimestamps[renderTimestamps.length - 1] - renderTimestamps[0]) / 1000
+      : 0;
+  const actualFps = span > 0.05 ? (renderTimestamps.length - 1) / span : 0;
+  return { targetFps, renderedFrames: renderedFrameCount, actualFps };
+}
+
+function installFrameRateLimit(target: GaussianSplatRenderer): void {
+  const originalRender = target.render.bind(target);
+  const tick = (): void => {
+    const now = performance.now();
+    const interval = 1000 / targetFps;
+    if (now + 0.75 >= nextRenderAt) {
+      nextRenderAt = now + interval;
+      renderedFrameCount += 1;
+      renderTimestamps.push(now);
+      while (renderTimestamps.length > 0 && now - renderTimestamps[0] > 1000) renderTimestamps.shift();
+      originalRender();
+    } else {
+      requestAnimationFrame(tick);
+    }
+  };
+  target.render = tick as GaussianSplatRenderer['render'];
+}
 // Per-avatar TTS comes from the manifest (set in Avatar Studio). `?tts=` and
 // `?voice=` remain available as local overrides for experiments.
 const TTS_SEED = 7;
@@ -479,6 +558,7 @@ const zeroWeights = (): Record<string, number> => {
 let renderer: GaussianSplatRenderer | null = null;
 let viewer: ViewerLike | null = null;
 let controls: OrbitControls | null = null;
+let eyeRecolorTexture: DataTexture | null = null;
 
 const currentWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
@@ -608,11 +688,14 @@ let cameraOn = false;
 let cameraStarting = false;
 let cameraLoopHandle = 0;
 let cameraStream: MediaStream | null = null;
+let cameraStartToken = 0;
 let faceEngine: AvatarFaceEngine | null = null;
 let faceEnginePromise: Promise<AvatarFaceEngine> | null = null;
 let trackingModule: TrackingModule | null = null;
 let cameraError: string | null = null;
 
+let trackFaceEnabled = false;
+let copyEmotionEnabled = false;
 let trackingFace = false;
 let trackingReady = false;
 let lastFaceAt = 0;
@@ -625,6 +708,20 @@ let calibrationStartAt = 0;
 const faceCalibrationSum: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
 const faceBaseline: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
 const faceSmooth: FaceTarget = { x: 0.5, y: 0.5, scale: 0.3 };
+
+let emotionReady = false;
+let emotionCalibrationCount = 0;
+let emotionCalibrationStartAt = 0;
+const emotionSmoothWeights = zeroWeights();
+const emotionBaselineWeights = zeroWeights();
+const emotionCalibrationSum = zeroWeights();
+const poseSmooth: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+const poseBaseline: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+const poseCalibrationSum: HeadPose = { pitch: 0, yaw: 0, roll: 0 };
+let poseCalibrationCount = 0;
+let copyHeadYaw = 0;
+let copyHeadPitch = 0;
+let copyHeadRoll = 0;
 let followGazeYaw = 0;
 let followGazePitch = 0;
 let followHeadYaw = 0;
@@ -688,7 +785,7 @@ function updateToggle(button: HTMLButtonElement, on: boolean): void {
   button.setAttribute('aria-pressed', on ? 'true' : 'false');
 }
 
-function resetCalibration(): void {
+function resetFaceCalibration(): void {
   calibrationCount = 0;
   calibrationStartAt = 0;
   trackingReady = false;
@@ -705,11 +802,56 @@ function resetCalibration(): void {
   faceSmooth.scale = 0.3;
 }
 
+function resetEmotionCalibration(): void {
+  emotionReady = false;
+  emotionCalibrationCount = 0;
+  emotionCalibrationStartAt = 0;
+  for (const name of ARKIT_NAMES) {
+    emotionSmoothWeights[name] = 0;
+    emotionBaselineWeights[name] = 0;
+    emotionCalibrationSum[name] = 0;
+  }
+  poseSmooth.pitch = 0;
+  poseSmooth.yaw = 0;
+  poseSmooth.roll = 0;
+  poseBaseline.pitch = 0;
+  poseBaseline.yaw = 0;
+  poseBaseline.roll = 0;
+  poseCalibrationSum.pitch = 0;
+  poseCalibrationSum.yaw = 0;
+  poseCalibrationSum.roll = 0;
+  poseCalibrationCount = 0;
+  copyHeadYaw = 0;
+  copyHeadPitch = 0;
+  copyHeadRoll = 0;
+}
+
+function resetCalibration(): void {
+  resetFaceCalibration();
+  resetEmotionCalibration();
+}
+
+function adjustTrackedEmotionWeight(name: string): number {
+  const raw = emotionSmoothWeights[name] - emotionBaselineWeights[name];
+  const value = raw * TRACK_GAIN;
+  if (value <= WEIGHT_DEADZONE) return 0;
+  return Math.min(1, (value - WEIGHT_DEADZONE) / (1 - WEIGHT_DEADZONE));
+}
+
+function updateCameraButtons(): void {
+  updateToggle(trackFaceBtn, trackFaceEnabled);
+  updateToggle(copyEmotionBtn, copyEmotionEnabled);
+  recenterBtn.disabled = !(cameraOn && trackFaceEnabled && trackingReady);
+}
+
 function resetFollow(): void {
   followGazeYaw = 0;
   followGazePitch = 0;
   followHeadYaw = 0;
   followHeadPitch = 0;
+  copyHeadYaw = 0;
+  copyHeadPitch = 0;
+  copyHeadRoll = 0;
   recenterNoticeUntil = 0;
 }
 
@@ -928,9 +1070,12 @@ function stopCameraLoop(): void {
 }
 
 function stopCamera(): void {
+  cameraStartToken += 1;
   cameraOn = false;
   cameraStarting = false;
   cameraError = null;
+  trackFaceEnabled = false;
+  copyEmotionEnabled = false;
   stopCameraLoop();
   if (cameraStream) {
     for (const track of cameraStream.getTracks()) track.stop();
@@ -940,13 +1085,20 @@ function stopCamera(): void {
   video.srcObject = null;
   preview.hidden = true;
   preview.classList.remove('is-tracking');
-  cameraBtn.textContent = 'Start camera';
-  cameraBtn.disabled = false;
-  updateToggle(cameraBtn, false);
   resetCalibration();
   resetFollow();
-  recenterBtn.disabled = true;
+  updateCameraButtons();
   statusDirty = true;
+}
+
+function syncCameraRequest(): void {
+  updateCameraButtons();
+  statusDirty = true;
+  if (trackFaceEnabled || copyEmotionEnabled) {
+    if (!cameraOn && !cameraStarting) void startCameraStream();
+  } else if (cameraOn || cameraStarting) {
+    stopCamera();
+  }
 }
 
 function describeCameraError(error: unknown): string {
@@ -993,7 +1145,8 @@ function startCameraLoop(): void {
       if (trackingFace && now - lastFaceAt > 350) {
         trackingFace = false;
         faceSampleValid = false;
-        if (!trackingReady) resetCalibration();
+        if (!trackingReady) resetFaceCalibration();
+        if (!emotionReady) resetEmotionCalibration();
         statusDirty = true;
       }
       return;
@@ -1002,6 +1155,7 @@ function startCameraLoop(): void {
     trackingFace = true;
     lastFaceAt = now;
     const target = frame.target;
+    const blendshapes = frame.blendshapes ?? {};
 
     if (!trackingReady) {
       if (calibrationCount === 0) {
@@ -1026,10 +1180,7 @@ function startCameraLoop(): void {
         trackingReady = true;
         statusDirty = true;
       }
-      return;
-    }
-
-    if (!faceSampleValid) {
+    } else if (!faceSampleValid) {
       faceSmooth.x = target.x;
       faceSmooth.y = target.y;
       faceSmooth.scale = target.scale;
@@ -1039,26 +1190,76 @@ function startCameraLoop(): void {
       faceSmooth.y += (target.y - faceSmooth.y) * FACE_TARGET_SMOOTHING;
       faceSmooth.scale += (target.scale - faceSmooth.scale) * FACE_TARGET_SMOOTHING;
     }
+
+    // Copy face emotion keeps its own neutral baseline so toggling it on later
+    // calibrates against the user's current relaxed expression.
+    if (copyEmotionEnabled) {
+      if (!emotionReady) {
+        if (emotionCalibrationCount === 0) {
+          emotionCalibrationStartAt = now;
+          for (const name of ARKIT_NAMES) emotionCalibrationSum[name] = 0;
+          poseCalibrationSum.pitch = 0;
+          poseCalibrationSum.yaw = 0;
+          poseCalibrationSum.roll = 0;
+          poseCalibrationCount = 0;
+        }
+        emotionCalibrationCount += 1;
+        for (const name of ARKIT_NAMES) {
+          const value = clamp(blendshapes[name] ?? 0, 0, 1);
+          emotionCalibrationSum[name] += value;
+          emotionSmoothWeights[name] = value;
+        }
+        if (frame.pose) {
+          poseCalibrationSum.pitch += frame.pose.pitch;
+          poseCalibrationSum.yaw += frame.pose.yaw;
+          poseCalibrationSum.roll += frame.pose.roll;
+          poseCalibrationCount += 1;
+          poseSmooth.pitch = frame.pose.pitch;
+          poseSmooth.yaw = frame.pose.yaw;
+          poseSmooth.roll = frame.pose.roll;
+        }
+        const elapsed = now - emotionCalibrationStartAt;
+        if (emotionCalibrationCount >= CALIBRATION_MIN_FRAMES && (elapsed >= CALIBRATION_MS || emotionCalibrationCount >= CALIBRATION_MAX_FRAMES)) {
+          for (const name of ARKIT_NAMES) {
+            emotionBaselineWeights[name] = emotionCalibrationSum[name] / emotionCalibrationCount;
+          }
+          if (poseCalibrationCount > 0) {
+            poseBaseline.pitch = poseCalibrationSum.pitch / poseCalibrationCount;
+            poseBaseline.yaw = poseCalibrationSum.yaw / poseCalibrationCount;
+            poseBaseline.roll = poseCalibrationSum.roll / poseCalibrationCount;
+          }
+          emotionReady = true;
+          statusDirty = true;
+        }
+      } else {
+        for (const name of ARKIT_NAMES) {
+          const value = clamp(blendshapes[name] ?? 0, 0, 1);
+          emotionSmoothWeights[name] += (value - emotionSmoothWeights[name]) * EMOTION_SMOOTHING;
+        }
+        if (frame.pose) {
+          poseSmooth.pitch += (frame.pose.pitch - poseSmooth.pitch) * COPY_POSE_SMOOTHING;
+          poseSmooth.yaw += (frame.pose.yaw - poseSmooth.yaw) * COPY_POSE_SMOOTHING;
+          poseSmooth.roll += (frame.pose.roll - poseSmooth.roll) * COPY_POSE_SMOOTHING;
+        }
+      }
+    }
   };
   cameraLoopHandle = requestAnimationFrame(step);
 }
 
-async function startCamera(): Promise<void> {
-  if (cameraStarting) return;
-  if (cameraOn) {
-    stopCamera();
-    return;
-  }
+async function startCameraStream(): Promise<void> {
+  if (cameraStarting || cameraOn) return;
+  if (!trackFaceEnabled && !copyEmotionEnabled) return;
+  const token = ++cameraStartToken;
   clearError();
   cameraStarting = true;
   cameraError = null;
   resetCalibration();
   resetFollow();
-  recenterBtn.disabled = true;
-  cameraBtn.disabled = true;
-  cameraBtn.textContent = 'Starting…';
+  updateCameraButtons();
   statusDirty = true;
 
+  let acquiredStream: MediaStream | null = null;
   try {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Camera access is not available in this browser.');
@@ -1073,19 +1274,27 @@ async function startCamera(): Promise<void> {
       },
     });
 
-    cameraBtn.textContent = 'Loading tracker…';
     const [streamResult, engineResult] = await Promise.allSettled([streamPromise, ensureFaceEngine()]);
     if (streamResult.status === 'rejected') throw streamResult.reason;
     const stream = streamResult.value;
-    if (engineResult.status === 'rejected') {
+    acquiredStream = stream;
+    if (token !== cameraStartToken || (!trackFaceEnabled && !copyEmotionEnabled)) {
       for (const track of stream.getTracks()) track.stop();
-      throw engineResult.reason;
+      return;
     }
+    if (engineResult.status === 'rejected') throw engineResult.reason;
     const engine = engineResult.value;
 
-    cameraStream = stream;
     video.srcObject = stream;
     await video.play();
+    if (token !== cameraStartToken || (!trackFaceEnabled && !copyEmotionEnabled)) {
+      for (const track of stream.getTracks()) track.stop();
+      video.pause();
+      video.srcObject = null;
+      return;
+    }
+    cameraStream = stream;
+    acquiredStream = null;
     faceEngine = engine;
     preview.hidden = false;
     cameraOn = true;
@@ -1093,13 +1302,16 @@ async function startCamera(): Promise<void> {
     lastVideoTime = -1;
     lastDetectAt = 0;
     lastFaceAt = performance.now();
-    cameraBtn.disabled = false;
-    recenterBtn.disabled = false;
-    cameraBtn.textContent = 'Stop camera';
-    updateToggle(cameraBtn, true);
+    updateCameraButtons();
     statusDirty = true;
     startCameraLoop();
   } catch (error) {
+    if (acquiredStream) {
+      for (const track of acquiredStream.getTracks()) track.stop();
+      if (cameraStream === acquiredStream) cameraStream = null;
+      acquiredStream = null;
+    }
+    if (token !== cameraStartToken) return;
     cameraStarting = false;
     cameraOn = false;
     if (cameraStream) {
@@ -1109,11 +1321,11 @@ async function startCamera(): Promise<void> {
     video.pause();
     video.srcObject = null;
     cameraError = describeCameraError(error);
-    cameraBtn.disabled = false;
-    recenterBtn.disabled = true;
-    cameraBtn.textContent = 'Start camera';
-    updateToggle(cameraBtn, false);
+    trackFaceEnabled = false;
+    copyEmotionEnabled = false;
+    updateCameraButtons();
     preview.hidden = true;
+    preview.classList.remove('is-tracking');
     statusDirty = true;
     console.warn('[lab] Camera tracking could not start.', error);
   }
@@ -1131,8 +1343,12 @@ function updateAnimation(now: number): void {
 
   const target = zeroWeights();
 
-  // Camera tracking only drives eyes + slight head follow (step 5); facial
-  // expressions stay manual.
+  // 0) Copy facial expressions from the camera, calibrated against the user's
+  // neutral face. Applied before manual overlays so buttons can still push
+  // through (max), and only when the Copy face emotion toggle is active.
+  if (cameraOn && copyEmotionEnabled && trackingFace && emotionReady) {
+    for (const name of ARKIT_NAMES) target[name] = adjustTrackedEmotionWeight(name);
+  }
 
   // 1) Idle / manual blink.
   let blink = 0;
@@ -1188,7 +1404,7 @@ function updateAnimation(now: number): void {
   }
 
   // 4) Follow the user's face position with eyes + a slight head turn.
-  const followActive = cameraOn && trackingFace && trackingReady && faceSampleValid;
+  const followActive = trackFaceEnabled && cameraOn && trackingFace && trackingReady && faceSampleValid;
   const followBlend = 1 - Math.exp(-dt * (followActive ? FOLLOW_SMOOTHING : 4));
   let targetGazeYaw = 0;
   let targetGazePitch = 0;
@@ -1209,14 +1425,37 @@ function updateAnimation(now: number): void {
   followHeadYaw += (targetHeadYaw - followHeadYaw) * followBlend;
   followHeadPitch += (targetHeadPitch - followHeadPitch) * followBlend;
 
-  // 5) Neck / head pose: camera face-follow + manual drag (main page), with
-  // most of the turn applied to the head bone so the body stays stationary.
+  // 4b) Copy face emotion also mirrors the user's head turns/tilts (and the
+  // eyeLook* channels copied above now drive the gaze because the renderer
+  // look-at is bypassed while copy-emotion is active).
+  const copyPoseActive = cameraOn && copyEmotionEnabled && trackingFace && emotionReady;
+  const copyPoseBlend = 1 - Math.exp(-dt * (copyPoseActive ? COPY_HEAD_SMOOTHING : 4));
+  let targetCopyYaw = 0;
+  let targetCopyPitch = 0;
+  let targetCopyRoll = 0;
+  if (copyPoseActive) {
+    const dYaw = poseSmooth.yaw - poseBaseline.yaw;
+    const dPitch = poseSmooth.pitch - poseBaseline.pitch;
+    const dRoll = poseSmooth.roll - poseBaseline.roll;
+    // Camera preview is mirrored, so mirror yaw and roll. Positive pitch on
+    // the rig tilts the head down; MediaPipe pitch shares that convention.
+    targetCopyYaw = clamp(-dYaw * COPY_HEAD_GAIN_YAW, -0.55, 0.55);
+    targetCopyPitch = clamp(dPitch * COPY_HEAD_GAIN_PITCH, -0.36, 0.36);
+    targetCopyRoll = clamp(dRoll * COPY_HEAD_GAIN_ROLL, -0.26, 0.26);
+  }
+  copyHeadYaw += (targetCopyYaw - copyHeadYaw) * copyPoseBlend;
+  copyHeadPitch += (targetCopyPitch - copyHeadPitch) * copyPoseBlend;
+  copyHeadRoll += (targetCopyRoll - copyHeadRoll) * copyPoseBlend;
+
+  // 5) Neck / head pose: camera face-follow + copied head pose + manual drag
+  // (main page), with most of the turn applied to the head bone so the body
+  // stays stationary.
   const headBlend = 1 - Math.exp(-dt * MANUAL_HEAD_SMOOTHING);
   manualHeadYaw += (manualHeadYawTarget - manualHeadYaw) * headBlend;
   manualHeadPitch += (manualHeadPitchTarget - manualHeadPitch) * headBlend;
-  let yaw = followHeadYaw + manualHeadYaw;
-  let pitch = followHeadPitch + manualHeadPitch;
-  let roll = 0;
+  let yaw = followHeadYaw + copyHeadYaw + manualHeadYaw;
+  let pitch = followHeadPitch + copyHeadPitch + manualHeadPitch;
+  let roll = copyHeadRoll;
   if (idleMotion) {
     yaw += Math.sin(t * 0.55) * 0.03 + Math.sin(t * 1.27 + 1.1) * 0.01;
     pitch += Math.sin(t * 0.73 + 0.4) * 0.016;
@@ -1237,15 +1476,18 @@ function updateAnimation(now: number): void {
 
   // 6) Camera damping (main page: fixed camera with wheel zoom only).
   controls?.update();
-  recenterBtn.disabled = !cameraOn || !trackingReady;
+  recenterBtn.disabled = !(cameraOn && trackFaceEnabled && trackingReady);
 
   // 7) HUD.
   if (cameraOn) {
-    const tracking = trackingFace && trackingReady;
+    const tracking =
+      trackingFace &&
+      (!trackFaceEnabled || trackingReady) &&
+      (!copyEmotionEnabled || emotionReady);
     preview.classList.toggle('is-tracking', tracking);
     if (!trackingFace) {
       previewState.textContent = 'No face';
-    } else if (!trackingReady) {
+    } else if (!tracking) {
       previewState.textContent = 'Calibrating';
     } else {
       previewState.textContent = 'Tracking';
@@ -1262,19 +1504,28 @@ function updateAnimation(now: number): void {
     } else if (cameraOn) {
       if (!trackingFace) {
         text = 'Searching for a face — center your face in the camera preview.';
-      } else if (!trackingReady) {
+      } else if (trackFaceEnabled && !trackingReady) {
         text = 'Hold still — centering on your face…';
+      } else if (copyEmotionEnabled && !emotionReady) {
+        text = 'Hold a neutral face — calibrating your neutral expression…';
       } else {
         const delegate = faceEngine?.delegate ?? 'GPU';
         const recentered = now < recenterNoticeUntil ? ' · recentered' : '';
         const talkText = talking ? ` · ${talkStatusSuffix()}` : '';
-        text = `Camera following your face · ${delegate} tracker · eyes + slight head follow${recentered}${talkText}${smiling ? ' · smiling' : ''}`;
+        const features: string[] = [];
+        if (trackFaceEnabled) features.push('eyes + slight head follow');
+        if (copyEmotionEnabled) features.push('expressions + head turns + eye gaze');
+        if (trackFaceEnabled) {
+          text = `Camera following your face · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${smiling ? ' · smiling' : ''}`;
+        } else {
+          text = `Camera copying your expressions · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${smiling ? ' · smiling' : ''}`;
+        }
       }
     } else {
       const bits: string[] = ['Idle motion ' + (idleMotion ? 'on' : 'off')];
       if (smiling) bits.push('smiling');
       if (talking) bits.push(talkStatusSuffix());
-      bits.push(`${EMBEDDED ? 'drag to orbit' : 'drag to turn head'} · scroll to zoom · start camera to follow your face`);
+      bits.push(`${EMBEDDED ? 'drag to orbit' : 'drag to turn head'} · scroll to zoom · use Track face or Copy face emotion to start the camera`);
       text = bits.join(' · ');
     }
     if (statusEl.textContent !== text) statusEl.textContent = text;
@@ -1550,6 +1801,93 @@ uniform float uLightIntensity;`,
   material.needsUpdate = true;
 }
 
+function installEyeRecolor(): void {
+  const material = viewer?.splatMesh?.material;
+  const config = (renderer as unknown as { irisOcclusionConfig?: IrisOcclusionConfigLike | null } | null)
+    ?.irisOcclusionConfig?.eye_recolor;
+  if (!material || !config) return;
+
+  const width = Math.floor(Number(config.width));
+  const height = Math.floor(Number(config.height));
+  const entries = Array.isArray(config.entries) ? config.entries : [];
+  if (!(width > 0) || !(height > 0) || entries.length === 0) return;
+
+  const texels = width * height;
+  const data = new Float32Array(texels * 4);
+  let maxIndex = -1;
+  for (const entry of entries) {
+    if (!Array.isArray(entry) || entry.length < 5) continue;
+    const index = Math.floor(Number(entry[0]));
+    const side = Number(entry[1]);
+    if (!Number.isInteger(index) || index < 0 || index >= texels) continue;
+    if (side !== 1 && side !== 2) continue;
+    const r = Number(entry[2]);
+    const g = Number(entry[3]);
+    const b = Number(entry[4]);
+    if (!Number.isFinite(r) || !Number.isFinite(g) || !Number.isFinite(b)) continue;
+    const base = index * 4;
+    data[base] = clamp(r, 0, 1);
+    data[base + 1] = clamp(g, 0, 1);
+    data[base + 2] = clamp(b, 0, 1);
+    data[base + 3] = side;
+    if (index > maxIndex) maxIndex = index;
+  }
+  if (maxIndex < 0) return;
+
+  const marker = 'vColor = uintToRGBAVec(sampledCenterColor.r);';
+  if (!material.vertexShader.includes(marker) || material.vertexShader.includes('uEyeRecolorTexture')) {
+    console.warn('[lab] Eye recolor shader hook could not be installed.');
+    return;
+  }
+
+  const blinkStart = Number.isFinite(config.blinkStart)
+    ? clamp(Number(config.blinkStart), 0.01, 0.99)
+    : 0.4;
+  const blinkEnd = Number.isFinite(config.blinkEnd)
+    ? clamp(Number(config.blinkEnd), blinkStart + 0.01, 1)
+    : 0.65;
+  const eyeMixExpression = config.always
+    ? '1.0'
+    : `smoothstep(${blinkStart.toFixed(4)}, ${blinkEnd.toFixed(4)}, eyeBlink)`;
+  const eyeRecolorGate = config.always ? 'true' : 'eyeBlinkLeft + eyeBlinkRight > 0.002';
+
+  const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  texture.minFilter = NearestFilter;
+  texture.magFilter = NearestFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  eyeRecolorTexture = texture;
+
+  material.vertexShader = material.vertexShader
+    .replace(
+      'attribute uint splatIndex;',
+      `attribute uint splatIndex;
+uniform highp sampler2D uEyeRecolorTexture;
+uniform vec2 uEyeRecolorSize;
+uniform float eyeBlinkLeft;
+uniform float eyeBlinkRight;`,
+    )
+    .replace(
+      marker,
+      `${marker}
+            if (${eyeRecolorGate}) {
+                vec2 eyeRecolorUV = vec2(
+                    (float(splatIndex % uint(uEyeRecolorSize.x)) + 0.5) / uEyeRecolorSize.x,
+                    (float(splatIndex / uint(uEyeRecolorSize.x)) + 0.5) / uEyeRecolorSize.y
+                );
+                vec4 eyeRecolor = texture(uEyeRecolorTexture, eyeRecolorUV);
+                if (eyeRecolor.a > 0.5) {
+                    float eyeBlink = eyeRecolor.a > 1.5 ? eyeBlinkRight : eyeBlinkLeft;
+                    float eyeMix = ${eyeMixExpression};
+                    vColor.rgb = mix(vColor.rgb, eyeRecolor.rgb, eyeMix);
+                }
+            }`,
+    );
+  material.uniforms.uEyeRecolorTexture = { value: texture };
+  material.uniforms.uEyeRecolorSize = { value: new Vector2(width, height) };
+  material.needsUpdate = true;
+}
+
 function applyLighting(): void {
   const strength = clamp(lightIntensity, 0, 1);
   if (viewer) {
@@ -1711,6 +2049,7 @@ function configureScene(): void {
   controls.update();
   if (!EMBEDDED) bindHeadDrag(canvas);
   installDynamicLighting();
+  installEyeRecolor();
 
   const count = viewer.gaussianSplatCount ?? 0;
   if (count > 0) splatsPill.textContent = `${count.toLocaleString('en-US')} splats`;
@@ -1761,13 +2100,24 @@ function bindControls(): void {
     manualBlinkFrames = 0;
   });
   resetBtn.addEventListener('click', resetView);
-  cameraBtn.addEventListener('click', () => {
-    void startCamera();
+  fpsBtn.addEventListener('click', () => {
+    setTargetFps(targetFps === 30 ? 60 : 30);
+  });
+  updateFpsButton();
+  trackFaceBtn.addEventListener('click', () => {
+    trackFaceEnabled = !trackFaceEnabled;
+    syncCameraRequest();
+  });
+  copyEmotionBtn.addEventListener('click', () => {
+    copyEmotionEnabled = !copyEmotionEnabled;
+    if (copyEmotionEnabled) resetEmotionCalibration();
+    syncCameraRequest();
   });
   recenterBtn.addEventListener('click', recenterTracking);
   recenterBtn.disabled = true;
   updateToggle(idleBtn, idleMotion);
-  updateToggle(cameraBtn, false);
+  updateToggle(trackFaceBtn, false);
+  updateToggle(copyEmotionBtn, false);
 }
 
 async function cleanup(): Promise<void> {
@@ -1777,6 +2127,8 @@ async function cleanup(): Promise<void> {
   stopCamera();
   if (backgroundRaf) cancelAnimationFrame(backgroundRaf);
   disposeBackgroundTexture();
+  eyeRecolorTexture?.dispose();
+  eyeRecolorTexture = null;
   controls?.dispose();
   controls = null;
   faceEngine?.landmarker.close();
@@ -1851,7 +2203,10 @@ async function loadAvatar(): Promise<void> {
       getChatState: () => (talking ? 'Responding' : 'Idle'),
       getExpressionData: () => currentWeights,
       getNeckPose: () => neckPose,
-      getGazeOffset: () => ({ yawDeg: followGazeYaw, pitchDeg: followGazePitch }),
+      getGazeOffset: () => {
+        if (cameraOn && copyEmotionEnabled && trackingFace && emotionReady) return null;
+        return { yawDeg: followGazeYaw, pitchDeg: followGazePitch };
+      },
       backgroundColor: '0x070c14',
       downloadProgress: (value: number) => {
         download = value;
@@ -1863,9 +2218,9 @@ async function loadAvatar(): Promise<void> {
       },
     });
 
+    installFrameRateLimit(renderer);
     configureScene();
     applyAvatarTransform(avatar.transform ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS));
-    renderer.render();
     animStart = performance.now();
     lastFrameAt = animStart;
     const readyMs = Math.round(performance.now() - started);
@@ -1918,6 +2273,12 @@ async function loadAvatar(): Promise<void> {
       })),
       pocketVoices: avatarManifest.pocketVoices,
       getExpressionData: () => ({ ...currentWeights }),
+      getRenderStats,
+      setTargetFps: (fps: unknown) => {
+        const numeric = Number(fps);
+        if (Number.isFinite(numeric)) setTargetFps(numeric);
+        return targetFps;
+      },
       getNeckPose: () => neckPose,
       getHeadRotation: () => ({
         yaw: manualHeadYaw,
@@ -2013,11 +2374,19 @@ async function loadAvatar(): Promise<void> {
         if (mediaPipePlayer) return mediaPipePlayer.getLastAudio();
         return null;
       },
-      isTracking: () => cameraOn && trackingFace && trackingReady,
+      isTracking: () => cameraOn && trackFaceEnabled && trackingFace && trackingReady,
+      isCopyingEmotion: () => cameraOn && copyEmotionEnabled && trackingFace && emotionReady,
       recenterTracking,
       getTrackingState: () => ({
-        tracking: cameraOn && trackingFace && trackingReady,
+        tracking: cameraOn && trackFaceEnabled && trackingFace && trackingReady,
+        trackFace: trackFaceEnabled,
+        copyEmotion: copyEmotionEnabled,
+        emotionActive: cameraOn && trackingFace && emotionReady && copyEmotionEnabled,
+        emotionReady,
         calibrating: cameraOn && !trackingReady,
+        emotionCalibrating: cameraOn && copyEmotionEnabled && !emotionReady,
+        cameraOn,
+        cameraStarting,
         faceDetected: trackingFace,
         faceSampleValid,
         recenterEnabled: !recenterBtn.disabled,
@@ -2029,6 +2398,9 @@ async function loadAvatar(): Promise<void> {
         },
         gaze: { yawDeg: followGazeYaw, pitchDeg: followGazePitch },
         head: { yaw: followHeadYaw, pitch: followHeadPitch },
+        copyHead: { yaw: copyHeadYaw, pitch: copyHeadPitch, roll: copyHeadRoll },
+        pose: { ...poseSmooth },
+        poseBaseline: { ...poseBaseline },
         delegate: faceEngine?.delegate ?? null,
       }),
       getBackground: () => ({
@@ -2050,7 +2422,7 @@ async function loadAvatar(): Promise<void> {
         canvasFilter: viewer?.renderer.domElement.style.filter ?? '',
         shaderLighting: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uLightIntensity')),
       }),
-      startCamera,
+      startCameraStream,
       stopCamera,
       setSceneAppearance: async (background: unknown, lighting: unknown) => {
         await setSceneAppearance(

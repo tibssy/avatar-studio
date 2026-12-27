@@ -4,9 +4,9 @@
 
 **Gaussian Avatar Live** (topbar: **Avatar Live**) is a lightweight, orbitable **3D Gaussian head
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
-ZIP, 52 ARKit blendshapes, live camera **face-position following** (eyes + slight head movement,
-with Recenter), manual idle/smile/talk/blink controls, head-turn drag + wheel zoom (camera/body stay
-stationary), mobile layout, and an
+ZIP, 52 ARKit blendshapes, live camera **face-position following** (Track face: eyes + slight head
+movement, with Recenter) and **facial-expression copying** (Copy face emotion), manual
+idle/smile/talk/blink controls, head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
@@ -46,20 +46,23 @@ Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
 in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared ZIPs in
 `public/avatars/`.
 
-## Camera face following
+## Camera face following & expression copying
 
-When the camera is on, MediaPipe tracks only **where your face is in the frame** (landmarks; no
-expression or head-rotation copying). During the first ~0.8 s the app averages your neutral face
-position, then:
+The camera has two independent toggle buttons that share one video stream; the stream starts when
+either is turned on and stops when both are off:
 
-- moving left/right/up/down makes the avatar's **eyes** look toward your position (renderer
-  camera-anchored gaze, up to ~±18° yaw / ±12° pitch);
-- the **head** follows with a slight turn (about ±6° yaw / ±4° pitch) across the neck/head bones;
-- **Recenter** sets your current face position as the new neutral center;
-- facial expressions stay manual (**Smile**, **Talk**, **Blink**, **Idle motion**), so the avatar
-  watches you instead of mirroring your movements; **Talk** plays the avatar's configured TTS voice;
-- if the face is lost, gaze/head ease back to center; stopping the camera returns the eyes to
-  camera contact.
+- **Track face** follows **where your face is in the frame** (landmarks; no expression copying).
+  During the first ~0.8 s the app averages your neutral face position, then:
+  - moving left/right/up/down makes the avatar's **eyes** look toward your position (renderer
+    camera-anchored gaze, up to ~±18° yaw / ±12° pitch);
+  - the **head** follows with a slight turn (about ±6° yaw / ±4° pitch) across the neck/head bones;
+  - **Recenter** sets your current face position as the new neutral center;
+  - if the face is lost or Track face is turned off, gaze/head ease back to center.
+- **Copy face emotion** mirrors the user's facial expressions (MediaPipe blendshapes), head
+  turns/tilts (facial transformation matrix), and eyeball movement (`eyeLook*` channels) onto the
+  avatar. Expressions are calibrated against a neutral face captured when it is switched on; Track
+  face is not required, and manual **Smile**, **Talk**, **Blink** and **Idle motion** overlays still
+  work on top; **Talk** plays the avatar's configured TTS voice.
 
 ## Voice (TTS)
 
@@ -75,8 +78,8 @@ preview:
 | **Off** | — | procedural silent mouth motion |
 
 MediaPipe TTS runs its WASM model and streaming synthesis in a dedicated Worker
-(`src/lib/mediapipe/mediapipeWorker.ts`) so the main thread stays free for the 60 fps avatar
-animation; the lab schedules the returned 24 kHz PCM chunks gaplessly on Web Audio and drives the
+(`src/lib/mediapipe/mediapipeWorker.ts`) so the main thread stays free for the avatar render
+loop (60 fps default, 30 fps optional); the lab schedules the returned 24 kHz PCM chunks gaplessly on Web Audio and drives the
 avatar's non-native (audio-envelope) mouth animation. Per-avatar `tts: { engine, voice }` settings
 come from the Supabase manifest; local dev without a Studio setting falls back to
 `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|phonon|kokoro|off` and `?voice=` override for
@@ -126,13 +129,16 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 
 - sign in with the admin email (one-time magic link);
 - **Create avatar from portrait:** choose an avatar ID/label, a build mode —
-  **Hybrid 80k** (OMG 80k face + LAM eyes/hat/long ears, ~85k splats) or **LAM 20k**
-  (LAM-only, 20,018 splats) — and upload a JPEG/PNG/WebP portrait (max 10 MB). The browser stores the
+  **Hybrid 80k** (OMG 80k face + LAM eyes/hat/long ears, ~85k splats), **LAM 20k**
+  (LAM-only, 20,018 splats), **LAM 80k** (LAM 20k upsampled to 79,936 splats), **OMG 80k** or
+  **OMG 20k** (OMG-only 79,936 / 20,018 splats), or **UIKA 82k** (UIKA-only, ~82k active splats);
+  LAM 20k, LAM 80k and UIKA 82k each have a full 51-ARKit-morph mode and a reduced 30-morph variant —
+  and upload a JPEG/PNG/WebP portrait (max 10 MB). The browser stores the
   portrait in the private `portraits` bucket and inserts a queued row into `public.avatar_jobs`.
-  Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM
+  Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM/UIKA
   Python environments and a `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` (never `VITE_`): it claims the
   job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket,
-  upserts the avatar row and marks the job done/error. The Studio polls job status, shows recent
+  upserts the avatar row and marks the job done/error. The Studio polls job status, shows only queued/running
   jobs, and refreshes the thumbnail when a published job completes. Source portraits are removed from
   the private bucket after a successful build;
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
@@ -189,10 +195,8 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 
 Setup (already applied to the `avatar-studio` project, documented for reproductions):
 
-1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql`,
-   `0002_avatar_appearance.sql`, `0003_avatar_favorites_backgrounds_thumbnails.sql`,
-   `0004_avatar_transform.sql`, `0005_avatar_tts_voices.sql` and `0006_avatar_jobs.sql` in the SQL
-   Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
+1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` through
+   `0010_avatar_job_morph_modes.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
    presets, `is_favorite`, `thumbnail_url`, `tts_engine` and `tts_voice`), `public.pocket_voices`,
    `public.avatar_jobs` and `public.admins`, RLS policies, the `get_avatar_manifest()` and
    `set_default_avatar()` RPCs, the public `avatars`, `backgrounds`, `thumbnails` and `pocket-voices`
@@ -241,7 +245,7 @@ pnpm test           # public app + Pages + editor smoke tests (headless Chromium
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
 expressions, head-turn drag with fixed camera/body, wheel zoom/reset, absence of main-page scene
 editing controls, fake-camera face-position following (moving-face feed +
-direction signs + Recenter) and mobile layout. `pnpm test:pages` builds with
+direction signs + Recenter), independent Copy face emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
 lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
 watermark/disclosure and MediaPipe/model subpath requests. `pnpm test:editor` mocks Supabase
@@ -317,7 +321,7 @@ src/
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
-  lib/avatarTracking.ts        lazy MediaPipe landmark loader + face target (base-path aware)
+  lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)
   lib/mediapipeTts.ts          MediaPipe TTS main-thread player (Kokoro-82M / Phonon-31M / PocketTTS-100M), chunk scheduler + envelope mouth
   lib/mediapipe/               MediaPipe TTS module Worker (model/WASM load + streaming synthesis off main thread)
   lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
@@ -325,14 +329,14 @@ src/
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
-  avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM builds)
+  avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM/UIKA builds)
   copy-mediapipe-assets.mjs    asset sync for dev/build
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
   export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
   refine_avatar.py             jaw/likeness refinement (local-only Python, gitignored)
   iris_occlusion.py            blink/eyeball occlusion metadata (local-only Python, gitignored)
-  lam/, omg/                   local-only Python reconstruction helpers (gitignored)
+  lam/, omg/, uika/            local-only Python reconstruction helpers (gitignored)
   refine/                      deterministic refinement renderer + landmarks
 tests/
   lab-smoke.mjs                full lab Playwright smoke test
@@ -345,6 +349,10 @@ supabase/migrations/0003_avatar_favorites_backgrounds_thumbnails.sql  favorites,
 supabase/migrations/0004_avatar_transform.sql  per-avatar position/size/orientation transform + manifest field
 supabase/migrations/0005_avatar_tts_voices.sql  per-avatar TTS engine/voice, PocketTTS cloned voices bucket/table + manifest fields
 supabase/migrations/0006_avatar_jobs.sql  queued portrait creation jobs + private portraits storage bucket
+supabase/migrations/0007_avatar_job_modes.sql  allow OMG-only 20k/80k job modes
+supabase/migrations/0008_avatar_job_uika_mode.sql  allow UIKA 82k job mode
+supabase/migrations/0009_avatar_job_lam80k_mode.sql  allow LAM 80k job mode
+supabase/migrations/0010_avatar_job_morph_modes.sql  allow full/reduced 30-morph variants
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        MIT (project source code only)
