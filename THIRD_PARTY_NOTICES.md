@@ -19,6 +19,9 @@ third-party components; those remain under the licenses below.
 | MediaPipe `canonical_face_model.obj` | Canonical mesh topology (development/legacy only; not loaded by the lab) | Apache-2.0 | https://github.com/google-ai-edge/mediapipe |
 | `@fontsource-variable/inter` 5.3.2 | Inter variable font | SIL OFL 1.1 | https://github.com/rsms/inter |
 | `@fontsource-variable/jetbrains-mono` 5.3.1 | JetBrains Mono variable font | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
+| `public/tinyasr/tinyasr.wasm`, `public/tinyasr/tinyasr-relaxed.wasm` | TinyASR on-device streaming speech-recognition runtime (loaded in a module Worker by the optional Live button) | **GPL-3.0-or-later** (license text at `public/tinyasr/LICENSE`) | https://github.com/dkaraush/tinyasr (commit `39021c5372df3d311c9968583c60331e03ab097b`) |
+| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR English/Russian/Ukrainian speech model + punctuation model, fetched at runtime from the public Supabase `tts-models` bucket only when Live is pressed (not committed) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
 
 ## Development-only tools (not part of the deployed site)
 
@@ -33,8 +36,10 @@ third-party components; those remain under the licenses below.
 
 `tests/fixtures/source-portrait.jpg` and the derived `tests/fixtures/face-clip*.mp4` use the NASA
 portrait of Neil Armstrong, a work of the U.S. federal government and therefore in the public
-domain. Source: https://commons.wikimedia.org/wiki/File:Neil_Armstrong_pose.jpg. Test fixtures are
-not loaded by the deployed application.
+domain. Source: https://commons.wikimedia.org/wiki/File:Neil_Armstrong_pose.jpg.
+`tests/fixtures/stt-speech.wav` is synthetic locally generated neural-TTS speech used as a fake
+microphone feed for the live speech-detection smoke test; it is not a recording of a person. Test
+fixtures are not loaded by the deployed application.
 
 ## Notes
 
@@ -43,6 +48,11 @@ not loaded by the deployed application.
   until clarified). FLAME is non-commercial. OMG-Avatar is academic research only. Do not ship
   these non-commercial weights or derived avatars in a commercial product without replacing them
   with appropriately licensed components.
+- **GPL-3.0-or-later (TinyASR).** The TinyASR WASM runtime and model files are GPL-3.0-or-later
+  (`public/tinyasr/LICENSE`), not MIT. The tinyasr README states that distributing the app with the
+  library or models requires releasing the app's source code under GPL-compatible terms. Do not
+  merge/deploy the Live STT feature into a proprietary or permissively licensed distribution
+  without resolving that copyleft obligation. The Silero VAD model is MIT (separate terms).
 - **Attribution / changes.** The default avatar is generated with LAM-20K and then modified by
   `scripts/refine_avatar.py` (jaw/likeness canonical-space offset warp) and
   `scripts/iris_occlusion.py` (blink occlusion metadata). Dynamic face relighting is applied at

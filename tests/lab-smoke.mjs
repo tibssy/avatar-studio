@@ -5,12 +5,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build, preview } from 'vite';
+import { startLocalSttModelServer } from './stt-model-server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
 // Keep the smoke test offline/deterministic: use the static manifest fallback.
 process.env.VITE_SUPABASE_URL = '';
 process.env.VITE_SUPABASE_ANON_KEY = '';
+delete process.env.VITE_TINYASR_MODEL_BASE;
 await import('../scripts/copy-mediapipe-assets.mjs');
 
 const artifactsDir = resolve(root, 'test-artifacts');
@@ -82,6 +84,7 @@ function makeFakeCameraVideo() {
 }
 
 let previewServer;
+let sttModelServer;
 let browser;
 let page;
 let mobilePage;
@@ -92,6 +95,9 @@ const failedRequests = [];
 try {
   const fakeCamera = makeFakeCameraVideo();
   if (!fakeCamera) console.warn('[lab-smoke] ffmpeg not found; camera feed assertions will be skipped.');
+
+  sttModelServer = await startLocalSttModelServer(root);
+  if (sttModelServer) process.env.VITE_TINYASR_MODEL_BASE = sttModelServer.url;
 
   await build({ root, logLevel: 'warn' });
   previewServer = await preview({
@@ -113,6 +119,7 @@ try {
       '--use-angle=swiftshader',
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',
+      `--use-file-for-fake-audio-capture=${resolve(root, 'tests/fixtures/stt-speech.wav')}`,
       ...(fakeCamera ? [`--use-file-for-fake-video-capture=${fakeCamera}`] : []),
     ],
     ...(executablePath ? { executablePath } : {}),
@@ -120,7 +127,7 @@ try {
   browser = await chromium.launch(launchOptions);
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
-    permissions: ['camera'],
+    permissions: ['camera', 'microphone'],
   });
   page = await context.newPage();
 
@@ -224,6 +231,81 @@ try {
   assert(noticesHtml.includes('CC BY-NC 4.0') && noticesHtml.includes('Elf me 01'), 'notices.html is missing licence or avatar information.');
   await page.waitForTimeout(1200);
   await page.screenshot({ path: join(artifactsDir, 'lab-desktop.png') });
+
+  // 1b. Live on-device speech detection (TinyASR + required Silero VAD) with a
+  // synthetic speech fake microphone. Requires the gitignored local models.
+  assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Live button label mismatch.');
+  assert(await page.locator('#lab-stt').isHidden(), 'Live speech panel should be hidden before Live is pressed.');
+  if (sttModelServer) {
+    await page.click('#lab-live-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state?.ready && state?.active && !state.loading);
+      },
+      null,
+      { timeout: 60000 },
+    );
+    assert(await page.locator('#lab-stt').isVisible(), 'Live speech panel should be visible while listening.');
+    await page.waitForFunction(
+      () => /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? ''),
+      null,
+      { timeout: 30000 },
+    );
+    const sttInfo = await page.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      panelHidden: document.getElementById('lab-stt')?.hidden,
+      status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
+      speechClass: document.getElementById('lab-stt')?.classList.contains('is-speech') ?? false,
+    }));
+    assert(
+      sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error,
+      `Live STT state mismatch: ${JSON.stringify(sttInfo.state)}`,
+    );
+    assert(sttInfo.panelHidden === false, `Live speech panel should be visible: ${JSON.stringify(sttInfo)}`);
+    assert(
+      sttInfo.status === 'Speech detected' && /starlight|magic/i.test(sttInfo.text),
+      `Live speech status/transcript mismatch: ${JSON.stringify(sttInfo)}`,
+    );
+    assert(sttInfo.pressed === 'true' && sttInfo.speechClass, `Live button/speech indicator mismatch: ${JSON.stringify(sttInfo)}`);
+    assert(
+      sttModelServer.requests.includes('silero_vad.onnx.gz'),
+      `Silero VAD asset was not fetched before speech detection: ${JSON.stringify(sttModelServer.requests)}`,
+    );
+    assert(
+      sttModelServer.requests.includes('en-ru-uk.tzf.gz'),
+      `TinyASR model asset was not fetched: ${JSON.stringify(sttModelServer.requests)}`,
+    );
+    await page.screenshot({ path: join(artifactsDir, 'lab-live-stt.png') });
+    await page.click('#lab-live-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state && !state.active && !state.loading);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const stoppedInfo = await page.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
+    }));
+    assert(
+      !stoppedInfo.state.active && !stoppedInfo.state.loading && !stoppedInfo.state.error && stoppedInfo.pressed === 'false',
+      `Live STT did not stop cleanly: ${JSON.stringify(stoppedInfo)}`,
+    );
+    assert(
+      stoppedInfo.status === 'Speech detected' && /starlight|magic/i.test(stoppedInfo.text),
+      `Live STT stopped state mismatch: ${JSON.stringify(stoppedInfo)}`,
+    );
+    console.log('[lab-smoke] live STT detected speech with Silero VAD + TinyASR.');
+  } else {
+    console.warn('[lab-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
+  }
 
   // 2. Smile button drives real ARKit smile blendshapes.
   await page.click('#lab-smile-btn');
@@ -669,7 +751,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {
@@ -686,4 +768,5 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   await previewServer?.close().catch(() => {});
+  await sttModelServer?.close().catch(() => {});
 }

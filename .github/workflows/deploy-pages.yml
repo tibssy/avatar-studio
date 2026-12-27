@@ -46,6 +46,7 @@ jobs:
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
           VITE_MEDIAPIPE_MODEL_BASE: ${{ vars.VITE_MEDIAPIPE_MODEL_BASE }}
           VITE_POCKET_WEBGPU_MODEL_BASE: ${{ vars.VITE_POCKET_WEBGPU_MODEL_BASE }}
+          VITE_TINYASR_MODEL_BASE: ${{ vars.VITE_TINYASR_MODEL_BASE }}
         run: pnpm build
 
       - name: Stage Pages artifact

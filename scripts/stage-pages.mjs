@@ -94,6 +94,12 @@ if (!existsSync(join(out, 'avatars', 'manifest.json'))) {
   console.error('[pages] dist/avatars/manifest.json is missing.');
   process.exit(1);
 }
+for (const file of ['tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE']) {
+  if (!existsSync(join(out, file))) {
+    console.error(`[pages] dist/${file} is missing.`);
+    process.exit(1);
+  }
+}
 
 writeFileSync(join(out, '.nojekyll'), '');
 

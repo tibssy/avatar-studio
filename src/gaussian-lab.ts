@@ -71,6 +71,7 @@ import {
   normalizeAvatarGhost,
   type AvatarGhostSettings,
 } from './avatarGhost';
+import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -433,7 +434,11 @@ const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
 const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
+const liveBtn = need<HTMLButtonElement>('lab-live-btn');
 const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
+const sttPanel = need<HTMLDivElement>('lab-stt');
+const sttStateEl = need<HTMLSpanElement>('lab-stt-state');
+const sttTextEl = need<HTMLDivElement>('lab-stt-text');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
@@ -530,6 +535,13 @@ const MEDIAPIPE_DELEGATE: MediaPipeDelegate =
 const POCKET_WEBGPU_BACKEND: PocketWebGpuBackendRequest = parseBackend(
   params.get('pocketBackend') ?? (import.meta.env.VITE_POCKET_WEBGPU_BACKEND as string | undefined) ?? 'auto',
 );
+const TINYASR_WASM_BASE = new URL(`${import.meta.env.BASE_URL}tinyasr/`, window.location.href).href;
+const TINYASR_MODEL_BASE_RAW =
+  (import.meta.env.VITE_TINYASR_MODEL_BASE as string | undefined)?.trim() ||
+  '/__local-models/tinyasr/';
+const TINYASR_MODEL_BASE = /^https?:\/\//i.test(TINYASR_MODEL_BASE_RAW)
+  ? TINYASR_MODEL_BASE_RAW
+  : new URL(TINYASR_MODEL_BASE_RAW, window.location.href).href;
 if (EMBEDDED) root.classList.add('is-embedded');
 let avatarManifest: AvatarManifest = FALLBACK_MANIFEST;
 let avatarId = FALLBACK_MANIFEST.default;
@@ -770,6 +782,19 @@ let lastStatusAt = 0;
 let statusDirty = true;
 
 type BackgroundMode = 'studio' | 'gradient' | 'image';
+let sttClient: TinyAsrLiveClient | null = null;
+let sttVisible = false;
+let sttState: TinyAsrState = {
+  active: false,
+  loading: false,
+  ready: false,
+  status: '',
+  progress: 0,
+  transcript: '',
+  interim: '',
+  error: '',
+};
+
 let backgroundMode: BackgroundMode = 'studio';
 let backgroundTab: BackgroundMode = 'studio';
 let gradientFrom = '#0b1220';
@@ -2311,7 +2336,73 @@ function configureScene(): void {
   else splatsPill.hidden = true;
 }
 
+function renderSttUi(): void {
+  const speechDetected = Boolean(sttState.transcript);
+  sttPanel.hidden = !(sttVisible || sttState.active || sttState.loading || Boolean(sttState.error));
+  sttPanel.classList.toggle('is-active', sttState.active || sttState.loading);
+  sttPanel.classList.toggle('is-speech', sttState.active && speechDetected);
+  sttPanel.classList.toggle('is-error', Boolean(sttState.error));
+  updateToggle(liveBtn, sttState.active || sttState.loading);
+  sttStateEl.textContent = sttState.error
+    ? 'Error'
+    : sttState.loading
+      ? sttState.status || 'Loading…'
+      : sttState.active
+        ? speechDetected
+          ? 'Speech detected'
+          : 'Listening…'
+        : speechDetected
+          ? 'Speech detected'
+          : 'Idle';
+  sttTextEl.textContent = sttState.error
+    ? sttState.error
+    : sttState.transcript ||
+      (sttState.loading
+        ? 'Loading on-device speech detection (Silero VAD + TinyASR)…'
+        : sttState.active
+          ? 'Speak — speech is detected on-device…'
+          : 'Press Live and speak…');
+}
+
+function getSttClient(): TinyAsrLiveClient {
+  if (!sttClient) {
+    sttClient = new TinyAsrLiveClient({
+      wasmBase: TINYASR_WASM_BASE,
+      modelBase: TINYASR_MODEL_BASE,
+      onUpdate: (state) => {
+        sttState = state;
+        renderSttUi();
+      },
+    });
+  }
+  return sttClient;
+}
+
+function startLiveStt(): void {
+  if (EMBEDDED) return;
+  if (talking) {
+    talking = false;
+    stopTtsSpeech();
+    updateToggle(talkBtn, false);
+    statusDirty = true;
+  }
+  sttVisible = true;
+  renderSttUi();
+  void getSttClient().start();
+}
+
+function stopLiveStt(): void {
+  sttClient?.stop();
+  renderSttUi();
+}
+
 function bindControls(): void {
+  liveBtn.addEventListener('click', () => {
+    const client = getSttClient();
+    const state = client.getState();
+    if (state.active || state.loading) stopLiveStt();
+    else startLiveStt();
+  });
   idleBtn.addEventListener('click', () => {
     idleMotion = !idleMotion;
     updateToggle(idleBtn, idleMotion);
@@ -2377,6 +2468,8 @@ function bindControls(): void {
 
 async function cleanup(): Promise<void> {
   stopTtsSpeech();
+  sttClient?.dispose();
+  sttClient = null;
   disposeMediaPipePlayer();
   pocketWebGpuPlayer.dispose();
   stopCamera();
@@ -2563,6 +2656,9 @@ async function loadAvatar(): Promise<void> {
         ...cloneAvatarGhost(avatarGhost),
         shaderInstalled: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uAvatarGhostEnabled')),
       }),
+      getSttState: () => ({ ...sttState, ...(sttClient?.getState() ?? {}) }),
+      startLiveStt,
+      stopLiveStt,
       getRenderStats,
       setTargetFps: (fps: unknown) => {
         const numeric = Number(fps);
@@ -2775,6 +2871,7 @@ async function loadAvatar(): Promise<void> {
 }
 
 bindControls();
+renderSttUi();
 window.addEventListener('pagehide', () => {
   void cleanup();
 });

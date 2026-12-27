@@ -314,6 +314,92 @@ button {
   box-shadow: 0 0 0 3px rgba(94, 234, 212, 0.16);
 }
 
+/* ------------------------------------------------------------ live transcript */
+
+.lab-stt {
+  position: absolute;
+  top: 88px;
+  left: 22px;
+  z-index: 8;
+  width: min(370px, calc(100vw - 44px));
+  padding: 10px 12px;
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  pointer-events: none;
+}
+
+.lab-stt[hidden] {
+  display: none;
+}
+
+.lab-stt-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.lab-stt-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #dbe7f5;
+  font-weight: 620;
+}
+
+.lab-stt-title i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.lab-stt.is-active .lab-stt-title i {
+  background: #fb7185;
+  box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.16);
+  animation: lab-stt-pulse 1.4s ease-in-out infinite;
+}
+
+.lab-stt.is-speech .lab-stt-title i {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+@keyframes lab-stt-pulse {
+  0%, 100% { opacity: 0.45; }
+  50% { opacity: 1; }
+}
+
+.lab-stt-state {
+  max-width: 62%;
+  overflow: hidden;
+  color: #b6c4d6;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lab-stt-text {
+  max-height: 112px;
+  overflow-y: auto;
+  color: #e4edf8;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.lab-stt.is-error .lab-stt-state,
+.lab-stt.is-error .lab-stt-text {
+  color: var(--danger);
+}
+
 /* ------------------------------------------------------------------- dock */
 
 .lab-dock-wrap {
@@ -536,6 +622,12 @@ button {
     top: 150px;
     right: 12px;
     width: 118px;
+  }
+
+  .lab-stt {
+    top: 150px;
+    left: 12px;
+    width: min(260px, calc(100vw - 148px));
   }
 
   .lab-dock-wrap {
@@ -945,6 +1037,7 @@ button {
 #lab-root.is-embedded .lab-dock-wrap,
 #lab-root.is-embedded .lab-footer,
 #lab-root.is-embedded .lab-preview,
+#lab-root.is-embedded .lab-stt,
 #lab-root.is-embedded #lab-watermark {
   display: none !important;
 }

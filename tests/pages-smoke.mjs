@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
+import { startLocalSttModelServer } from './stt-model-server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -15,6 +16,7 @@ process.env.PAGES_BASE = BASE;
 // Exercise the Supabase manifest path with a mocked RPC response.
 process.env.VITE_SUPABASE_URL = 'https://test.supabase.co';
 process.env.VITE_SUPABASE_ANON_KEY = 'test-publishable-key';
+delete process.env.VITE_TINYASR_MODEL_BASE;
 const distPages = resolve(root, 'dist-pages');
 const artifactsDir = resolve(root, 'test-artifacts');
 mkdirSync(artifactsDir, { recursive: true });
@@ -130,12 +132,16 @@ function startPagesServer() {
 
 let browser;
 let server;
+let sttModelServer;
 const pageErrors = [];
 const consoleErrors = [];
 const failedRequests = [];
 const badResponses = [];
 
 try {
+  sttModelServer = await startLocalSttModelServer(root);
+  if (sttModelServer) process.env.VITE_TINYASR_MODEL_BASE = sttModelServer.url;
+
   await build({ root, logLevel: 'warn' });
   execFileSync(process.execPath, ['scripts/stage-pages.mjs'], { cwd: root, stdio: 'inherit' });
 
@@ -146,7 +152,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -169,13 +175,14 @@ try {
       '--use-angle=swiftshader',
       '--use-fake-device-for-media-stream',
       '--use-fake-ui-for-media-stream',
+      `--use-file-for-fake-audio-capture=${resolve(root, 'tests/fixtures/stt-speech.wav')}`,
       ...(fakeCamera ? [`--use-file-for-fake-video-capture=${fakeCamera}`] : []),
     ],
     ...(executablePath ? { executablePath } : {}),
   });
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
-    permissions: ['camera'],
+    permissions: ['camera', 'microphone'],
   });
   let supabaseManifestRequests = 0;
   await context.route('https://test.supabase.co/rest/v1/rpc/get_avatar_manifest', async (route) => {
@@ -328,9 +335,68 @@ try {
   assert(notices.ok(), `notices.html HTTP ${notices.status()}`);
   const noticesHtml = await notices.text();
   assert(noticesHtml.includes('CC BY-NC 4.0'), 'Notices page missing LAM licence notice.');
+  assert(
+    noticesHtml.includes('TinyASR') && noticesHtml.includes('GPL-3.0-or-later') && noticesHtml.includes('Silero VAD'),
+    'Notices page missing TinyASR/Silero VAD licence information.',
+  );
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.md']) {
     const response = await page.request.get(`${origin}${BASE}${file}`);
     assert(response.ok(), `${file} HTTP ${response.status()}`);
+  }
+
+  // Live on-device speech detection must load the WASM from the Pages
+  // subpath and the model + Silero VAD from the configured model base.
+  assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Pages Live button label mismatch.');
+  if (sttModelServer) {
+    await page.click('#lab-live-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state?.ready && state?.active && !state.loading);
+      },
+      null,
+      { timeout: 60000 },
+    );
+    await page.waitForFunction(
+      () => /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? ''),
+      null,
+      { timeout: 30000 },
+    );
+    const pagesStt = await page.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      panelHidden: document.getElementById('lab-stt')?.hidden,
+      status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+    }));
+    assert(
+      pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
+      `Pages live STT state mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
+      pagesStt.status === 'Speech detected' && /starlight|magic/i.test(pagesStt.text),
+      `Pages live STT status/transcript mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
+      sttModelServer.requests.includes('silero_vad.onnx.gz') && sttModelServer.requests.includes('en-ru-uk.tzf.gz'),
+      `Pages live STT did not fetch Silero VAD + TinyASR model: ${JSON.stringify(sttModelServer.requests)}`,
+    );
+    assert(
+      requests.some((path) => path === `${BASE}tinyasr/tinyasr-relaxed.wasm` || path === `${BASE}tinyasr/tinyasr.wasm`),
+      `TinyASR WASM was not requested from the Pages subpath. Requests: ${requests.join(', ')}`,
+    );
+    await page.screenshot({ path: join(artifactsDir, 'lab-pages-live-stt.png') });
+    await page.click('#lab-live-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state && !state.active && !state.loading);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    console.log('[pages-smoke] live STT loaded from the Pages subpath and detected speech.');
+  } else {
+    console.warn('[pages-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
   }
 
   // MediaPipe must load from the subpath too.
@@ -1148,4 +1214,5 @@ try {
 } finally {
   await browser?.close().catch(() => {});
   await new Promise((resolveClose) => (server ? server.close(resolveClose) : resolveClose()));
+  await sttModelServer?.close().catch(() => {});
 }

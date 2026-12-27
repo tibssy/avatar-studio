@@ -13,6 +13,7 @@ const base = rawBase === '/' ? '/' : `${rawBase.replace(/\/+$/, '')}/`;
 const LOCAL_MODEL_ROOTS: Array<{ prefix: string; root: string }> = [
   { prefix: '/__local-models/mediapipe-tts', root: resolve(page('./my_avatars/mediapipe-tts')) },
   { prefix: '/__local-models/pocket-tts-webgpu', root: resolve(page('./my_avatars/pocket-tts-webgpu')) },
+  { prefix: '/__local-models/tinyasr', root: resolve(page('./my_avatars/tinyasr')) },
 ];
 const MIME_BY_EXT: Record<string, string> = {
   '.onnx': 'application/octet-stream',
@@ -23,6 +24,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.mjs': 'text/javascript; charset=utf-8',
   '.json': 'application/json; charset=utf-8',
   '.wav': 'audio/wav',
+  '.gz': 'application/gzip',
   '.txt': 'text/plain; charset=utf-8',
 };
 

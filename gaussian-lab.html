@@ -46,11 +46,20 @@
         <span class="lab-preview-state"><i></i><span id="lab-preview-state">Camera</span></span>
       </div>
 
+      <div id="lab-stt" class="lab-stt" hidden>
+        <div class="lab-stt-head">
+          <span class="lab-stt-title"><i></i> Live speech</span>
+          <span id="lab-stt-state" class="lab-stt-state">Idle</span>
+        </div>
+        <div id="lab-stt-text" class="lab-stt-text" aria-live="polite">Press Live and speak…</div>
+      </div>
+
       <div class="lab-dock-wrap">
         <div class="lab-dock" role="toolbar" aria-label="Avatar controls">
           <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
           <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
           <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
+          <button id="lab-live-btn" class="lab-btn" type="button" aria-pressed="false" title="Listen to your microphone and show live on-device speech detection (TinyASR + Silero VAD)">Live</button>
           <span class="lab-divider" aria-hidden="true"></span>
           <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
           <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>
