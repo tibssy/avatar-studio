@@ -69,13 +69,14 @@ either is turned on and stops when both are off:
 
 ## Live voice conversation (on-device STT → local LLM → TTS)
 
-The top bar has the **Avatar Live** brand bubble at left, the compact main control dock centered
-in the same row (Track face, Copy face, Recenter/Reset view icon buttons, Smile, Talk, Blink), and
-the status pills at top right (the splat count is not shown there). The dedicated Live row sits at
-the very bottom center with the **Live** toggle, a local-LLM **model selector** (LFM3-1.7B /
-LFM2.5-1.2B / LFM2.5-350M) and a **download/progress indicator**; the full status bubble sits in
-the bottom-left footer in place of the old short drag hint. Idle motion is always on. Press
-**Live** to start a hands-free on-device conversation:
+The HUD is tucked into the corners to leave the avatar and center background unobstructed: the
+**Avatar Live** brand bubble and compact main control dock (Track face, Copy face,
+Recenter/Reset view icon buttons, Smile, Talk, Blink) sit top left; the status pills and the Live
+row (**Live**, local-LLM model selector LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M, and
+download/progress indicator) sit top right; and the full status bubble sits bottom left with the
+disclosure and watermark bottom right. The splat count is not shown in the pills, and idle motion
+is always on. On narrower screens the HUD falls back to compact stacked top rows with the Live row
+above the footer. Press **Live** to start a hands-free on-device conversation:
 
 - **Streaming STT:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first
   and standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);

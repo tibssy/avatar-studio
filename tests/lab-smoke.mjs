@@ -926,14 +926,17 @@ try {
         mainRect &&
           Math.abs((mainRect.left + mainRect.right) / 2 - window.innerWidth / 2) < 8,
       ),
-      mainSameRowAsBrandAndPills: Boolean(
-        brandRect && mainRect && pillsRect &&
+      mainTopLeftWithBrand: Boolean(
+        brandRect && mainRect &&
           Math.abs(brandRect.top - mainRect.top) < 20 &&
-          Math.abs(pillsRect.top - mainRect.top) < 20 &&
-          mainRect.left >= brandRect.right &&
-          mainRect.right <= pillsRect.left,
+          mainRect.left >= brandRect.right,
       ),
-      liveNearBottom: Boolean(liveRect && liveRect.top > window.innerHeight * 0.65),
+      liveTopRight: Boolean(
+        liveRect && pillsRect &&
+          liveRect.top >= pillsRect.bottom &&
+          liveRect.top < window.innerHeight * 0.15 &&
+          Math.abs(liveRect.right - (window.innerWidth - 22)) < 6,
+      ),
     };
   });
   assert(!llmLayout.hasChatButton && !llmLayout.hasOldPanel, 'Provisional Chat button/panel should be removed.');
@@ -955,12 +958,12 @@ try {
     `Control button labels/icon buttons/idle removal mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmLayout.pillsTopRight && llmLayout.mainCenteredHorizontally && llmLayout.mainSameRowAsBrandAndPills &&
-      llmLayout.liveNearBottom && llmLayout.statusInFooter && llmLayout.statusInLeftFooter &&
+    llmLayout.pillsTopRight && llmLayout.mainTopLeftWithBrand && llmLayout.liveTopRight &&
+      llmLayout.statusInFooter && llmLayout.statusInLeftFooter &&
       !llmLayout.footerLeftHintExists &&
       llmLayout.statusText.includes('Idle motion on') &&
       llmLayout.statusText.includes('use Track face or Copy face emotion to start the camera'),
-    `Topbar/footer layout mismatch: ${JSON.stringify(llmLayout)}`,
+    `Corner HUD layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
     llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
