@@ -13,7 +13,11 @@ export type MediaPipeTtsModelId = Exclude<TtsEngineId, 'off'>;
 export interface AvatarTtsConfig {
   engine: TtsEngineId;
   voice: string;
+  /** Phrase spoken when the user presses Talk (falls back to the default). */
+  text?: string;
 }
+
+export const MAX_TALK_TEXT_LENGTH = 500;
 
 export interface PocketVoiceAsset {
   id: string;
@@ -90,13 +94,23 @@ export function normalizeBuiltinVoice(engine: TtsEngineId, voice: string): strin
   return BUILTIN_VOICES[engine].includes(trimmed) ? trimmed : DEFAULT_VOICES[engine];
 }
 
+export function normalizeTalkText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\s+/g, ' ').trim().slice(0, MAX_TALK_TEXT_LENGTH);
+}
+
 export function normalizeAvatarTts(value: unknown): AvatarTtsConfig | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const raw = value as Record<string, unknown>;
   const engine = parseTtsEngine(typeof raw.engine === 'string' ? raw.engine : '');
   if (!engine) return undefined;
   const voice = typeof raw.voice === 'string' ? raw.voice.trim() : '';
-  return { engine, voice: engine === 'off' ? '' : normalizeBuiltinVoice(engine, voice) };
+  const text = normalizeTalkText(raw.text);
+  return {
+    engine,
+    voice: engine === 'off' ? '' : normalizeBuiltinVoice(engine, voice),
+    ...(text ? { text } : {}),
+  };
 }
 
 export function normalizePocketVoiceAssets(value: unknown): PocketVoiceAsset[] {

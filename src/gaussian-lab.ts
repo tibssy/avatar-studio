@@ -47,6 +47,7 @@ import {
   normalizeAvatarTts,
   normalizeBuiltinVoice,
   normalizePocketVoiceAssets,
+  normalizeTalkText,
   parseTtsEngine,
   type AvatarTtsConfig,
   type PocketVoiceAsset,
@@ -102,6 +103,7 @@ interface AvatarManifestEntry {
   lighting?: AvatarLightingPreset;
   transform?: AvatarTransform;
   ghost?: AvatarGhostSettings;
+  talkText?: string;
   tts?: AvatarTtsConfig;
 }
 
@@ -192,7 +194,10 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ? raw.transform as Record<string, unknown>
     : null;
   const ghost = normalizeAvatarGhost(raw.ghost ?? rawTransform?.ghost);
+  const rawTts = raw.tts && typeof raw.tts === 'object' ? raw.tts as Record<string, unknown> : null;
+  const talkText = normalizeTalkText(rawTransform?.talkText ?? raw.talkText ?? rawTts?.text) || undefined;
   const tts = normalizeAvatarTts(raw.tts);
+  if (tts && talkText) tts.text = talkText;
   return {
     id: raw.id,
     label: typeof raw.label === 'string' ? raw.label : undefined,
@@ -202,6 +207,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ...(lighting ? { lighting } : {}),
     ...(transform ? { transform } : {}),
     ...(ghost ? { ghost } : {}),
+    ...(talkText ? { talkText } : {}),
     ...(tts ? { tts } : {}),
   };
 }
@@ -491,6 +497,7 @@ function installFrameRateLimit(target: GaussianSplatRenderer): void {
 const TTS_SEED = 7;
 const TTS_MAGIC_TEXT =
   'By the starlight of the ancient forest, I summon a little magic just for you! Behold!';
+let activeTalkText = TTS_MAGIC_TEXT;
 const TTS_QUERY_ENGINE = parseTtsEngine(params.get('tts'));
 const TTS_VOICE_QUERY = (params.get('voice') ?? '').trim();
 const TTS_ENV_ENGINE = import.meta.env.DEV
@@ -649,6 +656,8 @@ interface TtsConfigOverride {
 function configureTtsForAvatar(override?: TtsConfigOverride): void {
   const avatarTts = override ? override.tts : avatar.tts;
   const pocketVoiceList = override ? override.pocketVoices : avatarManifest.pocketVoices;
+  const configuredTalkText = override ? override.tts.text : (avatar.tts?.text ?? avatar.talkText);
+  activeTalkText = normalizeTalkText(configuredTalkText) || TTS_MAGIC_TEXT;
   let engine: TtsEngineId | null;
   let voice: string;
   let source: typeof ttsSource;
@@ -1007,7 +1016,7 @@ function updatePocketWebGpuProgress(progress: PocketWebGpuProgress): void {
   statusDirty = true;
 }
 
-async function startMagicSpeech(text: string = TTS_MAGIC_TEXT): Promise<void> {
+async function startMagicSpeech(text: string = activeTalkText): Promise<void> {
   const token = ++ttsRequestToken;
   ttsMode = 'loading';
   ttsFallbackNotice = '';
@@ -2335,7 +2344,7 @@ function bindControls(): void {
     statusDirty = true;
     if (activeTtsEngine !== 'off') {
       proceduralTalkActive = false;
-      void startMagicSpeech();
+      void startMagicSpeech(activeTalkText);
     } else {
       ttsMode = 'off';
       proceduralTalkActive = true;
@@ -2545,6 +2554,7 @@ async function loadAvatar(): Promise<void> {
         lighting: item.lighting ?? null,
         transform: item.transform ?? null,
         ghost: item.ghost ?? null,
+        talkText: item.talkText ?? null,
         tts: item.tts ?? null,
       })),
       pocketVoices: avatarManifest.pocketVoices,
@@ -2591,7 +2601,7 @@ async function loadAvatar(): Promise<void> {
         };
       },
       testTtsVoice: async (text?: unknown) => {
-        const spokenText = typeof text === 'string' && text.trim() ? text.trim() : TTS_MAGIC_TEXT;
+        const spokenText = typeof text === 'string' && text.trim() ? text.trim() : activeTalkText;
         if (talking) {
           talking = false;
           stopTtsSpeech();
@@ -2640,6 +2650,7 @@ async function loadAvatar(): Promise<void> {
         activeEngine: activeTtsEngine,
         configuredVoice: activeTtsVoice,
         voice: activeTtsVoice,
+        text: activeTalkText,
         clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
         ttsSource,
         mode: ttsMode,

@@ -197,6 +197,7 @@ try {
               position: { x: 0.12, y: -0.04, z: 0 },
               scale: 0.9,
               orientation: { yaw: 12, pitch: 0, roll: 0 },
+              talkText: 'Remote hello from the avatar.',
             },
             tts: { engine: 'phonon', voice: 'claire' },
           },
@@ -285,6 +286,10 @@ try {
       Math.round(info.lighting.z) === 75 &&
       info.lighting.shaderLighting === true,
     `Avatar lighting preset was not applied: ${JSON.stringify(info.lighting)}`,
+  );
+  assert(
+    info.tts?.text === 'Remote hello from the avatar.',
+    `Avatar Talk text preset was not loaded: ${JSON.stringify(info.tts)}`,
   );
   assert(
     info.transform?.position?.x === 0.12 &&
@@ -926,6 +931,19 @@ try {
     phononOptions.includes('lukas') && !phononOptions.includes('clone:cloned-test'),
     `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
   );
+  await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
+  await scenePage.waitForFunction(
+    () => {
+      const state = window.__sceneEditor?.getState();
+      const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
+      return (
+        state?.talkText === 'Hello from the ghost avatar!' &&
+        frameLab?.getTtsState?.().text === 'Hello from the ghost avatar!'
+      );
+    },
+    null,
+    { timeout: 10000 },
+  );
   await scenePage.selectOption('#sc-tts-engine', 'pocket');
   await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
   await scenePage.evaluate(() => document.getElementById('sc-tts-refresh-voices')?.click());
@@ -1100,7 +1118,8 @@ try {
       Math.abs(scenePatch.body.transform?.ghost?.edgeAmount - 0.8) < 0.01 &&
       Math.abs(scenePatch.body.transform?.ghost?.innerRadius - 0.09) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.feather - 0.14) < 0.001 &&
-      Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01,
+      Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01 &&
+      scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!',
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

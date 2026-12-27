@@ -31,7 +31,9 @@ import {
   normalizeAvatarTts,
   normalizeBuiltinVoice,
   normalizePocketVoiceAssets,
+  normalizeTalkText,
   parseTtsEngine,
+  MAX_TALK_TEXT_LENGTH,
   type PocketVoiceAsset,
   type TtsEngineId,
 } from './lib/ttsCatalog';
@@ -208,6 +210,7 @@ const ttsVoiceSelect = need<HTMLSelectElement>('sc-tts-voice');
 const ttsTestBtn = need<HTMLButtonElement>('sc-tts-test');
 const ttsRefreshVoicesBtn = need<HTMLButtonElement>('sc-tts-refresh-voices');
 const ttsNote = need<HTMLElement>('sc-tts-note');
+const talkTextInput = need<HTMLInputElement>('sc-talk-text');
 
 const voiceForm = need<HTMLFormElement>('sc-voice-form');
 const voiceIdInput = need<HTMLInputElement>('sc-voice-id');
@@ -244,6 +247,7 @@ let previewApplyToken = 0;
 let previewError: string | null = null;
 let ttsEngine: TtsEngineId = 'pocket';
 let ttsVoice = 'alba';
+let talkText = '';
 let pocketVoices: PocketVoiceAsset[] = [];
 let pocketVoicesError = '';
 let ttsTesting = false;
@@ -526,6 +530,7 @@ function updateTtsNote(): void {
 }
 
 function updateTtsUI(): void {
+  if (document.activeElement !== talkTextInput) talkTextInput.value = talkText;
   ttsEngineSelect.disabled = ttsTesting;
   ttsVoiceSelect.disabled = ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.disabled = !previewReady || ttsEngine === 'off' || ttsTesting;
@@ -716,7 +721,7 @@ async function setAsDefault(): Promise<void> {
 function applyTtsToPreview(): void {
   if (!previewReady) return;
   const lab = getPreviewLab();
-  lab?.configurePreviewTts?.({ engine: ttsEngine, voice: ttsVoice }, pocketVoices);
+  lab?.configurePreviewTts?.({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
 }
 
 async function testSelectedVoice(): Promise<void> {
@@ -738,7 +743,7 @@ async function testSelectedVoice(): Promise<void> {
   updateTtsUI();
   setMessage(`Testing ${engineLabel(ttsEngine)} · ${selectedVoiceLabel()}…`);
   try {
-    lab.configurePreviewTts({ engine: ttsEngine, voice: ttsVoice }, pocketVoices);
+    lab.configurePreviewTts({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
     const result = await lab.testTtsVoice();
     if (!result.ok) {
       setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
@@ -966,6 +971,7 @@ async function saveScene(): Promise<void> {
     const transformToSave = {
       ...cloneAvatarTransform(transformPreset),
       ghost: cloneAvatarGhost(avatarGhost),
+      ...(talkText ? { talkText } : {}),
     };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
@@ -1042,6 +1048,8 @@ async function loadScene(): Promise<void> {
     const rawGhost = rawTransform?.ghost ?? (row as unknown as Record<string, unknown>).ghost;
     transformPreset = normalizeAvatarTransform(row.transform) ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
     avatarGhost = normalizeAvatarGhost(rawGhost) ?? { ...AVATAR_GHOST_DEFAULTS };
+    const rawTalkText = rawTransform?.talkText ?? (row as unknown as Record<string, unknown>).talkText;
+    talkText = normalizeTalkText(rawTalkText);
     const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
@@ -1326,6 +1334,12 @@ function bindEvents(): void {
     avatarGhost = { ...AVATAR_GHOST_DEFAULTS, enabled: true };
     applyAppearanceToPreview();
   });
+  talkTextInput.addEventListener('input', () => {
+    const normalized = normalizeTalkText(talkTextInput.value);
+    talkText = normalized;
+    if (talkTextInput.value.length > MAX_TALK_TEXT_LENGTH) talkTextInput.value = normalized;
+    applyTtsToPreview();
+  });
 
   const bindTransformInput = (
     input: HTMLInputElement,
@@ -1425,6 +1439,7 @@ function exposeDebugApi(): void {
         transform: cloneAvatarTransform(transformPreset),
         ttsEngine,
         ttsVoice,
+        talkText,
         pocketVoices: pocketVoices.map((voice) => ({ ...voice })),
         pocketVoicesError,
         ttsTesting,

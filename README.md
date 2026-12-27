@@ -159,9 +159,10 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
 - in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M`, `Phonon-31M`,
-  `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), then use **Test voice** to synthesize
-  the test line on the embedded live preview before saving `tts_engine`/`tts_voice` with the scene
-  presets;
+  `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), optionally set the **Talk text** phrase
+  spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
+  **Test voice** to synthesize the current phrase on the embedded live preview before saving
+  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`);
 - in the Editor sidebar, upload **PocketTTS cloned voices** as `.safetensors` voice-state files
   (validated for current Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the
   public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as

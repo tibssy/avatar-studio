@@ -85,6 +85,10 @@
   opacity: 0.45;
 }
 
+.ed-talk-text-field {
+  margin-top: 8px;
+}
+
 .ed-voice-form {
   display: grid;
   gap: 8px;
