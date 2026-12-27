@@ -64,6 +64,12 @@ import {
   normalizeAvatarTransform,
   type AvatarTransform,
 } from './avatarTransform';
+import {
+  AVATAR_GHOST_DEFAULTS,
+  cloneAvatarGhost,
+  normalizeAvatarGhost,
+  type AvatarGhostSettings,
+} from './avatarGhost';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -95,6 +101,7 @@ interface AvatarManifestEntry {
   background?: AvatarBackgroundPreset;
   lighting?: AvatarLightingPreset;
   transform?: AvatarTransform;
+  ghost?: AvatarGhostSettings;
   tts?: AvatarTtsConfig;
 }
 
@@ -181,6 +188,10 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   const background = normalizeBackgroundPreset(raw.background);
   const lighting = normalizeLightingPreset(raw.lighting);
   const transform = normalizeAvatarTransform(raw.transform);
+  const rawTransform = raw.transform && typeof raw.transform === 'object'
+    ? raw.transform as Record<string, unknown>
+    : null;
+  const ghost = normalizeAvatarGhost(raw.ghost ?? rawTransform?.ghost);
   const tts = normalizeAvatarTts(raw.tts);
   return {
     id: raw.id,
@@ -190,6 +201,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ...(background ? { background } : {}),
     ...(lighting ? { lighting } : {}),
     ...(transform ? { transform } : {}),
+    ...(ghost ? { ghost } : {}),
     ...(tts ? { tts } : {}),
   };
 }
@@ -756,6 +768,7 @@ let gradientTo = '#1d4ed8';
 let uploadedImage: HTMLImageElement | null = null;
 let backgroundImageUrl = '';
 let presetGhostEdges: GhostEdgeSettings | null = null;
+let avatarGhost: AvatarGhostSettings = { ...AVATAR_GHOST_DEFAULTS };
 let appearanceRequestToken = 0;
 let backgroundTexture: CanvasTexture | null = null;
 let backgroundRenderToken = 0;
@@ -1761,8 +1774,14 @@ async function applyPresetBackgroundImage(): Promise<void> {
 async function setSceneAppearance(
   background: AvatarBackgroundPreset | null,
   lighting: AvatarLightingPreset | null,
+  ghost?: unknown,
 ): Promise<void> {
   const token = ++appearanceRequestToken;
+
+  if (ghost !== undefined) {
+    avatarGhost = normalizeAvatarGhost(ghost) ?? { ...AVATAR_GHOST_DEFAULTS };
+    applyAvatarGhost();
+  }
 
   if (lighting) {
     const color = typeof lighting.color === 'string' && HEX_COLOR.test(lighting.color)
@@ -1971,6 +1990,60 @@ uniform float uLightIntensity;`,
   material.uniforms.uLightColor = { value: new Vector3(1, 0.96, 0.9) };
   material.uniforms.uLightIntensity = { value: lightIntensity };
   material.needsUpdate = true;
+}
+
+function installAvatarGhost(): void {
+  const material = viewer?.splatMesh?.material;
+  if (!material || material.vertexShader.includes('uAvatarGhostEnabled')) return;
+  const marker = 'vColor = uintToRGBAVec(sampledCenterColor.r);';
+  if (!material.vertexShader.includes(marker)) {
+    console.warn('[lab] Avatar ghost shader hook could not be installed.');
+    return;
+  }
+  material.vertexShader = material.vertexShader
+    .replace(
+      'varying vec4 vColor;',
+      `varying vec4 vColor;
+uniform vec3 uAvatarGhostCenter;
+uniform float uAvatarOpacity;
+uniform float uAvatarGhostEnabled;
+uniform float uAvatarGhostAmount;
+uniform float uAvatarGhostInner;
+uniform float uAvatarGhostFeather;`,
+    )
+    .replace(
+      marker,
+      `${marker}
+            {
+                vec2 ghostDelta = splatCenter.xy - uAvatarGhostCenter.xy;
+                float ghostRadial = length(ghostDelta);
+                float ghostOuter = uAvatarGhostInner + max(uAvatarGhostFeather, 0.001);
+                float ghostEdge = 1.0 - smoothstep(uAvatarGhostInner, ghostOuter, ghostRadial);
+                float ghostAlpha = uAvatarOpacity * mix(
+                    1.0,
+                    ghostEdge,
+                    clamp(uAvatarGhostAmount * uAvatarGhostEnabled, 0.0, 1.0)
+                );
+                vColor.a *= clamp(ghostAlpha, 0.0, 1.0);
+            }`,
+    );
+  material.uniforms.uAvatarGhostCenter = { value: HEAD_CENTER.clone() };
+  material.uniforms.uAvatarOpacity = { value: 1 - avatarGhost.transparency };
+  material.uniforms.uAvatarGhostEnabled = { value: avatarGhost.enabled ? 1 : 0 };
+  material.uniforms.uAvatarGhostAmount = { value: avatarGhost.edgeAmount };
+  material.uniforms.uAvatarGhostInner = { value: avatarGhost.innerRadius };
+  material.uniforms.uAvatarGhostFeather = { value: avatarGhost.feather };
+  material.needsUpdate = true;
+}
+
+function applyAvatarGhost(): void {
+  const uniforms = viewer?.splatMesh?.material?.uniforms;
+  if (!uniforms?.uAvatarOpacity || !uniforms.uAvatarGhostEnabled) return;
+  uniforms.uAvatarOpacity.value = 1 - avatarGhost.transparency;
+  uniforms.uAvatarGhostEnabled.value = avatarGhost.enabled ? 1 : 0;
+  uniforms.uAvatarGhostAmount.value = avatarGhost.edgeAmount;
+  uniforms.uAvatarGhostInner.value = avatarGhost.innerRadius;
+  uniforms.uAvatarGhostFeather.value = avatarGhost.feather;
 }
 
 function installEyeRecolor(): void {
@@ -2222,6 +2295,7 @@ function configureScene(): void {
   if (!EMBEDDED) bindHeadDrag(canvas);
   installDynamicLighting();
   installEyeRecolor();
+  installAvatarGhost();
 
   const count = viewer.gaussianSplatCount ?? 0;
   if (count > 0) splatsPill.textContent = `${count.toLocaleString('en-US')} splats`;
@@ -2329,6 +2403,7 @@ function applyAvatarAppearance(): void {
   lightX = LIGHT_DEFAULTS.x;
   lightY = LIGHT_DEFAULTS.y;
   lightZ = LIGHT_DEFAULTS.z;
+  avatarGhost = normalizeAvatarGhost(avatar.ghost) ?? { ...AVATAR_GHOST_DEFAULTS };
 
   const background = avatar.background;
   if (background?.mode === 'gradient' && background.from && background.to) {
@@ -2350,6 +2425,7 @@ function applyAvatarAppearance(): void {
     lightY = clamp(lighting.y, 0, 100);
     lightZ = clamp(lighting.z, 0, 100);
   }
+  applyAvatarGhost();
 }
 
 async function loadAvatar(): Promise<void> {
@@ -2424,7 +2500,34 @@ async function loadAvatar(): Promise<void> {
     if (params.has('lightY') && Number.isFinite(lightYParam)) lightY = clamp(lightYParam, 0, 100);
     const lightZParam = Number(params.get('lightZ'));
     if (params.has('lightZ') && Number.isFinite(lightZParam)) lightZ = clamp(lightZParam, 0, 100);
+    const ghostParam = params.get('ghost');
+    const ghostPercent = (key: string): number | null => {
+      if (!params.has(key)) return null;
+      const value = Number(params.get(key));
+      return Number.isFinite(value) ? value / 100 : null;
+    };
+    const ghostNumber = (key: string): number | null => {
+      if (!params.has(key)) return null;
+      const value = Number(params.get(key));
+      return Number.isFinite(value) ? value : null;
+    };
+    if (
+      ghostParam !== null ||
+      params.has('transparency') ||
+      params.has('ghostAmount') ||
+      params.has('ghostInner') ||
+      params.has('ghostFeather')
+    ) {
+      avatarGhost = normalizeAvatarGhost({
+        enabled: ghostParam === null ? avatarGhost.enabled : ghostParam !== '0' && ghostParam !== 'false',
+        transparency: ghostPercent('transparency') ?? avatarGhost.transparency,
+        edgeAmount: ghostPercent('ghostAmount') ?? avatarGhost.edgeAmount,
+        innerRadius: ghostNumber('ghostInner') ?? avatarGhost.innerRadius,
+        feather: ghostNumber('ghostFeather') ?? avatarGhost.feather,
+      }) ?? avatarGhost;
+    }
     applyLighting();
+    applyAvatarGhost();
     void renderBackground();
     void applyPresetBackgroundImage();
     (window as unknown as { __gaussianLab?: unknown }).__gaussianLab = {
@@ -2441,10 +2544,15 @@ async function loadAvatar(): Promise<void> {
         background: item.background ?? null,
         lighting: item.lighting ?? null,
         transform: item.transform ?? null,
+        ghost: item.ghost ?? null,
         tts: item.tts ?? null,
       })),
       pocketVoices: avatarManifest.pocketVoices,
       getExpressionData: () => ({ ...currentWeights }),
+      getGhost: () => ({
+        ...cloneAvatarGhost(avatarGhost),
+        shaderInstalled: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uAvatarGhostEnabled')),
+      }),
       getRenderStats,
       setTargetFps: (fps: unknown) => {
         const numeric = Number(fps);
@@ -2604,10 +2712,11 @@ async function loadAvatar(): Promise<void> {
       }),
       startCameraStream,
       stopCamera,
-      setSceneAppearance: async (background: unknown, lighting: unknown) => {
+      setSceneAppearance: async (background: unknown, lighting: unknown, ghost?: unknown) => {
         await setSceneAppearance(
           background as AvatarBackgroundPreset | null,
           lighting as AvatarLightingPreset | null,
+          ghost,
         );
         return {
           background: {
@@ -2627,7 +2736,15 @@ async function loadAvatar(): Promise<void> {
             y: lightY,
             z: lightZ,
           },
+          ghost: { ...cloneAvatarGhost(avatarGhost) },
         };
+      },
+      setAvatarGhost: (ghost: unknown) => {
+        const normalized = normalizeAvatarGhost(ghost);
+        if (!normalized) return null;
+        avatarGhost = normalized;
+        applyAvatarGhost();
+        return cloneAvatarGhost(avatarGhost);
       },
     };
     requestAnimationFrame(frame);

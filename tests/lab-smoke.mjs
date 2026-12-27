@@ -163,6 +163,7 @@ try {
       irisOcclusionLeft: lab?.renderer?.irisOcclusionConfig?.left_iris?.length ?? 0,
       irisOcclusionRight: lab?.renderer?.irisOcclusionConfig?.right_iris?.length ?? 0,
       targetFps: lab?.getRenderStats?.().targetFps ?? 0,
+      ghost: lab?.getGhost?.() ?? null,
       fpsLabel: document.getElementById('lab-fps-btn')?.textContent?.trim() ?? '',
       fpsPressed: document.getElementById('lab-fps-btn')?.getAttribute('aria-pressed') ?? '',
       watermarkText: watermark?.textContent?.trim() ?? '',
@@ -183,6 +184,12 @@ try {
   assert(
     labInfo.irisOcclusionLeft > 0 && labInfo.irisOcclusionRight > 0,
     `Iris occlusion config missing, eyeballs will show through blinking lids: ${JSON.stringify(labInfo)}`,
+  );
+  assert(
+    labInfo.ghost?.enabled === false &&
+      labInfo.ghost?.transparency === 0 &&
+      labInfo.ghost?.shaderInstalled === true,
+    `Avatar ghost shader should be installed and disabled by default: ${JSON.stringify(labInfo.ghost)}`,
   );
   assert(
     labInfo.targetFps === 60 && labInfo.fpsLabel === '60 FPS' && labInfo.fpsPressed === 'false',

@@ -1034,6 +1034,33 @@ try {
     null,
     { timeout: 10000 },
   );
+  await scenePage.check('#sc-avatar-ghost-enabled');
+  await scenePage.evaluate(() => {
+    const set = (id, value) => {
+      const el = document.getElementById(id);
+      el.value = value;
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+    set('sc-avatar-ghost-amount', '80');
+    set('sc-avatar-ghost-inner', '0.09');
+    set('sc-avatar-ghost-feather', '0.14');
+    set('sc-avatar-transparency', '55');
+  });
+  await scenePage.waitForFunction(
+    () => {
+      const s = window.__sceneEditor?.getState();
+      return (
+        s?.previewGhost?.enabled === true &&
+        Math.abs(s.previewGhost?.edgeAmount - 0.8) < 0.01 &&
+        Math.abs(s.previewGhost?.innerRadius - 0.09) < 0.001 &&
+        Math.abs(s.previewGhost?.feather - 0.14) < 0.001 &&
+        Math.abs(s.previewGhost?.transparency - 0.55) < 0.01 &&
+        s.previewGhost?.shaderInstalled === true
+      );
+    },
+    null,
+    { timeout: 10000 },
+  );
   await scenePage.screenshot({ path: join(artifactsDir, 'lab-admin-scene-editor.png') });
   await scenePage.click('#sc-save');
   await scenePage.waitForFunction(
@@ -1068,7 +1095,12 @@ try {
       scenePatch.body.transform?.scale === 0.85 &&
       scenePatch.body.transform?.orientation?.yaw === 25 &&
       scenePatch.body.transform?.orientation?.pitch === 6 &&
-      scenePatch.body.transform?.orientation?.roll === -4,
+      scenePatch.body.transform?.orientation?.roll === -4 &&
+      scenePatch.body.transform?.ghost?.enabled === true &&
+      Math.abs(scenePatch.body.transform?.ghost?.edgeAmount - 0.8) < 0.01 &&
+      Math.abs(scenePatch.body.transform?.ghost?.innerRadius - 0.09) < 0.001 &&
+      Math.abs(scenePatch.body.transform?.ghost?.feather - 0.14) < 0.001 &&
+      Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01,
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

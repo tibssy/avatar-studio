@@ -172,7 +172,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   edges to transparency like the avatar's Gaussian splat silhouette — plus light color, brightness,
   intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene metres), **size**
   (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre; use **Set as default**
-  in the Editor header (the default control was removed from cards);
+  in the Editor header (the default control was removed from cards); the **Avatar transparency &
+  ghost edges** panel sets whole-avatar **Transparency** and an optional ghost silhouette fade
+  (Edge fade, Opaque radius, Feather) rendered by the lab's avatar vertex shader;
 - open the **avatar sculpt editor** (`/avatar-editor.html?avatar=<id>`, linked from **Edit avatar** in
   the Editor header) to edit existing Gaussian splats with MeshMixer-style brushes:
   - **Face width** slider (80–120%) stretches or slims facial splats horizontally around the head
@@ -325,6 +327,7 @@ src/
   avatar-editor.ts             rig-aware Gaussian splat sculpt editor (preview, brushes, ZIP export/save)
   editor-shell.css             Editor-specific layout/voice sidebar overrides
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
+  avatarGhost.ts               shared per-avatar transparency/ghost-edge preset schema + normalization
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)

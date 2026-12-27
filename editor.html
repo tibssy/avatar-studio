@@ -78,7 +78,7 @@
             <section class="ed-panel">
               <h2>Editor</h2>
               <p class="ed-help">
-                Change the avatar's default background, lighting, position, size, orientation and voice here. The live
+                Change the avatar's default background, lighting, position, size, orientation, ghost effect and voice here. The live
                 preview uses the lightweight lab renderer (no ZIP extraction or editable splat mesh); use
                 <strong>Edit avatar</strong> in the top bar for splat edits.
               </p>
@@ -215,6 +215,30 @@
                 Position offsets are in scene metres around the default framing. Size scales around the head centre and
                 orientation (yaw, pitch, roll) rotates the whole avatar around the head centre.
               </p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Avatar transparency &amp; ghost edges</h2>
+              <div class="ed-ghost">
+                <label class="ed-check">
+                  <input id="sc-avatar-ghost-enabled" type="checkbox" />
+                  <span>
+                    <strong>Ghost edges</strong>
+                    <small>Fade the avatar's outer silhouette to transparency for a ghostly face look</small>
+                  </span>
+                </label>
+                <div id="sc-avatar-ghost-controls" class="ed-ghost-controls" hidden>
+                  <label class="ed-mini-slider"><span>Edge fade</span><input id="sc-avatar-ghost-amount" type="range" min="0" max="100" step="1" value="90" /><output id="sc-avatar-ghost-amount-out">90%</output></label>
+                  <label class="ed-mini-slider"><span>Opaque radius</span><input id="sc-avatar-ghost-inner" type="range" min="0.02" max="0.24" step="0.005" value="0.075" /><output id="sc-avatar-ghost-inner-out">0.075 m</output></label>
+                  <label class="ed-mini-slider"><span>Feather</span><input id="sc-avatar-ghost-feather" type="range" min="0.01" max="0.26" step="0.005" value="0.1" /><output id="sc-avatar-ghost-feather-out">0.10 m</output></label>
+                  <button id="sc-avatar-ghost-reset" class="ed-btn ed-btn-small" type="button">Reset ghost edges</button>
+                  <p class="ed-help ed-ghost-help">Opaque radius keeps the face solid around the head centre; Feather fades splats outward from that radius. Edge fade controls how transparent the outer silhouette becomes.</p>
+                </div>
+              </div>
+              <div class="ed-light-sliders">
+                <label class="ed-mini-slider"><span>Transparency</span><input id="sc-avatar-transparency" type="range" min="0" max="100" step="1" value="0" /><output id="sc-avatar-transparency-out">0%</output></label>
+              </div>
+              <p class="ed-help">Transparency applies to the whole avatar. Combine it with Ghost edges for a faded ghost face.</p>
             </section>
           </aside>
         </section>

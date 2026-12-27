@@ -17,6 +17,13 @@ import {
   type AvatarTransform,
 } from './avatarTransform';
 import {
+  AVATAR_GHOST_DEFAULTS,
+  AVATAR_GHOST_LIMITS,
+  cloneAvatarGhost,
+  normalizeAvatarGhost,
+  type AvatarGhostSettings,
+} from './avatarGhost';
+import {
   BUILTIN_VOICES,
   CLONED_VOICE_PREFIX,
   TTS_ENGINES,
@@ -76,11 +83,12 @@ interface ScenePreviewTtsResult {
 interface ScenePreviewLab {
   avatar?: string;
   renderer?: { viewer?: { gaussianSplatCount?: number } };
-  setSceneAppearance?: (background: unknown, lighting: unknown) => Promise<unknown>;
+  setSceneAppearance?: (background: unknown, lighting: unknown, ghost?: unknown) => Promise<unknown>;
   setAvatarTransform?: (transform: unknown) => unknown;
   getAvatarTransform?: () => unknown;
   getBackground?: () => unknown;
   getLighting?: () => unknown;
+  getGhost?: () => unknown;
   configurePreviewTts?: (
     tts: unknown,
     pocketVoices?: unknown,
@@ -183,6 +191,17 @@ const trYawOut = need<HTMLOutputElement>('sc-tr-yaw-out');
 const trPitchOut = need<HTMLOutputElement>('sc-tr-pitch-out');
 const trRollOut = need<HTMLOutputElement>('sc-tr-roll-out');
 const trResetBtn = need<HTMLButtonElement>('sc-tr-reset');
+const avatarGhostEnabledInput = need<HTMLInputElement>('sc-avatar-ghost-enabled');
+const avatarGhostControls = need<HTMLDivElement>('sc-avatar-ghost-controls');
+const avatarGhostAmountInput = need<HTMLInputElement>('sc-avatar-ghost-amount');
+const avatarGhostInnerInput = need<HTMLInputElement>('sc-avatar-ghost-inner');
+const avatarGhostFeatherInput = need<HTMLInputElement>('sc-avatar-ghost-feather');
+const avatarGhostAmountOut = need<HTMLOutputElement>('sc-avatar-ghost-amount-out');
+const avatarGhostInnerOut = need<HTMLOutputElement>('sc-avatar-ghost-inner-out');
+const avatarGhostFeatherOut = need<HTMLOutputElement>('sc-avatar-ghost-feather-out');
+const avatarGhostResetBtn = need<HTMLButtonElement>('sc-avatar-ghost-reset');
+const avatarTransparencyInput = need<HTMLInputElement>('sc-avatar-transparency');
+const avatarTransparencyOut = need<HTMLOutputElement>('sc-avatar-transparency-out');
 
 const ttsEngineSelect = need<HTMLSelectElement>('sc-tts-engine');
 const ttsVoiceSelect = need<HTMLSelectElement>('sc-tts-voice');
@@ -217,6 +236,7 @@ let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
 let ghostEdges: GhostEdgeSettings = { ...GHOST_EDGE_DEFAULTS };
 let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
 let transformPreset: AvatarTransform = cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
+let avatarGhost: AvatarGhostSettings = { ...AVATAR_GHOST_DEFAULTS };
 let pendingBackgroundFile: File | null = null;
 let pendingBackgroundObjectUrl: string | null = null;
 let previewReady = false;
@@ -396,6 +416,16 @@ function updateTransformUI(): void {
   if (document.activeElement !== trYawInput) trYawInput.value = String(transformPreset.orientation.yaw);
   if (document.activeElement !== trPitchInput) trPitchInput.value = String(transformPreset.orientation.pitch);
   if (document.activeElement !== trRollInput) trRollInput.value = String(transformPreset.orientation.roll);
+  avatarGhostEnabledInput.checked = avatarGhost.enabled;
+  avatarGhostControls.hidden = !avatarGhost.enabled;
+  if (document.activeElement !== avatarGhostAmountInput) avatarGhostAmountInput.value = String(Math.round(avatarGhost.edgeAmount * 100));
+  if (document.activeElement !== avatarGhostInnerInput) avatarGhostInnerInput.value = String(avatarGhost.innerRadius);
+  if (document.activeElement !== avatarGhostFeatherInput) avatarGhostFeatherInput.value = String(avatarGhost.feather);
+  if (document.activeElement !== avatarTransparencyInput) avatarTransparencyInput.value = String(Math.round(avatarGhost.transparency * 100));
+  avatarGhostAmountOut.textContent = `${Math.round(avatarGhost.edgeAmount * 100)}%`;
+  avatarGhostInnerOut.textContent = `${avatarGhost.innerRadius.toFixed(3)} m`;
+  avatarGhostFeatherOut.textContent = `${avatarGhost.feather.toFixed(2)} m`;
+  avatarTransparencyOut.textContent = `${Math.round(avatarGhost.transparency * 100)}%`;
   trXOut.textContent = `${transformPreset.position.x.toFixed(2)} m`;
   trYOut.textContent = `${transformPreset.position.y.toFixed(2)} m`;
   trZOut.textContent = `${transformPreset.position.z.toFixed(2)} m`;
@@ -766,8 +796,9 @@ function applyAppearanceToPreview(): void {
   const token = ++previewApplyToken;
   const background = buildPreviewBackground();
   const lighting = { ...lightingPreset };
+  const ghost = cloneAvatarGhost(avatarGhost);
   void lab
-    .setSceneAppearance(background, lighting)
+    .setSceneAppearance(background, lighting, ghost)
     .then(() => {
       if (token !== previewApplyToken) return;
       previewError = null;
@@ -932,7 +963,10 @@ async function saveScene(): Promise<void> {
       backgroundToSave = { mode: 'studio' };
     }
 
-    const transformToSave = cloneAvatarTransform(transformPreset);
+    const transformToSave = {
+      ...cloneAvatarTransform(transformPreset),
+      ghost: cloneAvatarGhost(avatarGhost),
+    };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
       lighting: { ...lightingPreset },
@@ -955,7 +989,7 @@ async function saveScene(): Promise<void> {
     applyAppearanceToPreview();
     applyTransformToPreview();
     applyTtsToPreview();
-    setMessage(`Saved background, lighting, transform & voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}).`);
+    setMessage(`Saved background, lighting, transform, ghost effect & voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}).`);
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[editor] save failed', error);
@@ -1002,7 +1036,12 @@ async function loadScene(): Promise<void> {
       ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
       : { ...GHOST_EDGE_DEFAULTS };
     lightingPreset = normalizeLighting(row.lighting) ?? { ...LIGHT_DEFAULTS };
+    const rawTransform = row.transform && typeof row.transform === 'object'
+      ? row.transform as Record<string, unknown>
+      : null;
+    const rawGhost = rawTransform?.ghost ?? (row as unknown as Record<string, unknown>).ghost;
     transformPreset = normalizeAvatarTransform(row.transform) ?? cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
+    avatarGhost = normalizeAvatarGhost(rawGhost) ?? { ...AVATAR_GHOST_DEFAULTS };
     const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
@@ -1231,6 +1270,63 @@ function bindEvents(): void {
     applyAppearanceToPreview();
   });
 
+  avatarGhostEnabledInput.addEventListener('change', () => {
+    avatarGhost = { ...avatarGhost, enabled: avatarGhostEnabledInput.checked };
+    applyAppearanceToPreview();
+  });
+  avatarGhostAmountInput.addEventListener('input', () => {
+    avatarGhost = {
+      ...avatarGhost,
+      edgeAmount: clampNumber(
+        Number(avatarGhostAmountInput.value) / 100,
+        AVATAR_GHOST_LIMITS.edgeAmount.min,
+        AVATAR_GHOST_LIMITS.edgeAmount.max,
+        AVATAR_GHOST_DEFAULTS.edgeAmount,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  avatarGhostInnerInput.addEventListener('input', () => {
+    avatarGhost = {
+      ...avatarGhost,
+      innerRadius: clampNumber(
+        avatarGhostInnerInput.value,
+        AVATAR_GHOST_LIMITS.innerRadius.min,
+        AVATAR_GHOST_LIMITS.innerRadius.max,
+        AVATAR_GHOST_DEFAULTS.innerRadius,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  avatarGhostFeatherInput.addEventListener('input', () => {
+    avatarGhost = {
+      ...avatarGhost,
+      feather: clampNumber(
+        avatarGhostFeatherInput.value,
+        AVATAR_GHOST_LIMITS.feather.min,
+        AVATAR_GHOST_LIMITS.feather.max,
+        AVATAR_GHOST_DEFAULTS.feather,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  avatarTransparencyInput.addEventListener('input', () => {
+    avatarGhost = {
+      ...avatarGhost,
+      transparency: clampNumber(
+        Number(avatarTransparencyInput.value) / 100,
+        AVATAR_GHOST_LIMITS.transparency.min,
+        AVATAR_GHOST_LIMITS.transparency.max,
+        AVATAR_GHOST_DEFAULTS.transparency,
+      ),
+    };
+    applyAppearanceToPreview();
+  });
+  avatarGhostResetBtn.addEventListener('click', () => {
+    avatarGhost = { ...AVATAR_GHOST_DEFAULTS, enabled: true };
+    applyAppearanceToPreview();
+  });
+
   const bindTransformInput = (
     input: HTMLInputElement,
     min: number,
@@ -1324,6 +1420,7 @@ function exposeDebugApi(): void {
         rowId: row?.id ?? null,
         background: backgroundPreset,
         ghost: ghostEdges,
+        avatarGhost: cloneAvatarGhost(avatarGhost),
         lighting: lightingPreset,
         transform: cloneAvatarTransform(transformPreset),
         ttsEngine,
@@ -1341,6 +1438,7 @@ function exposeDebugApi(): void {
         previewError,
         previewBackground: lab?.getBackground?.() ?? null,
         previewLighting: lab?.getLighting?.() ?? null,
+        previewGhost: lab?.getGhost?.() ?? null,
       };
     },
   };
