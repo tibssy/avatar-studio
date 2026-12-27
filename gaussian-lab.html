@@ -54,12 +54,31 @@
         <div id="lab-stt-text" class="lab-stt-text" aria-live="polite">Press Live and speak…</div>
       </div>
 
+      <div id="lab-llm" class="lab-llm" hidden>
+        <div class="lab-llm-head">
+          <span class="lab-llm-title"><i></i> Local LLM</span>
+          <span id="lab-llm-state" class="lab-llm-state">Idle</span>
+        </div>
+        <div class="lab-llm-controls">
+          <select id="lab-llm-model" class="lab-llm-select" aria-label="Local LLM model"></select>
+          <button id="lab-llm-load-btn" class="lab-llm-btn" type="button" title="Download the selected model from Hugging Face and load it on this device">Load</button>
+        </div>
+        <div id="lab-llm-progress" class="lab-llm-progress" hidden><i id="lab-llm-progress-bar"></i></div>
+        <div id="lab-llm-status" class="lab-llm-status" role="status">Model loads from Hugging Face on first use.</div>
+        <div id="lab-llm-log" class="lab-llm-log" role="log" aria-live="polite"></div>
+        <form id="lab-llm-form" class="lab-llm-form" autocomplete="off">
+          <input id="lab-llm-input" class="lab-llm-input" type="text" maxlength="1000" placeholder="Ask the on-device model…" aria-label="Message the local LLM" disabled />
+          <button id="lab-llm-send-btn" class="lab-llm-btn lab-llm-send-btn" type="submit" disabled>Send</button>
+        </form>
+      </div>
+
       <div class="lab-dock-wrap">
         <div class="lab-dock" role="toolbar" aria-label="Avatar controls">
           <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
           <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
           <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
           <button id="lab-live-btn" class="lab-btn" type="button" aria-pressed="false" title="Listen to your microphone and show live on-device speech detection (TinyASR + Silero VAD)">Live</button>
+          <button id="lab-llm-btn" class="lab-btn" type="button" aria-pressed="false" title="Chat with the on-device local LLM (LFM3-1.7B, with LFM2.5 fallbacks; models load from Hugging Face)">Chat</button>
           <span class="lab-divider" aria-hidden="true"></span>
           <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
           <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>

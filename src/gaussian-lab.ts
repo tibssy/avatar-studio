@@ -73,6 +73,18 @@ import {
 } from './avatarGhost';
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
 import { tinyAsrLanguageName } from './lib/tinyasr/protocol';
+import { LocalLlmClient } from './lib/llm/llmClient';
+import {
+  DEFAULT_LLM_MODEL_ID,
+  LLM_MODELS,
+  createEmptyLlmState,
+  formatLlmDownloadSize,
+  getLlmModel,
+  isLlmModelId,
+  type LlmBackendRequest,
+  type LlmModelId,
+  type LlmState,
+} from './lib/llm/protocol';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -436,11 +448,23 @@ const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
 const liveBtn = need<HTMLButtonElement>('lab-live-btn');
+const llmBtn = need<HTMLButtonElement>('lab-llm-btn');
 const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
 const sttPanel = need<HTMLDivElement>('lab-stt');
 const sttLangEl = need<HTMLSpanElement>('lab-stt-lang');
 const sttStateEl = need<HTMLSpanElement>('lab-stt-state');
 const sttTextEl = need<HTMLDivElement>('lab-stt-text');
+const llmPanel = need<HTMLDivElement>('lab-llm');
+const llmStateEl = need<HTMLSpanElement>('lab-llm-state');
+const llmModelSelect = need<HTMLSelectElement>('lab-llm-model');
+const llmLoadBtn = need<HTMLButtonElement>('lab-llm-load-btn');
+const llmProgressEl = need<HTMLDivElement>('lab-llm-progress');
+const llmProgressBar = need<HTMLElement>('lab-llm-progress-bar');
+const llmStatusEl = need<HTMLDivElement>('lab-llm-status');
+const llmLogEl = need<HTMLDivElement>('lab-llm-log');
+const llmForm = need<HTMLFormElement>('lab-llm-form');
+const llmInput = need<HTMLInputElement>('lab-llm-input');
+const llmSendBtn = need<HTMLButtonElement>('lab-llm-send-btn');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
@@ -544,6 +568,21 @@ const TINYASR_MODEL_BASE_RAW =
 const TINYASR_MODEL_BASE = /^https?:\/\//i.test(TINYASR_MODEL_BASE_RAW)
   ? TINYASR_MODEL_BASE_RAW
   : new URL(TINYASR_MODEL_BASE_RAW, window.location.href).href;
+const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest => {
+  const normalized = (value ?? '').trim().toLowerCase();
+  return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
+};
+const LLM_BACKEND: LlmBackendRequest = parseLlmBackend(
+  params.get('llmBackend') ?? (import.meta.env.VITE_LLM_BACKEND as string | undefined),
+);
+const LLM_MODEL_RAW = (params.get('llmModel') ?? (import.meta.env.VITE_LLM_MODEL as string | undefined) ?? '').trim();
+const LLM_MODEL_OVERRIDE: LlmModelId | undefined = isLlmModelId(LLM_MODEL_RAW) ? LLM_MODEL_RAW : undefined;
+const LLM_MODEL_HOST = (
+  params.get('llmHost') ??
+  (import.meta.env.VITE_LLM_MODEL_HOST as string | undefined) ??
+  ''
+).trim();
+const LLM_ASSET_BASE = new URL(`${import.meta.env.BASE_URL}llm/`, window.location.href).href;
 if (EMBEDDED) root.classList.add('is-embedded');
 let avatarManifest: AvatarManifest = FALLBACK_MANIFEST;
 let avatarId = FALLBACK_MANIFEST.default;
@@ -799,6 +838,10 @@ let sttState: TinyAsrState = {
   languageP: 0,
   detectingLanguage: false,
 };
+
+let llmClient: LocalLlmClient | null = null;
+let llmVisible = false;
+let llmState: LlmState = createEmptyLlmState(LLM_MODEL_OVERRIDE ?? DEFAULT_LLM_MODEL_ID);
 
 let backgroundMode: BackgroundMode = 'studio';
 let backgroundTab: BackgroundMode = 'studio';
@@ -2409,12 +2452,131 @@ function stopLiveStt(): void {
   renderSttUi();
 }
 
+function populateLlmModels(): void {
+  llmModelSelect.textContent = '';
+  for (const spec of LLM_MODELS) {
+    const option = document.createElement('option');
+    option.value = spec.id;
+    option.textContent = `${spec.label} · ~${formatLlmDownloadSize(spec, 'webgpu')}`;
+    option.title = `${spec.summary} — ${spec.note}`;
+    llmModelSelect.append(option);
+  }
+}
+
+function renderLlmMessages(): void {
+  const messages = llmState.messages;
+  if (!messages.length) {
+    const empty = document.createElement('div');
+    empty.className = 'lab-llm-empty';
+    empty.textContent = llmState.loaded
+      ? `Loaded ${getLlmModel(llmState.activeModelId ?? '')?.label ?? 'local model'} on-device from Hugging Face. Ask something short.`
+      : 'Choose a model and click Load. Weights download from Hugging Face on first use and stay cached in this browser.';
+    llmLogEl.replaceChildren(empty);
+    return;
+  }
+  const nodes: HTMLElement[] = [];
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    const el = document.createElement('div');
+    el.className = `lab-llm-msg is-${message.role}`;
+    el.textContent =
+      message.content ||
+      (message.role === 'assistant' && llmState.generating && i === messages.length - 1 ? '…' : '');
+    nodes.push(el);
+  }
+  llmLogEl.replaceChildren(...nodes);
+  llmLogEl.scrollTop = llmLogEl.scrollHeight;
+}
+
+function renderLlmUi(): void {
+  llmPanel.hidden = !llmVisible;
+  updateToggle(llmBtn, llmVisible);
+  if (!llmVisible) return;
+  if (llmModelSelect.value !== llmState.modelId) llmModelSelect.value = llmState.modelId;
+  llmModelSelect.disabled = llmState.loading || llmState.loaded || llmState.generating;
+  llmLoadBtn.disabled = llmState.generating;
+  llmLoadBtn.textContent = llmState.loading ? 'Cancel' : llmState.loaded ? 'Unload' : 'Load';
+  llmLoadBtn.classList.toggle('is-on', llmState.loading || llmState.loaded);
+  llmLoadBtn.title = llmState.loading
+    ? 'Cancel model download/load'
+    : llmState.loaded
+      ? 'Unload the local model from memory'
+      : 'Download the selected model from Hugging Face and load it on this device';
+  llmInput.disabled = !llmState.loaded || llmState.generating;
+  llmSendBtn.disabled = !llmState.loaded || llmState.generating;
+  llmPanel.classList.toggle('is-active', llmState.loading || llmState.generating);
+  llmPanel.classList.toggle('is-loaded', llmState.loaded);
+  llmPanel.classList.toggle('is-error', Boolean(llmState.error));
+  llmStateEl.textContent = llmState.error
+    ? 'Error'
+    : llmState.loading
+      ? 'Loading…'
+      : llmState.generating
+        ? 'Generating…'
+        : llmState.loaded
+          ? llmState.backend === 'webgpu'
+            ? 'WebGPU'
+            : 'WASM'
+          : 'Idle';
+  llmStatusEl.textContent = llmState.status || 'Model loads from Hugging Face on first use.';
+  llmStatusEl.classList.toggle('is-error', Boolean(llmState.error));
+  llmProgressEl.hidden = !llmState.loading;
+  llmProgressBar.style.width = `${Math.round(Math.max(0, Math.min(1, llmState.progress)) * 100)}%`;
+  renderLlmMessages();
+}
+
+function getLlmClient(): LocalLlmClient {
+  if (!llmClient) {
+    llmClient = new LocalLlmClient({
+      assetBase: LLM_ASSET_BASE,
+      remoteHost: LLM_MODEL_HOST || undefined,
+      modelId: LLM_MODEL_OVERRIDE,
+      backend: LLM_BACKEND,
+      onUpdate: (state) => {
+        llmState = state;
+        renderLlmUi();
+      },
+    });
+    llmState = llmClient.getState();
+  }
+  return llmClient;
+}
+
+function setLlmPanelVisible(visible: boolean): void {
+  if (EMBEDDED) return;
+  llmVisible = visible;
+  if (visible) getLlmClient();
+  renderLlmUi();
+}
+
 function bindControls(): void {
   liveBtn.addEventListener('click', () => {
     const client = getSttClient();
     const state = client.getState();
     if (state.active || state.loading) stopLiveStt();
     else startLiveStt();
+  });
+  llmBtn.addEventListener('click', () => setLlmPanelVisible(!llmVisible));
+  llmModelSelect.addEventListener('change', () => {
+    getLlmClient().setModel(llmModelSelect.value);
+  });
+  llmLoadBtn.addEventListener('click', () => {
+    const client = getLlmClient();
+    const state = client.getState();
+    if (state.loading || state.loaded) {
+      client.unload();
+    } else {
+      void client.load().catch(() => {});
+    }
+  });
+  llmForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const client = getLlmClient();
+    const state = client.getState();
+    const text = llmInput.value.trim();
+    if (!text || !state.loaded || state.generating) return;
+    llmInput.value = '';
+    void client.generate(text).catch(() => {});
   });
   idleBtn.addEventListener('click', () => {
     idleMotion = !idleMotion;
@@ -2483,6 +2645,8 @@ async function cleanup(): Promise<void> {
   stopTtsSpeech();
   sttClient?.dispose();
   sttClient = null;
+  llmClient?.dispose();
+  llmClient = null;
   disposeMediaPipePlayer();
   pocketWebGpuPlayer.dispose();
   stopCamera();
@@ -2672,6 +2836,24 @@ async function loadAvatar(): Promise<void> {
       getSttState: () => ({ ...sttState, ...(sttClient?.getState() ?? {}) }),
       startLiveStt,
       stopLiveStt,
+      getLlmState: () => ({ ...llmState, ...(llmClient?.getState() ?? {}) }),
+      openLlmPanel: () => setLlmPanelVisible(true),
+      closeLlmPanel: () => setLlmPanelVisible(false),
+      loadLlmModel: async (modelId: unknown) => {
+        const client = getLlmClient();
+        if (typeof modelId === 'string' && isLlmModelId(modelId)) client.setModel(modelId);
+        await client.load();
+        return client.getState();
+      },
+      unloadLlmModel: () => {
+        llmClient?.unload();
+        renderLlmUi();
+      },
+      sendLlmMessage: (text: unknown) => getLlmClient().generate(String(text ?? '')),
+      clearLlmMessages: () => {
+        llmClient?.clearMessages();
+        renderLlmUi();
+      },
       getRenderStats,
       setTargetFps: (fps: unknown) => {
         const numeric = Number(fps);
@@ -2883,8 +3065,10 @@ async function loadAvatar(): Promise<void> {
   }
 }
 
+populateLlmModels();
 bindControls();
 renderSttUi();
+renderLlmUi();
 window.addEventListener('pagehide', () => {
   void cleanup();
 });

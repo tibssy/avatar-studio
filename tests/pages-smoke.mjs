@@ -10,6 +10,7 @@ import { startLocalSttModelServer } from './stt-model-server.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
+await import('../scripts/copy-llm-assets.mjs');
 
 const BASE = '/avatar-studio/';
 process.env.PAGES_BASE = BASE;
@@ -152,7 +153,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md', 'llm/ort-wasm-simd-threaded.asyncify.wasm', 'llm/ort-wasm-simd-threaded.asyncify.mjs']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -321,6 +322,10 @@ try {
     `PocketTTS cloned voices from manifest were not normalized: ${JSON.stringify(info.pocketVoices)}`,
   );
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
+  assert(
+    (await page.locator('#lab-llm-btn').innerText()).trim() === 'Chat' && await page.locator('#lab-llm').isHidden(),
+    'Pages lab should include the local LLM Chat button and a hidden chat panel.',
+  );
   const sceneControlIds = await page.evaluate(() =>
     ['lab-bg-btn', 'lab-bg-panel', 'lab-bg-file', 'lab-light-btn', 'lab-light-panel'].filter(
       (id) => document.getElementById(id) !== null,
@@ -341,6 +346,10 @@ try {
     'Notices page missing TinyASR/Silero VAD licence information.',
   );
   assert(noticesHtml.includes('tinyasr/SOURCE.md'), 'Notices page missing TinyASR corresponding-source link.');
+  assert(
+    noticesHtml.includes('LFM Open License v1.0') && noticesHtml.includes('LFM3-1.7B-ONNX') && noticesHtml.includes('@huggingface/transformers'),
+    'Notices page missing local LLM / Liquid AI license information.',
+  );
   const licenseHtml = await page.request.get(`${origin}${BASE}LICENSE`);
   assert(licenseHtml.ok(), `LICENSE HTTP ${licenseHtml.status()}`);
   const licenseText = await licenseHtml.text();

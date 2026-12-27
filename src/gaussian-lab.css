@@ -416,6 +416,227 @@ button {
   color: var(--danger);
 }
 
+/* ------------------------------------------------------------------ local LLM */
+
+.lab-llm {
+  position: absolute;
+  top: 88px;
+  right: 22px;
+  z-index: 9;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: min(390px, calc(100vw - 44px));
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--panel);
+  box-shadow: 0 18px 45px rgba(0, 0, 0, 0.32);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+
+.lab-llm[hidden] {
+  display: none;
+}
+
+.lab-preview:not([hidden]) ~ .lab-llm {
+  top: 252px;
+}
+
+.lab-llm-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 0.68rem;
+}
+
+.lab-llm-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #dbe7f5;
+  font-weight: 620;
+}
+
+.lab-llm-title i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--muted);
+}
+
+.lab-llm.is-active .lab-llm-title i {
+  background: #fb7185;
+  box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.16);
+  animation: lab-stt-pulse 1.4s ease-in-out infinite;
+}
+
+.lab-llm.is-loaded:not(.is-active) .lab-llm-title i {
+  background: var(--accent);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.lab-llm-state {
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lab-llm-controls,
+.lab-llm-form {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.lab-llm-select,
+.lab-llm-input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(7, 12, 21, 0.65);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.74rem;
+}
+
+.lab-llm-select:disabled,
+.lab-llm-input:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.lab-llm-select option {
+  background: #0b1220;
+  color: var(--text);
+}
+
+.lab-llm-input {
+  height: 32px;
+}
+
+.lab-llm-input::placeholder {
+  color: #71839b;
+}
+
+.lab-llm-input:focus,
+.lab-llm-select:focus {
+  outline: 2px solid rgba(94, 234, 212, 0.4);
+  outline-offset: 1px;
+}
+
+.lab-llm-btn {
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.1);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 620;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.lab-llm-btn:hover:not(:disabled) {
+  background: rgba(148, 163, 184, 0.18);
+}
+
+.lab-llm-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.lab-llm-btn.is-on {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(251, 113, 133, 0.12);
+  color: #fecdd3;
+}
+
+.lab-llm-send-btn {
+  height: 32px;
+}
+
+.lab-llm-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+}
+
+.lab-llm-progress[hidden] {
+  display: none;
+}
+
+.lab-llm-progress i {
+  display: block;
+  width: 0;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 0.15s ease;
+}
+
+.lab-llm-status {
+  min-height: 15px;
+  color: var(--muted);
+  font-size: 0.68rem;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.lab-llm-status.is-error {
+  color: var(--danger);
+}
+
+.lab-llm-log {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 72px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.lab-llm-empty {
+  color: var(--muted);
+  font-size: 0.72rem;
+  line-height: 1.4;
+}
+
+.lab-llm-msg {
+  max-width: 92%;
+  padding: 6px 9px;
+  border-radius: 10px;
+  font-size: 0.76rem;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.lab-llm-msg.is-user {
+  align-self: flex-end;
+  border: 1px solid rgba(94, 234, 212, 0.22);
+  background: rgba(94, 234, 212, 0.14);
+  color: #e6fbf7;
+}
+
+.lab-llm-msg.is-assistant {
+  align-self: flex-start;
+  border: 1px solid var(--line);
+  background: rgba(148, 163, 184, 0.09);
+  color: #dbe7f5;
+}
+
 /* ------------------------------------------------------------------- dock */
 
 .lab-dock-wrap {
@@ -644,6 +865,21 @@ button {
     top: 150px;
     left: 12px;
     width: min(260px, calc(100vw - 148px));
+  }
+
+  .lab-llm {
+    top: 252px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+  }
+
+  .lab-preview:not([hidden]) ~ .lab-llm {
+    top: 300px;
+  }
+
+  .lab-llm-log {
+    max-height: 120px;
   }
 
   .lab-dock-wrap {
@@ -1054,6 +1290,7 @@ button {
 #lab-root.is-embedded .lab-footer,
 #lab-root.is-embedded .lab-preview,
 #lab-root.is-embedded .lab-stt,
+#lab-root.is-embedded .lab-llm,
 #lab-root.is-embedded #lab-watermark {
   display: none !important;
 }

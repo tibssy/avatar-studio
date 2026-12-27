@@ -6,13 +6,14 @@
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
 ZIP, 52 ARKit blendshapes, live camera **face-position following** (Track face: eyes + slight head
 movement, with Recenter) and **facial-expression copying** (Copy face emotion), manual
-idle/smile/talk/blink controls, an optional **Live** on-device microphone speech-detection toggle (TinyASR + Silero VAD + tinylid auto language detection/correction; local-only, not wired to replies yet), head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
+idle/smile/talk/blink controls, an optional **Live** on-device microphone speech-detection toggle (TinyASR + Silero VAD + tinylid auto language detection/correction), an optional **Chat** on-device local LLM panel (Liquid AI LFM3-1.7B with LFM2.5 fallbacks, loaded from Hugging Face via WebGPU/WASM), head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
 
-The browser runtime is fully static: no backend, no CDN, no uploads. Avatar creation happens
-offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
+The browser runtime is fully static: no backend, no uploads and no CDN-hosted runtime. Optional
+on-device models are downloaded on demand from Hugging Face / the public `tts-models` Supabase
+bucket and cached by the browser. Avatar creation happens offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
 quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
 > **Research demo — non-commercial use only.** The demo uses LAM-20K (CC BY-NC 4.0) and a
@@ -71,7 +72,7 @@ either is turned on and stops when both are off:
 The lab dock includes a **Live** button that requests microphone access and starts on-device
 streaming speech recognition with automatic spoken-language detection. This iteration displays the
 detection state (**Listening…** / **Speech detected**), language badge and live transcript; it is
-not connected to the avatar mouth, TTS or any reply pipeline.
+not connected to the avatar mouth, TTS or the local LLM chat yet.
 
 - **Runtime:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first and
   standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
@@ -97,6 +98,33 @@ not connected to the avatar mouth, TTS or any reply pipeline.
   bucket's `tinyasr/` folder).
 - **License:** TinyASR, tinylid and the model files are **GPL-3.0-or-later**; see
   `public/tinyasr/LICENSE`, `public/tinyasr/SOURCE.md` and [Licensing](#licensing).
+
+## Local LLM chat (on-device, Hugging Face)
+
+The lab dock includes a **Chat** button for a minimal local LLM test panel. Models are hosted on
+Hugging Face and loaded on demand into the browser by Transformers.js; nothing is sent to a server
+and no weights are committed to this repository. The chat is not yet wired to microphone replies or
+the avatar's TTS voice.
+
+- **Models (Liquid AI LFM, official ONNX exports):**
+  - **LFM3-1.7B** (`LiquidAI/LFM3-1.7B-ONNX`) — primary, ~1.4 GB q4f16 on WebGPU (or q4 fallback on adapters without `shader-f16`). Recommended on a 4 GB GPU.
+  - **LFM2.5-1.2B** (`LiquidAI/LFM2.5-1.2B-Instruct-ONNX`) — medium fallback, ~855 MB q4 on WebGPU.
+  - **LFM2.5-350M** (`LiquidAI/LFM2.5-350M-ONNX`) — light fallback, ~300 MB q4 on WebGPU or ~490 MB `q4f32` on CPU/WASM. Selected automatically when hardware WebGPU is unavailable.
+- **Runtime:** `@huggingface/transformers` 4.3.2 runs in a module Worker
+  (`src/lib/llm/llmWorker.ts`); `src/lib/llm/llmClient.ts` owns model loading, progress, chat history
+  and streaming tokens. ONNX Runtime Web's WASM runtime is synced into gitignored `public/llm/` by
+  `scripts/copy-llm-assets.mjs` so no CDN runtime is required. Models are cached in the browser's
+  Cache API; first load downloads the selected model from Hugging Face (`llmHost` / `VITE_LLM_MODEL_HOST`
+  can override the Hub URL).
+- **Fallback behavior:** WebGPU is detected at startup. LFM3-1.7B and LFM2.5-1.2B require WebGPU
+  (their WebGPU exports are used); LFM2.5-350M also has a CPU/WASM-friendly `q4f32` export and is
+  used automatically when WebGPU is unavailable. `?llmModel=lfm3-1.7b|lfm2.5-1.2b|lfm2.5-350m`,
+  `?llmBackend=auto|webgpu|wasm` and `?llmHost=` are available for testing; `?llmBackend=webgpu`
+  accepts software WebGPU adapters for local experiments.
+- **License:** LFM models are under the **LFM Open License v1.0** (separate from the project's
+  GPL-3.0-or-later; free under $10M annual revenue, commercial licence required above that). Model
+  weights are fetched from Hugging Face at runtime, not redistributed in this repository. The
+  Transformers.js/ONNX runtime and model details are in `THIRD_PARTY_NOTICES.md` and `notices.html`.
 
 ## Voice (TTS)
 
@@ -281,14 +309,15 @@ Build, stage the Pages artifact and run smoke tests:
 
 ```bash
 pnpm build          # production build into dist/ (public app + Studio pages)
-pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~73 MB)
+pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~125 MB)
 pnpm test           # public app + Pages + editor smoke tests (headless Chromium)
 ```
 
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
 expressions, live on-device speech detection with a synthetic fake microphone (TinyASR + required
 Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
-models are absent), head-turn drag
+models are absent), the local LLM Chat panel with a deterministic mock worker (WebGPU primary
+selection, load/progress, streaming reply, unload), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
 emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
@@ -311,8 +340,8 @@ The repo includes `.github/workflows/deploy-pages.yml`:
 
 The staged artifact contains no personal avatars, no source photos, no model weights, no ffmpeg,
 and no old mesh POC. It includes MediaPipe WASM/model, TinyASR WASM runtime (`tinyasr/` with its
-GPL license), fonts, one avatar ZIP, `notices.html`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and
-`.nojekyll` (~73 MB total).
+GPL license), ONNX Runtime Web for Transformers.js (`llm/`), fonts, one avatar ZIP, `notices.html`,
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `.nojekyll` (~125 MB total).
 
 Local Pages simulation:
 
@@ -355,6 +384,7 @@ public/
   avatars/elf-me-01-refined.zip default avatar bundle
   models/                      MediaPipe face_landmarker.task + canonical mesh
   mediapipe/wasm/              synced from @mediapipe/tasks-vision (gitignored)
+  llm/                         ONNX Runtime Web WASM runtime for Transformers.js (build-generated, gitignored)
   tinyasr/                     TinyASR WASM runtime + GPL license + corresponding-source/build info (models fetched at runtime)
   notices.html                 deployed licensing/disclosure page
 src/
@@ -376,11 +406,13 @@ src/
   lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
   lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
+  lib/llm/                     local LLM client + Transformers.js worker (LFM3-1.7B / LFM2.5 models from Hugging Face)
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
   avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM/UIKA builds)
   copy-mediapipe-assets.mjs    asset sync for dev/build
+  copy-llm-assets.mjs          syncs ONNX Runtime Web WASM for Transformers.js into gitignored public/llm/
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
   export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
@@ -427,10 +459,18 @@ THIRD_PARTY_NOTICES.md
   [aigc3d/LAM_WebRender](https://github.com/aigc3d/LAM_WebRender),
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
-  (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), Inter/JetBrains Mono fonts (OFL 1.1).
-  These are compatible with GPL-3.0-or-later and remain under their own licenses. Local TTS model
-  bundles are downloaded under their own licences (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0;
-  see the upstream model cards) and are gitignored, not committed.
+  (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), `@huggingface/transformers` (Apache-2.0),
+  Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
+  their own licenses. Local TTS model bundles are downloaded under their own licences
+  (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0; see the upstream model cards) and are gitignored,
+  not committed.
+- **Local LLM models (Chat):** Liquid AI **LFM3-1.7B**, **LFM2.5-1.2B** and **LFM2.5-350M** ONNX
+  exports are downloaded from their official Hugging Face repositories on demand and are not
+  committed or redistributed by this repository. They are licensed under the **LFM Open License
+  v1.0** (free to use for research and by organizations under $10M annual revenue; a separate
+  commercial license is required above that; include the LFM license/attribution if redistributing
+  model files). They are not covered by the project's GPL-3.0-or-later license. Transformers.js and
+  ONNX Runtime Web are Apache-2.0 / MIT.
 - **TinyASR (Live speech detection):** runtime, tinylid language detector and speech/punctuation
   models are **GPL-3.0-or-later**, matching the project license (`public/tinyasr/LICENSE`).
   Corresponding source, exact upstream commit, build steps and model checksums are documented in

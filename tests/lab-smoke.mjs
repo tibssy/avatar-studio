@@ -14,6 +14,7 @@ process.env.VITE_SUPABASE_URL = '';
 process.env.VITE_SUPABASE_ANON_KEY = '';
 delete process.env.VITE_TINYASR_MODEL_BASE;
 await import('../scripts/copy-mediapipe-assets.mjs');
+await import('../scripts/copy-llm-assets.mjs');
 
 const artifactsDir = resolve(root, 'test-artifacts');
 mkdirSync(artifactsDir, { recursive: true });
@@ -81,6 +82,42 @@ function makeFakeCameraVideo() {
   } catch {
     return null;
   }
+}
+
+function installFakeLlmWorker() {
+  class FakeWorker {
+    constructor(url) {
+      this.url = String(url);
+      this.onmessage = null;
+      this.onerror = null;
+      this.modelId = '';
+      this.terminated = false;
+    }
+    emit(data) {
+      if (!this.terminated) this.onmessage?.({ data });
+    }
+    postMessage(message) {
+      if (this.terminated || !message) return;
+      if (message.type === 'init') {
+        this.modelId = message.modelId;
+        setTimeout(() => this.emit({ type: 'progress', phase: 'download', loaded: 50, total: 100 }), 10);
+        setTimeout(() => this.emit({ type: 'ready', modelId: message.modelId, backend: message.device }), 1200);
+      } else if (message.type === 'generate') {
+        const lastUser =
+          [...(message.messages || [])].reverse().find((item) => item.role === 'user')?.content ?? '';
+        const reply = `Mock ${this.modelId}: ${lastUser}`;
+        this.emit({ type: 'delta', id: message.id, text: 'Mock ' });
+        setTimeout(() => {
+          this.emit({ type: 'delta', id: message.id, text: `${this.modelId}: ${lastUser}` });
+          this.emit({ type: 'result', id: message.id, text: reply, tokens: 4, ms: 10 });
+        }, 30);
+      }
+    }
+    terminate() {
+      this.terminated = true;
+    }
+  }
+  Object.defineProperty(window, 'Worker', { configurable: true, writable: true, value: FakeWorker });
 }
 
 let previewServer;
@@ -417,6 +454,205 @@ try {
   } else {
     console.warn('[lab-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
   }
+
+  // 1d. Local LLM chat: deterministic mock worker for the panel, model
+  // selection, progress, streaming reply and unload; WebGPU primary and
+  // WASM/no-WebGPU fallback paths.
+  // Primary WebGPU path (mock hardware adapter + mock worker).
+  const llmWebGpuContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    locale: 'en-US',
+  });
+  await llmWebGpuContext.addInitScript(() => {
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        requestAdapter: async () => ({
+          info: { isFallbackAdapter: false },
+          features: { has: (name) => name === 'shader-f16' },
+        }),
+      },
+    });
+  });
+  const llmWebGpuPage = await llmWebGpuContext.newPage();
+  llmWebGpuPage.on('pageerror', (error) => pageErrors.push(`[llm-webgpu] ${error.message}`));
+  llmWebGpuPage.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`[llm-webgpu] ${message.text()}`);
+  });
+  llmWebGpuPage.on('requestfailed', (request) =>
+    failedRequests.push(`[llm-webgpu] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+  );
+  await llmWebGpuPage.goto(`${baseUrl}/gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+  await llmWebGpuPage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  await llmWebGpuPage.evaluate(installFakeLlmWorker);
+  assert(await llmWebGpuPage.locator('#lab-llm').isHidden(), 'Local LLM panel should start hidden.');
+  assert((await llmWebGpuPage.locator('#lab-llm-btn').innerText()).trim() === 'Chat', 'Local LLM button label mismatch.');
+  await llmWebGpuPage.click('#lab-llm-btn');
+  await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().hasWebGpu === true);
+  const llmOptions = await llmWebGpuPage.locator('#lab-llm-model option').evaluateAll((options) =>
+    options.map((option) => ({ value: option.value, label: option.textContent?.trim() ?? '' })),
+  );
+  assert(
+    llmOptions.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      llmOptions[0].label.includes('LFM3-1.7B') &&
+      llmOptions[1].label.includes('LFM2.5-1.2B') &&
+      llmOptions[2].label.includes('LFM2.5-350M'),
+    `Local LLM model options mismatch: ${JSON.stringify(llmOptions)}`,
+  );
+  const llmInitial = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    selected: document.getElementById('lab-llm-model')?.value,
+    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
+    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
+    sendDisabled: document.getElementById('lab-llm-send-btn')?.disabled,
+    panelVisible: !document.getElementById('lab-llm')?.hidden,
+    pressed: document.getElementById('lab-llm-btn')?.getAttribute('aria-pressed'),
+  }));
+  assert(
+    llmInitial.panelVisible && llmInitial.pressed === 'true' &&
+      llmInitial.state.modelId === 'lfm3-1.7b' && llmInitial.selected === 'lfm3-1.7b' &&
+      llmInitial.loadText === 'Load' && llmInitial.inputDisabled === true && llmInitial.sendDisabled === true,
+    `Local LLM initial WebGPU state mismatch: ${JSON.stringify(llmInitial)}`,
+  );
+  await llmWebGpuPage.click('#lab-llm-load-btn');
+  await llmWebGpuPage.waitForFunction(
+    () => /Downloading LFM3-1\.7B.*50%/.test(document.getElementById('lab-llm-status')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  const llmProgress = await llmWebGpuPage.evaluate(() => ({
+    status: document.getElementById('lab-llm-status')?.textContent ?? '',
+    width: document.getElementById('lab-llm-progress-bar')?.style.width ?? '',
+    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
+    state: window.__gaussianLab.getLlmState(),
+  }));
+  assert(
+    llmProgress.state.loading && llmProgress.status.includes('Downloading LFM3-1.7B') &&
+      llmProgress.width === '50%' && llmProgress.loadText === 'Cancel',
+    `Local LLM loading/progress state mismatch: ${JSON.stringify(llmProgress)}`,
+  );
+  await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === true);
+  const llmLoaded = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    status: document.getElementById('lab-llm-status')?.textContent ?? '',
+    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
+    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
+    sendDisabled: document.getElementById('lab-llm-send-btn')?.disabled,
+    log: document.getElementById('lab-llm-log')?.textContent ?? '',
+  }));
+  assert(
+    llmLoaded.state.loaded && llmLoaded.state.backend === 'webgpu' &&
+      llmLoaded.state.activeModelId === 'lfm3-1.7b' &&
+      llmLoaded.status.includes('Ready') && llmLoaded.loadText === 'Unload' &&
+      llmLoaded.inputDisabled === false && llmLoaded.sendDisabled === false &&
+      llmLoaded.log.includes('LFM3-1.7B'),
+    `Local LLM loaded state mismatch: ${JSON.stringify(llmLoaded)}`,
+  );
+  await llmWebGpuPage.fill('#lab-llm-input', 'Hello test');
+  await llmWebGpuPage.click('#lab-llm-send-btn');
+  await llmWebGpuPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) => message.role === 'assistant' && message.content.includes('Mock lfm3-1.7b: Hello test'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const llmReply = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    messages: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => ({
+      className: el.className,
+      text: el.textContent ?? '',
+    })),
+  }));
+  assert(
+    llmReply.state.messages.length === 2 &&
+      llmReply.state.messages[0].role === 'user' && llmReply.state.messages[0].content === 'Hello test' &&
+      llmReply.state.messages[1].role === 'assistant' &&
+      llmReply.state.messages[1].content === 'Mock lfm3-1.7b: Hello test' &&
+      !llmReply.state.generating &&
+      llmReply.messages.length === 2 &&
+      llmReply.messages[1].className.includes('is-assistant'),
+    `Local LLM streaming reply mismatch: ${JSON.stringify(llmReply)}`,
+  );
+  await llmWebGpuPage.screenshot({ path: join(artifactsDir, 'lab-llm.png') });
+  await llmWebGpuPage.click('#lab-llm-load-btn');
+  await llmWebGpuPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === false);
+  const llmUnloaded = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    loadText: document.getElementById('lab-llm-load-btn')?.textContent?.trim(),
+    inputDisabled: document.getElementById('lab-llm-input')?.disabled,
+    selectDisabled: document.getElementById('lab-llm-model')?.disabled,
+  }));
+  assert(
+    !llmUnloaded.state.loaded && llmUnloaded.loadText === 'Load' &&
+      llmUnloaded.inputDisabled === true && llmUnloaded.selectDisabled === false,
+    `Local LLM unload state mismatch: ${JSON.stringify(llmUnloaded)}`,
+  );
+  await llmWebGpuContext.close();
+
+  // No-WebGPU fallback path: default model becomes LFM2.5-350M on WASM and
+  // also loads/replies through the mock worker.
+  const llmWasmContext = await browser.newContext({
+    viewport: { width: 1280, height: 800 },
+    locale: 'en-US',
+  });
+  const llmWasmPage = await llmWasmContext.newPage();
+  llmWasmPage.on('pageerror', (error) => pageErrors.push(`[llm-wasm] ${error.message}`));
+  llmWasmPage.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`[llm-wasm] ${message.text()}`);
+  });
+  llmWasmPage.on('requestfailed', (request) =>
+    failedRequests.push(`[llm-wasm] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+  );
+  await llmWasmPage.goto(`${baseUrl}/gaussian-lab.html?llmBackend=wasm`, { waitUntil: 'domcontentloaded' });
+  await llmWasmPage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  await llmWasmPage.evaluate(installFakeLlmWorker);
+  await llmWasmPage.click('#lab-llm-btn');
+  await llmWasmPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().hasWebGpu === false);
+  const llmFallback = await llmWasmPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    selected: document.getElementById('lab-llm-model')?.value,
+    status: document.getElementById('lab-llm-status')?.textContent ?? '',
+  }));
+  assert(
+    llmFallback.state.modelId === 'lfm2.5-350m' && llmFallback.selected === 'lfm2.5-350m' &&
+      /Model loads from Hugging Face/.test(llmFallback.status),
+    `No-WebGPU local LLM fallback selection mismatch: ${JSON.stringify(llmFallback)}`,
+  );
+  await llmWasmPage.click('#lab-llm-load-btn');
+  await llmWasmPage.waitForFunction(() => window.__gaussianLab?.getLlmState?.().loaded === true);
+  const llmFallbackLoaded = await llmWasmPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    status: document.getElementById('lab-llm-status')?.textContent ?? '',
+  }));
+  assert(
+    llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
+      llmFallbackLoaded.state.backend === 'wasm' &&
+      llmFallbackLoaded.status.includes('LFM2.5-350M') && llmFallbackLoaded.status.includes('WASM'),
+    `No-WebGPU local LLM fallback load mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
+  );
+  await llmWasmPage.fill('#lab-llm-input', 'Fallback');
+  await llmWasmPage.click('#lab-llm-send-btn');
+  await llmWasmPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) => message.role === 'assistant' && message.content.includes('Mock lfm2.5-350m: Fallback'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  await llmWasmPage.screenshot({ path: join(artifactsDir, 'lab-llm-fallback.png') });
+  await llmWasmContext.close();
+  console.log('[lab-smoke] local LLM panel works with mocked WebGPU and WASM fallback workers.');
 
   // 2. Smile button drives real ARKit smile blendshapes.
   await page.click('#lab-smile-btn');
@@ -862,7 +1098,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection + auto language correction, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection + auto language correction, local LLM chat mock, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {
