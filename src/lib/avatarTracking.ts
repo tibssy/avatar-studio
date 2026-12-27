@@ -8,6 +8,14 @@ export interface AvatarFaceEngine {
   delegate: FaceDelegate;
 }
 
+export type FaceDelegatePreference = 'auto' | 'GPU' | 'CPU';
+
+export interface AvatarFaceEngineOptions {
+  preferred?: FaceDelegatePreference;
+  /** Retry only this delegate (used by the runtime GPU -> CPU fallback). */
+  only?: FaceDelegate;
+}
+
 export interface FaceLandmark {
   x: number;
   y: number;
@@ -52,11 +60,33 @@ const basePath = import.meta.env.BASE_URL.endsWith('/')
   : `${import.meta.env.BASE_URL}/`;
 const withBase = (path: string): string => `${basePath}${path.replace(/^\//, '')}`;
 
-export async function createAvatarFaceEngine(): Promise<AvatarFaceEngine> {
+function isAndroidDevice(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  const platform =
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform || '';
+  return /Android/i.test(ua) || /Android/i.test(platform);
+}
+
+export async function createAvatarFaceEngine(
+  options: AvatarFaceEngineOptions = {},
+): Promise<AvatarFaceEngine> {
   const fileset = await FilesetResolver.forVisionTasks(withBase('mediapipe/wasm'));
   const failures: string[] = [];
+  let order: FaceDelegate[];
+  if (options.only) {
+    order = [options.only];
+  } else {
+    const preferred = options.preferred ?? 'auto';
+    if (preferred === 'GPU') order = ['GPU', 'CPU'];
+    else if (preferred === 'CPU') order = ['CPU', 'GPU'];
+    // Android Chrome's MediaPipe GPU delegate can initialize but then fail
+    // during inference or lose its WebGL context. CPU is slower but reliable
+    // on phones; desktop keeps the GPU-first path.
+    else order = isAndroidDevice() ? ['CPU', 'GPU'] : ['GPU', 'CPU'];
+  }
 
-  for (const delegate of ['GPU', 'CPU'] as const) {
+  for (const delegate of order) {
     try {
       const landmarker = await FaceLandmarker.createFromOptions(fileset, {
         baseOptions: {

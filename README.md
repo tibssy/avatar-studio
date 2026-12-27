@@ -62,7 +62,9 @@ either is turned on and stops when both are off:
   turns/tilts (facial transformation matrix), and eyeball movement (`eyeLook*` channels) onto the
   avatar. Expressions are calibrated against a neutral face captured when it is switched on; Track
   face is not required, and manual **Smile**, **Talk**, **Blink** and **Idle motion** overlays still
-  work on top; **Talk** plays the avatar's configured TTS voice.
+  work on top; **Talk** plays the avatar's configured TTS voice. Android Chrome uses the MediaPipe
+  CPU delegate first (desktop tries GPU first) and both automatically fall back to CPU if GPU
+  detection fails; `?mpDelegate=cpu|gpu` overrides the delegate.
 
 ## Voice (TTS)
 

@@ -22,7 +22,12 @@ import {
   type WebGLRenderer,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import type { AvatarFaceEngine, FaceTarget, HeadPose } from './lib/avatarTracking';
+import type {
+  AvatarFaceEngine,
+  FaceDelegatePreference,
+  FaceTarget,
+  HeadPose,
+} from './lib/avatarTracking';
 import {
   MediaPipePlayer,
   type MediaPipeDelegate,
@@ -691,6 +696,7 @@ let cameraStream: MediaStream | null = null;
 let cameraStartToken = 0;
 let faceEngine: AvatarFaceEngine | null = null;
 let faceEnginePromise: Promise<AvatarFaceEngine> | null = null;
+let faceEngineSwitch: Promise<void> | null = null;
 let trackingModule: TrackingModule | null = null;
 let cameraError: string | null = null;
 
@@ -700,6 +706,11 @@ let trackingFace = false;
 let trackingReady = false;
 let lastFaceAt = 0;
 let lastDetectAt = 0;
+let lastDetectTimestamp = 0;
+let cameraTrackingStartedAt = 0;
+let detectErrorCount = 0;
+let detectErrorMessage = '';
+let gpuFallbackAttempted = false;
 
 let faceSampleValid = false;
 let calibrationCount = 0;
@@ -1042,6 +1053,22 @@ function finishTtsSpeech(): void {
 
 /* ------------------------------------------------------------- face engine */
 
+function faceDelegatePreference(): FaceDelegatePreference {
+  return MEDIAPIPE_DELEGATE === 'gpu'
+    ? 'GPU'
+    : MEDIAPIPE_DELEGATE === 'cpu'
+      ? 'CPU'
+      : 'auto';
+}
+
+function resetDetectionState(): void {
+  lastDetectTimestamp = 0;
+  cameraTrackingStartedAt = 0;
+  detectErrorCount = 0;
+  detectErrorMessage = '';
+  gpuFallbackAttempted = false;
+}
+
 async function ensureFaceEngine(): Promise<AvatarFaceEngine> {
   if (faceEngine) return faceEngine;
   if (!faceEnginePromise) {
@@ -1049,7 +1076,7 @@ async function ensureFaceEngine(): Promise<AvatarFaceEngine> {
     faceEnginePromise = import('./lib/avatarTracking')
       .then(async (module) => {
         trackingModule = module;
-        const engine = await module.createAvatarFaceEngine();
+        const engine = await module.createAvatarFaceEngine({ preferred: faceDelegatePreference() });
         faceEngine = engine;
         return engine;
       })
@@ -1059,6 +1086,51 @@ async function ensureFaceEngine(): Promise<AvatarFaceEngine> {
       });
   }
   return faceEnginePromise;
+}
+
+async function switchFaceEngine(delegate: 'CPU' | 'GPU', reason: string): Promise<void> {
+  if (faceEngineSwitch) return faceEngineSwitch;
+  if (faceEngine?.delegate === delegate) return;
+  faceEngineSwitch = (async () => {
+    console.warn(`[lab] Rebuilding face tracker with ${delegate} delegate (${reason}).`);
+    const module = trackingModule ?? (await import('./lib/avatarTracking'));
+    trackingModule = module;
+    const next = await module.createAvatarFaceEngine({ only: delegate });
+    if (!cameraOn && !cameraStarting) {
+      next.landmarker.close();
+      return;
+    }
+    const old = faceEngine;
+    faceEngine = next;
+    faceEnginePromise = Promise.resolve(next);
+    try {
+      old?.landmarker.close();
+    } catch {
+      // Ignore close errors from a failed delegate.
+    }
+    lastDetectTimestamp = 0;
+    cameraTrackingStartedAt = performance.now();
+    detectErrorCount = 0;
+    detectErrorMessage = '';
+    resetCalibration();
+    resetFollow();
+    statusDirty = true;
+  })()
+    .catch((error: unknown) => {
+      console.warn(`[lab] Face tracker ${delegate} rebuild failed.`, error);
+      detectErrorMessage = error instanceof Error ? error.message : String(error);
+      statusDirty = true;
+    })
+    .finally(() => {
+      faceEngineSwitch = null;
+    });
+  return faceEngineSwitch;
+}
+
+function tryCpuFaceFallback(reason: string): void {
+  if (gpuFallbackAttempted || faceEngine?.delegate !== 'GPU') return;
+  gpuFallbackAttempted = true;
+  void switchFaceEngine('CPU', reason);
 }
 
 function stopCameraLoop(): void {
@@ -1086,6 +1158,7 @@ function stopCamera(): void {
   preview.classList.remove('is-tracking');
   resetCalibration();
   resetFollow();
+  resetDetectionState();
   updateCameraButtons();
   statusDirty = true;
 }
@@ -1122,24 +1195,49 @@ function describeCameraError(error: unknown): string {
 }
 
 function startCameraLoop(): void {
+  cameraTrackingStartedAt = performance.now();
   const step = (now: number): void => {
     if (!cameraOn) return;
     cameraLoopHandle = requestAnimationFrame(step);
     const engine = faceEngine;
     const tracker = trackingModule;
-    if (!engine || !tracker || video.readyState < 2 || video.videoWidth === 0) return;
+    if (!engine || !tracker) return;
+    if (video.readyState < 2 || video.videoWidth === 0) {
+      if (video.paused) void video.play().catch(() => {});
+      return;
+    }
     if (now - lastDetectAt < 30) return;
     lastDetectAt = now;
+    const timestamp = Math.max(now, lastDetectTimestamp + 1);
+    lastDetectTimestamp = timestamp;
 
     let frame = null;
     try {
-      frame = tracker.detectAvatarFace(engine.landmarker, video, now);
+      frame = tracker.detectAvatarFace(engine.landmarker, video, timestamp);
     } catch (error) {
-      console.warn('[lab] Face detection failed on a frame.', error);
+      detectErrorCount += 1;
+      detectErrorMessage = error instanceof Error ? error.message : String(error);
+      if (detectErrorCount <= 3 || detectErrorCount % 60 === 0) {
+        console.warn('[lab] Face detection failed on a frame.', error);
+      }
+      if (engine.delegate === 'GPU' && (detectErrorCount >= 2 || now - cameraTrackingStartedAt > 4000)) {
+        tryCpuFaceFallback(`GPU detection error: ${detectErrorMessage}`);
+      }
+      statusDirty = true;
       return;
+    }
+    if (detectErrorCount > 0 || detectErrorMessage) {
+      detectErrorCount = 0;
+      detectErrorMessage = '';
+      statusDirty = true;
     }
 
     if (!frame) {
+      // If the GPU delegate silently yields no results after initializing,
+      // fall back to CPU after a few seconds of a ready camera stream.
+      if (engine.delegate === 'GPU' && !gpuFallbackAttempted && now - cameraTrackingStartedAt > 6000) {
+        tryCpuFaceFallback('GPU delegate produced no detections');
+      }
       if (trackingFace && now - lastFaceAt > 350) {
         trackingFace = false;
         faceSampleValid = false;
@@ -1302,7 +1400,11 @@ function attachCameraVideo(stream: MediaStream): Promise<void> {
       reject(new Error('The camera video did not start.'));
     }, 8000);
     video.muted = true;
+    video.defaultMuted = true;
+    video.autoplay = true;
     video.playsInline = true;
+    video.setAttribute('autoplay', '');
+    video.setAttribute('muted', '');
     video.setAttribute('playsinline', '');
     video.setAttribute('webkit-playsinline', '');
     video.addEventListener('loadeddata', onReady);
@@ -1368,6 +1470,8 @@ async function startCameraStream(): Promise<void> {
     cameraStarting = false;
     lastDetectAt = 0;
     lastFaceAt = performance.now();
+    resetDetectionState();
+    if (video.paused) await video.play().catch(() => {});
     updateCameraButtons();
     statusDirty = true;
     startCameraLoop();
@@ -1552,7 +1656,7 @@ function updateAnimation(now: number): void {
       (!copyEmotionEnabled || emotionReady);
     preview.classList.toggle('is-tracking', tracking);
     if (!trackingFace) {
-      previewState.textContent = 'No face';
+      previewState.textContent = detectErrorMessage ? 'Tracker error' : 'No face';
     } else if (!tracking) {
       previewState.textContent = 'Calibrating';
     } else {
@@ -1569,7 +1673,9 @@ function updateAnimation(now: number): void {
       text = 'Requesting camera + loading on-device face tracker…';
     } else if (cameraOn) {
       if (!trackingFace) {
-        text = 'Searching for a face — center your face in the camera preview.';
+        text = detectErrorMessage
+          ? `Face tracker error: ${detectErrorMessage}`
+          : 'Searching for a face — center your face in the camera preview.';
       } else if (trackFaceEnabled && !trackingReady) {
         text = 'Hold still — centering on your face…';
       } else if (copyEmotionEnabled && !emotionReady) {
@@ -1595,7 +1701,7 @@ function updateAnimation(now: number): void {
       text = bits.join(' · ');
     }
     if (statusEl.textContent !== text) statusEl.textContent = text;
-    statusEl.classList.toggle('is-error', Boolean(cameraError));
+    statusEl.classList.toggle('is-error', Boolean(cameraError) || Boolean(detectErrorMessage));
   }
 }
 
@@ -2468,6 +2574,14 @@ async function loadAvatar(): Promise<void> {
         pose: { ...poseSmooth },
         poseBaseline: { ...poseBaseline },
         delegate: faceEngine?.delegate ?? null,
+        detectErrors: detectErrorCount,
+        detectError: detectErrorMessage,
+        video: {
+          readyState: video.readyState,
+          width: video.videoWidth,
+          height: video.videoHeight,
+          paused: video.paused,
+        },
       }),
       getBackground: () => ({
         mode: backgroundMode,
