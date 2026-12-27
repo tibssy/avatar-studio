@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#070c14" />
     <meta name="robots" content="noindex,nofollow" />
-    <meta name="description" content="Avatar sculpt editor for Gaussian Avatar Studio — elevate, push, smooth and flatten Gaussian splats in the browser." />
+    <meta name="description" content="Avatar sculpt editor for Gaussian Avatar Studio — elevate, push, smooth, flatten, blur and fade Gaussian splats in the browser." />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <title>Avatar Sculpt Editor — Gaussian Avatar Studio</title>
   </head>
@@ -84,6 +84,8 @@
                 <button class="ed-tool" type="button" data-tool="push" title="Push / pull surface (3)">Push</button>
                 <button class="ed-tool" type="button" data-tool="smooth" title="Smooth surface (4)">Smooth</button>
                 <button class="ed-tool" type="button" data-tool="flatten" title="Flatten surface (5)">Flatten</button>
+                <button class="ed-tool" type="button" data-tool="blur" title="Blur splats by enlarging them (7 or B)">Blur</button>
+                <button class="ed-tool" type="button" data-tool="transparent" title="Fade splats transparent in steps (8 or T)">Transparent</button>
                 <button class="ed-tool" type="button" data-tool="eraser" title="Erase splats (6 or E)">Eraser</button>
               </div>
               <p id="ed-tool-help" class="ed-help">Left-drag (or one finger) to orbit · right-drag to orbit · wheel to zoom. Pick a brush to sculpt.</p>
@@ -93,6 +95,7 @@
               <h2>Brush settings</h2>
               <label class="ed-slider"><span>Radius</span><input id="ed-radius" type="range" min="10" max="180" step="1" value="64" /><output id="ed-radius-out">64 px</output></label>
               <label class="ed-slider"><span>Strength</span><input id="ed-strength" type="range" min="0.05" max="1" step="0.01" value="0.4" /><output id="ed-strength-out">40%</output></label>
+              <label id="ed-transparency-step-row" class="ed-slider" hidden><span>Fade step</span><input id="ed-transparency-step" type="range" min="1" max="20" step="1" value="5" /><output id="ed-transparency-step-out">5%</output></label>
               <label class="ed-slider"><span>Depth reach</span><input id="ed-depth" type="range" min="0.015" max="0.2" step="0.005" value="0.06" /><output id="ed-depth-out">6.0 cm</output></label>
               <p class="ed-help">
                 Only the front surface within <strong>Depth reach</strong> of the nearest splat under the brush is edited.
@@ -100,6 +103,9 @@
                 <strong>Push</strong> pulls the surface across the view plane.
                 <strong>Smooth</strong> relaxes neighbouring splats.
                 <strong>Flatten</strong> pulls the patch toward its average plane.
+                <strong>Blur</strong> softens splats by enlarging their Gaussian scale (hold <kbd>Alt</kbd> to sharpen).
+                <strong>Transparent</strong> fades splats under the brush by the <strong>Fade step</strong> percentage
+                on each dab (repeat or drag to fade further).
                 <strong>Eraser</strong> hides all splats inside the brush circle (through the avatar depth) by
                 setting their opacity to zero.
               </p>
@@ -126,7 +132,7 @@
             <section class="ed-panel">
               <h2>Rig-safe editing</h2>
               <p class="ed-help">
-                Edits move existing Gaussian offsets only: the 20,018 splat anchors, rig, ARKit blendshapes, animations and iris-occlusion metadata stay untouched. Editing the back of the head is not useful (one-shot head).
+                Edits change existing Gaussian offsets, opacity or scale only: the splat anchors, rig, ARKit blendshapes, animations and iris-occlusion metadata stay untouched. Editing the back of the head is not useful (one-shot head).
               </p>
               <p class="ed-help">
                 Background, lighting, voice and avatar transform are edited in the <a href="./editor.html">Editor</a>.

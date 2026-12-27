@@ -446,6 +446,135 @@ try {
     `Redo eraser failed: ${JSON.stringify({ erased: eraserRedo.state.erasedCount, edited: eraserRedo.state.editedCount, opacity: eraserRedo.opacity })}`,
   );
 
+  // Blur brush: enlarges Gaussian scales on the selected splats and updates
+  // the preview size; undo/redo restores them.
+  await page.click('.ed-tool[data-tool="blur"]');
+  await page.mouse.move(cx - 16, cy + 6);
+  await page.mouse.down();
+  await page.waitForTimeout(320);
+  await page.mouse.up();
+  await page.waitForTimeout(140);
+  const blurred = await page.evaluate(() => {
+    const editor = window.__avatarEditor;
+    const editorState = editor.getState();
+    const blurredIndices = editor.findBlurredIndices();
+    return {
+      state: editorState,
+      blurredIndices,
+      scale: blurredIndices.length > 0 ? editor.getScale(blurredIndices[0]) : null,
+    };
+  });
+  assert(
+    blurred.state.tool === 'blur' &&
+      blurred.blurredIndices.length > 0 &&
+      blurred.state.blurredCount === blurred.blurredIndices.length &&
+      blurred.scale &&
+      blurred.scale.size > 0.0005,
+    `Blur brush did not enlarge splats: ${JSON.stringify({ tool: blurred.state.tool, count: blurred.state.blurredCount, indices: blurred.blurredIndices.length, scale: blurred.scale })}`,
+  );
+  const blurredIndex = blurred.blurredIndices[0];
+  const blurredScale = blurred.scale;
+  await page.click('#ed-undo');
+  const blurUndo = await state();
+  assert(blurUndo.blurredCount === 0, `Undo blur failed: ${JSON.stringify(blurUndo)}`);
+  await page.click('#ed-redo');
+  const blurRedo = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    scale: window.__avatarEditor.getScale(index),
+  }), blurredIndex);
+  assert(
+    blurRedo.state.blurredCount === blurred.state.blurredCount &&
+      blurRedo.scale &&
+      Math.abs(blurRedo.scale.scale0 - blurredScale.scale0) < 1e-5,
+    `Redo blur failed: ${JSON.stringify({ count: blurRedo.state.blurredCount, scale: blurRedo.scale })}`,
+  );
+
+  // Transparent brush: each click reduces opacity by the configured small
+  // percentage step (default 5%), and repeated clicks fade further.
+  await page.click('.ed-tool[data-tool="transparent"]');
+  const transparencyUi = await page.evaluate(() => ({
+    tool: window.__avatarEditor.getState().tool,
+    stepRowHidden: document.getElementById('ed-transparency-step-row')?.hidden ?? true,
+    stepValue: document.getElementById('ed-transparency-step')?.value ?? '',
+    stepOut: document.getElementById('ed-transparency-step-out')?.textContent ?? '',
+    strengthDisabled: document.getElementById('ed-strength')?.disabled ?? false,
+    depthDisabled: document.getElementById('ed-depth')?.disabled ?? false,
+    hasButton: Boolean(document.querySelector('.ed-tool[data-tool="transparent"]')),
+  }));
+  assert(
+    transparencyUi.hasButton &&
+      transparencyUi.tool === 'transparent' &&
+      transparencyUi.stepRowHidden === false &&
+      transparencyUi.stepValue === '5' &&
+      transparencyUi.stepOut === '5%' &&
+      transparencyUi.strengthDisabled === true &&
+      transparencyUi.depthDisabled === false,
+    `Transparent tool UI mismatch: ${JSON.stringify(transparencyUi)}`,
+  );
+  await page.mouse.click(cx, cy);
+  await page.waitForTimeout(140);
+  const fadedOnce = await page.evaluate(() => {
+    const editor = window.__avatarEditor;
+    const editorState = editor.getState();
+    const fadedIndices = editor.findFadedIndices();
+    const first = fadedIndices.length > 0 ? fadedIndices[0] : null;
+    return {
+      state: editorState,
+      fadedIndices,
+      opacity: first !== null ? editor.getOpacity(first) : null,
+      baseline: first !== null ? editor.getBaselineOpacity(first) : null,
+    };
+  });
+  assert(
+    fadedOnce.state.fadedCount > 0 &&
+      fadedOnce.fadedIndices.length === fadedOnce.state.fadedCount &&
+      fadedOnce.opacity &&
+      fadedOnce.baseline,
+    `Transparent brush did not fade splats: ${JSON.stringify({ count: fadedOnce.state.fadedCount, indices: fadedOnce.fadedIndices.length, opacity: fadedOnce.opacity })}`,
+  );
+  const fadedIndex = fadedOnce.fadedIndices[0];
+  const firstDrop = fadedOnce.baseline.opacity - fadedOnce.opacity.opacity;
+  assert(
+    firstDrop > 0.0001 && firstDrop <= 0.0505,
+    `Fade step should be a few percent (5% max): ${JSON.stringify({ firstDrop })}`,
+  );
+  await page.mouse.click(cx, cy);
+  await page.waitForTimeout(140);
+  const fadedTwice = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    opacity: window.__avatarEditor.getOpacity(index),
+  }), fadedIndex);
+  const secondDrop = fadedOnce.opacity.opacity - fadedTwice.opacity.opacity;
+  assert(
+    secondDrop > 0.0001 &&
+      secondDrop <= 0.055 &&
+      Math.abs(secondDrop - firstDrop) < 0.01 &&
+      /Splats faded/.test(fadedTwice.state.message),
+    `Second fade step mismatch: ${JSON.stringify({ firstDrop, secondDrop, message: fadedTwice.state.message })}`,
+  );
+  await page.click('#ed-undo');
+  const fadeUndo = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    opacity: window.__avatarEditor.getOpacity(index),
+  }), fadedIndex);
+  assert(
+    fadeUndo.state.fadedCount > 0 &&
+      fadeUndo.opacity &&
+      Math.abs(fadeUndo.opacity.opacity - fadedOnce.opacity.opacity) < 1e-4,
+    `Undo transparent brush failed: ${JSON.stringify({ count: fadeUndo.state.fadedCount, opacity: fadeUndo.opacity, expected: fadedOnce.opacity })}`,
+  );
+  await page.click('#ed-redo');
+  const fadeRedo = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    opacity: window.__avatarEditor.getOpacity(index),
+  }), fadedIndex);
+  assert(
+    fadeRedo.state.fadedCount > 0 &&
+      fadeRedo.opacity &&
+      Math.abs(fadeRedo.opacity.opacity - fadedTwice.opacity.opacity) < 1e-4,
+    `Redo transparent brush failed: ${JSON.stringify({ count: fadeRedo.state.fadedCount, opacity: fadeRedo.opacity, expected: fadedTwice.opacity })}`,
+  );
+
   // Apply one more brush stroke and save (mock Supabase storage + row update).
   await page.click('.ed-tool[data-tool="elevate"]');
   await page.mouse.move(cx - 10, cy + 15);
@@ -465,9 +594,11 @@ try {
       savedEditorState.sliderValue === '100' &&
       savedEditorState.out === '100%' &&
       savedEditorState.state.editedCount === 0 &&
-      savedEditorState.state.erasedCount === erased.state.erasedCount &&
+      savedEditorState.state.erasedCount >= erased.state.erasedCount &&
+      savedEditorState.state.blurredCount === 0 &&
+      savedEditorState.state.fadedCount === 0 &&
       !savedEditorState.sliderDisabled,
-    `Save should bake and neutralize the face width slider and keep erased splats hidden: ${JSON.stringify({ width: savedEditorState.state.faceWidth, slider: savedEditorState.sliderValue, out: savedEditorState.out, edited: savedEditorState.state.editedCount, erased: savedEditorState.state.erasedCount, disabled: savedEditorState.sliderDisabled })}`,
+    `Save should bake and neutralize the face width slider and keep erased splats hidden: ${JSON.stringify({ width: savedEditorState.state.faceWidth, slider: savedEditorState.sliderValue, out: savedEditorState.out, edited: savedEditorState.state.editedCount, erased: savedEditorState.state.erasedCount, expectedErased: erased.state.erasedCount, blurred: savedEditorState.state.blurredCount, faded: savedEditorState.state.fadedCount, disabled: savedEditorState.sliderDisabled })}`,
   );
   assert(uploadedZip && uploadedZip.length > 3_000_000, `Edited ZIP was not uploaded or is too small: ${uploadedZip?.length}`);
   assert(!uploadedBackground, 'Avatar sculpt editor must not upload background images.');
@@ -525,6 +656,20 @@ try {
     savedOpacityLogit <= -29.9 && Math.abs(originalOpacityLogit - savedOpacityLogit) > 1,
     `Erased splat opacity was not baked into offset.ply: original=${originalOpacityLogit}, saved=${savedOpacityLogit}`,
   );
+  const blurredRowOffset = headerEnd + blurredIndex * 68;
+  assert(
+    savedView.getFloat32(blurredRowOffset + 40, true) >
+      originalView.getFloat32(blurredRowOffset + 40, true) + 0.001 &&
+      savedView.getFloat32(blurredRowOffset + 44, true) >
+        originalView.getFloat32(blurredRowOffset + 44, true) + 0.001,
+    `Blurred splat scale was not baked into offset.ply: original=${originalView.getFloat32(blurredRowOffset + 40, true)}, saved=${savedView.getFloat32(blurredRowOffset + 40, true)}`,
+  );
+  const fadedRowOffset = headerEnd + fadedIndex * 68;
+  assert(
+    savedView.getFloat32(fadedRowOffset + 36, true) <
+      originalView.getFloat32(fadedRowOffset + 36, true) - 0.01,
+    `Transparent splat opacity was not baked into offset.ply: original=${originalView.getFloat32(fadedRowOffset + 36, true)}, saved=${savedView.getFloat32(fadedRowOffset + 36, true)}`,
+  );
   const savedSkin = await savedZip.file('elf-editor-test/skin.glb').async('uint8array');
   const originalSkin = await originalZip.file('elf-me-01-refined/skin.glb').async('uint8array');
   assert(savedSkin.length === originalSkin.length, 'Rig skin.glb size changed.');
@@ -533,7 +678,7 @@ try {
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
-  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, Eraser, face-width slider, undo/redo/reset, background/lighting UI removed, ${changedRows} edited offsets, ZIP repack + versioned URL save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
+  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten/Blur/Transparent/Eraser, face-width slider, undo/redo/reset, background/lighting UI removed, ${changedRows} edited offsets, ZIP repack + versioned URL save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
 } catch (error) {
   console.error('[editor-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[editor-smoke] page errors:', pageErrors);

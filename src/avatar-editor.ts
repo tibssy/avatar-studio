@@ -31,6 +31,7 @@ interface ParsedPly {
   colors: Float32Array;
   opacities: Float32Array;
   opacityLogits: Float32Array;
+  scaleLogs: Float32Array;
   sizes: Float32Array;
 }
 
@@ -46,7 +47,7 @@ interface Selection {
   avgDepth: number;
 }
 
-type Tool = 'orbit' | 'elevate' | 'push' | 'smooth' | 'flatten' | 'eraser';
+type Tool = 'orbit' | 'elevate' | 'push' | 'smooth' | 'flatten' | 'blur' | 'transparent' | 'eraser';
 
 interface StrokeState {
   pointerId: number;
@@ -59,11 +60,14 @@ interface StrokeState {
   startAlt: boolean;
   changed: boolean;
   pushSelection: Selection | null;
+  lastDabX: number;
+  lastDabY: number;
 }
 
 interface HistorySnapshot {
   centers: Float32Array;
   opacityLogits: Float32Array;
+  scaleLogs: Float32Array;
   faceWidth: number;
 }
 
@@ -76,6 +80,11 @@ const HEAD_CENTER = new THREE.Vector3(0, 1.67, 0);
 const MAX_UNDO = 24;
 const PREVIEW_LIGHT_INTENSITY = 0.28;
 const ELEVATE_SPEED = 0.11; // metres/second at strength 1 and brush centre
+const BLUR_SPEED = 2.0; // log-scale units/second at strength 1 and brush centre
+const SCALE_LOG_MIN = -12;
+const SCALE_LOG_MAX = Math.log(0.08);
+const TRANSPARENCY_STEP_MIN = 0.01;
+const TRANSPARENCY_STEP_MAX = 0.2;
 const MAX_ZIP_BYTES = 25 * 1024 * 1024;
 const FACE_WIDTH_MIN = 0.8;
 const FACE_WIDTH_MAX = 1.2;
@@ -91,6 +100,8 @@ const TOOL_HELP: Record<Tool, string> = {
   push: 'Press on the surface and drag to push/pull it across the view plane. Right-drag still orbits.',
   smooth: 'Hold left-drag to relax lumps and soften the surface.',
   flatten: 'Hold left-drag to flatten the patch toward its average plane.',
+  blur: 'Hold left-drag to soften splats by enlarging their Gaussian scale. Hold Alt to sharpen.',
+  transparent: 'Hold left-drag to fade splats transparent in small steps. Repeat or drag to fade further.',
   eraser: 'Hold left-drag to erase splats under the eraser across the visible depth. Right-drag orbits · wheel zoom.',
 };
 
@@ -134,6 +145,9 @@ const radiusInput = need<HTMLInputElement>('ed-radius');
 const radiusOut = need<HTMLOutputElement>('ed-radius-out');
 const strengthInput = need<HTMLInputElement>('ed-strength');
 const strengthOut = need<HTMLOutputElement>('ed-strength-out');
+const transparencyStepRow = need<HTMLElement>('ed-transparency-step-row');
+const transparencyStepInput = need<HTMLInputElement>('ed-transparency-step');
+const transparencyStepOut = need<HTMLOutputElement>('ed-transparency-step-out');
 const depthInput = need<HTMLInputElement>('ed-depth');
 const depthOut = need<HTMLOutputElement>('ed-depth-out');
 const faceWidthInput = need<HTMLInputElement>('ed-face-width');
@@ -168,6 +182,8 @@ let colors: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let opacities: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let opacityLogits: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let baselineOpacityLogits: Float32Array<ArrayBufferLike> = new Float32Array(0);
+let scaleLogs: Float32Array<ArrayBufferLike> = new Float32Array(0);
+let baselineScaleLogs: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let sizes: Float32Array<ArrayBufferLike> = new Float32Array(0);
 let neighbors: number[][] = [];
 let neighborsReady = false;
@@ -184,6 +200,7 @@ let folderName = '';
 let activeTool: Tool = 'orbit';
 let brushRadius = 64;
 let brushStrength = 0.4;
+let transparencyStep = 0.05;
 let depthReach = 0.06;
 let faceWidth = 1;
 let faceWidthGesture: FaceWidthGesture | null = null;
@@ -261,22 +278,31 @@ function updateBrushUI(): void {
   activeToolEl.textContent = activeTool.charAt(0).toUpperCase() + activeTool.slice(1);
   toolHelpEl.textContent = TOOL_HELP[activeTool];
   const toolLabel = activeTool.charAt(0).toUpperCase() + activeTool.slice(1);
+  const eraser = activeTool === 'eraser';
+  const transparent = activeTool === 'transparent';
   hintEl.textContent = activeTool === 'orbit'
     ? 'Left-drag orbit · right-drag orbit · wheel zoom'
-    : activeTool === 'eraser'
+    : eraser
       ? `Eraser · ${brushRadius}px · right-drag orbit · wheel zoom`
-      : `${toolLabel} brush · ${brushRadius}px · strength ${Math.round(brushStrength * 100)}% · right-drag orbit · Alt invert`;
+      : transparent
+        ? `Transparent brush · ${brushRadius}px · step ${Math.round(transparencyStep * 100)}% · right-drag orbit · wheel zoom`
+        : `${toolLabel} brush · ${brushRadius}px · strength ${Math.round(brushStrength * 100)}% · right-drag orbit · Alt invert`;
   radiusOut.textContent = `${brushRadius} px`;
   strengthOut.textContent = `${Math.round(brushStrength * 100)}%`;
+  transparencyStepOut.textContent = `${Math.round(transparencyStep * 100)}%`;
   depthOut.textContent = formatCm(depthReach);
   radiusInput.value = String(brushRadius);
   strengthInput.value = String(brushStrength);
+  transparencyStepInput.value = String(Math.round(transparencyStep * 100));
   depthInput.value = String(depthReach);
-  const eraser = activeTool === 'eraser';
-  strengthInput.disabled = eraser;
-  depthInput.disabled = eraser;
-  strengthOut.closest('.ed-slider')?.classList.toggle('is-disabled', eraser);
-  depthOut.closest('.ed-slider')?.classList.toggle('is-disabled', eraser);
+  const strengthDisabled = eraser || transparent;
+  const depthDisabled = eraser;
+  transparencyStepRow.hidden = !transparent;
+  transparencyStepInput.disabled = !transparent;
+  strengthInput.disabled = strengthDisabled;
+  depthInput.disabled = depthDisabled;
+  strengthOut.closest('.ed-slider')?.classList.toggle('is-disabled', strengthDisabled);
+  depthOut.closest('.ed-slider')?.classList.toggle('is-disabled', depthDisabled);
 }
 
 function updateFaceWidthUI(): void {
@@ -304,7 +330,10 @@ function updateEditedCount(): void {
       Math.abs(centers[b] - baselineCenters[b]) > 1e-6 ||
       Math.abs(centers[b + 1] - baselineCenters[b + 1]) > 1e-6 ||
       Math.abs(centers[b + 2] - baselineCenters[b + 2]) > 1e-6 ||
-      Math.abs(opacityLogits[i] - baselineOpacityLogits[i]) > 1e-6
+      Math.abs(opacityLogits[i] - baselineOpacityLogits[i]) > 1e-6 ||
+      Math.abs(scaleLogs[b] - baselineScaleLogs[b]) > 1e-6 ||
+      Math.abs(scaleLogs[b + 1] - baselineScaleLogs[b + 1]) > 1e-6 ||
+      Math.abs(scaleLogs[b + 2] - baselineScaleLogs[b + 2]) > 1e-6
     ) {
       changed += 1;
     }
@@ -361,6 +390,7 @@ function parsePly(bytes: Uint8Array): ParsedPly {
   const color = new Float32Array(vertexCountParsed * 3);
   const opacity = new Float32Array(vertexCountParsed);
   const opacityLogit = new Float32Array(vertexCountParsed);
+  const scaleLog = new Float32Array(vertexCountParsed * 3);
   const size = new Float32Array(vertexCountParsed);
   for (let i = 0; i < vertexCountParsed; i += 1) {
     const base = headerEnd + i * stride;
@@ -373,9 +403,15 @@ function parsePly(bytes: Uint8Array): ParsedPly {
     const rawOpacity = dataView.getFloat32(base + offsets.opacity, true);
     opacityLogit[i] = rawOpacity;
     opacity[i] = 1 / (1 + Math.exp(-rawOpacity));
-    const sx = Math.exp(dataView.getFloat32(base + offsets.scale_0, true));
-    const sy = Math.exp(dataView.getFloat32(base + offsets.scale_1, true));
-    const sz = Math.exp(dataView.getFloat32(base + offsets.scale_2, true));
+    const rawSx = dataView.getFloat32(base + offsets.scale_0, true);
+    const rawSy = dataView.getFloat32(base + offsets.scale_1, true);
+    const rawSz = dataView.getFloat32(base + offsets.scale_2, true);
+    scaleLog[i * 3] = rawSx;
+    scaleLog[i * 3 + 1] = rawSy;
+    scaleLog[i * 3 + 2] = rawSz;
+    const sx = Math.exp(rawSx);
+    const sy = Math.exp(rawSy);
+    const sz = Math.exp(rawSz);
     const sigma = Math.sqrt((sx * sx + sy * sy + sz * sz) / 3);
     size[i] = Math.min(0.03, Math.max(0.0005, sigma * 4.6));
   }
@@ -389,6 +425,7 @@ function parsePly(bytes: Uint8Array): ParsedPly {
     colors: color,
     opacities: opacity,
     opacityLogits: opacityLogit,
+    scaleLogs: scaleLog,
     sizes: size,
   };
 }
@@ -678,8 +715,8 @@ function animatePreview(now: number): void {
   renderer.render(scene, camera);
 }
 
-function isContinuousTool(tool: Tool): tool is 'elevate' | 'smooth' | 'flatten' {
-  return tool === 'elevate' || tool === 'smooth' || tool === 'flatten';
+function isContinuousTool(tool: Tool): tool is 'elevate' | 'smooth' | 'flatten' | 'blur' {
+  return tool === 'elevate' || tool === 'smooth' || tool === 'flatten' || tool === 'blur';
 }
 
 function buildPreviewGeometry(): void {
@@ -837,11 +874,49 @@ function selectAt(px: number, py: number, options: { allDepths?: boolean } = {})
   };
 }
 
-function applyContinuousStroke(tool: 'elevate' | 'smooth' | 'flatten', px: number, py: number, altKey: boolean, dt: number): void {
+function sizeForScaleLogs(i: number): number {
+  const b = i * 3;
+  const sx = Math.exp(scaleLogs[b]);
+  const sy = Math.exp(scaleLogs[b + 1]);
+  const sz = Math.exp(scaleLogs[b + 2]);
+  const sigma = Math.sqrt((sx * sx + sy * sy + sz * sz) / 3);
+  return Math.min(0.03, Math.max(0.0005, sigma * 4.6));
+}
+
+function updateSizeForIndex(i: number): void {
+  sizes[i] = sizeForScaleLogs(i);
+}
+
+function recomputeAllSizes(): void {
+  for (let i = 0; i < vertexCount; i += 1) sizes[i] = sizeForScaleLogs(i);
+}
+
+function applyContinuousStroke(tool: 'elevate' | 'smooth' | 'flatten' | 'blur', px: number, py: number, altKey: boolean, dt: number): void {
   const selection = selectAt(px, py);
   if (!selection) return;
   let changed = false;
-  if (tool === 'elevate') {
+  if (tool === 'blur') {
+    const sign = altKey ? -1 : 1;
+    const amount = brushStrength * BLUR_SPEED * dt * sign;
+    for (let k = 0; k < selection.indices.length; k += 1) {
+      const i = selection.indices[k];
+      const b = i * 3;
+      const delta = amount * selection.weights[k];
+      if (Math.abs(delta) < 1e-7) continue;
+      let rowChanged = false;
+      for (let c = 0; c < 3; c += 1) {
+        const next = Math.min(SCALE_LOG_MAX, Math.max(SCALE_LOG_MIN, scaleLogs[b + c] + delta));
+        if (Math.abs(next - scaleLogs[b + c]) > 1e-8) {
+          scaleLogs[b + c] = next;
+          rowChanged = true;
+        }
+      }
+      if (rowChanged) {
+        updateSizeForIndex(i);
+        changed = true;
+      }
+    }
+  } else if (tool === 'elevate') {
     const sign = altKey ? -1 : 1;
     const amount = brushStrength * ELEVATE_SPEED * dt * sign;
     for (let k = 0; k < selection.indices.length; k += 1) {
@@ -1031,6 +1106,52 @@ function applyEraserSegment(x0: number, y0: number, x1: number, y1: number): boo
   return changed;
 }
 
+/* --------------------------------------------------------- transparent */
+
+function applyTransparencyAt(px: number, py: number): boolean {
+  const selection = selectAt(px, py);
+  if (!selection) return false;
+  let changed = false;
+  for (let k = 0; k < selection.indices.length; k += 1) {
+    const i = selection.indices[k];
+    const current = Math.min(1, Math.max(0, 1 / (1 + Math.exp(-opacityLogits[i]))));
+    if (current <= 1e-4) continue;
+    const reduction = transparencyStep * Math.max(0.05, selection.weights[k]);
+    const next = Math.max(0, current - reduction);
+    if (current - next <= 1e-7) continue;
+    if (next <= 0.001) {
+      opacityLogits[i] = ERASED_OPACITY_LOGIT;
+      opacities[i] = 0;
+    } else {
+      opacityLogits[i] = Math.log(next / (1 - next));
+      opacities[i] = next;
+    }
+    changed = true;
+  }
+  if (changed) markPositionsChanged();
+  return changed;
+}
+
+function applyTransparencyStrokeSegment(strokeState: StrokeState, x: number, y: number): boolean {
+  const spacing = Math.max(5, brushRadius * 0.25);
+  let dx = x - strokeState.lastDabX;
+  let dy = y - strokeState.lastDabY;
+  const distance = Math.hypot(dx, dy);
+  if (distance < spacing) return false;
+  const count = Math.floor(distance / spacing);
+  const ux = dx / distance;
+  const uy = dy / distance;
+  let changed = false;
+  for (let s = 1; s <= count; s += 1) {
+    const tx = strokeState.lastDabX + ux * spacing * s;
+    const ty = strokeState.lastDabY + uy * spacing * s;
+    if (applyTransparencyAt(tx, ty)) changed = true;
+  }
+  strokeState.lastDabX += ux * spacing * count;
+  strokeState.lastDabY += uy * spacing * count;
+  return changed;
+}
+
 /* ------------------------------------------------------------- face shape */
 
 function smoothstep(edge0: number, edge1: number, value: number): number {
@@ -1081,6 +1202,7 @@ function finishFaceWidthGesture(): void {
   undoStack.push({
     centers: gesture.startCenters,
     opacityLogits: opacityLogits.slice(),
+    scaleLogs: scaleLogs.slice(),
     faceWidth: gesture.startWidth,
   });
   if (undoStack.length > MAX_UNDO) undoStack.shift();
@@ -1108,13 +1230,20 @@ function onFaceWidthInput(): void {
 /* --------------------------------------------------------------- history */
 
 function historySnapshot(): HistorySnapshot {
-  return { centers: centers.slice(), opacityLogits: opacityLogits.slice(), faceWidth };
+  return {
+    centers: centers.slice(),
+    opacityLogits: opacityLogits.slice(),
+    scaleLogs: scaleLogs.slice(),
+    faceWidth,
+  };
 }
 
 function restoreHistorySnapshot(snapshot: HistorySnapshot): void {
   centers.set(snapshot.centers);
   opacityLogits.set(snapshot.opacityLogits);
+  scaleLogs.set(snapshot.scaleLogs);
   syncOpacitiesFromLogits();
+  recomputeAllSizes();
   faceWidth = snapshot.faceWidth;
   faceWidthGesture = null;
   updateFaceWidthUI();
@@ -1150,7 +1279,9 @@ function resetToSaved(): void {
   pushUndoSnapshot();
   centers.set(baselineCenters);
   opacityLogits.set(baselineOpacityLogits);
+  scaleLogs.set(baselineScaleLogs);
   syncOpacitiesFromLogits();
+  recomputeAllSizes();
   faceWidth = 1;
   faceWidthGesture = null;
   updateFaceWidthUI();
@@ -1173,7 +1304,8 @@ function updateRingVisual(): void {
   brushRing.style.left = `${hoverPos.x}px`;
   brushRing.style.top = `${hoverPos.y}px`;
   brushRing.classList.toggle('is-eraser', activeTool === 'eraser');
-  brushRing.classList.toggle('is-invert', activeTool !== 'eraser' && Boolean(stroke?.altKey));
+  brushRing.classList.toggle('is-transparent', activeTool === 'transparent');
+  brushRing.classList.toggle('is-invert', activeTool !== 'eraser' && activeTool !== 'transparent' && Boolean(stroke?.altKey));
 }
 
 function canvasPoint(event: PointerEvent): { x: number; y: number } {
@@ -1200,6 +1332,11 @@ function onCanvasPointerDown(event: PointerEvent): void {
       setMessage('No splats under the eraser — try a larger radius or click directly on the head.');
       return;
     }
+  } else if (activeTool === 'transparent') {
+    if (!selectAt(pos.x, pos.y)) {
+      setMessage('No splats under the transparency brush — try a larger radius or click directly on the head.');
+      return;
+    }
   }
   event.preventDefault();
   canvas.setPointerCapture(event.pointerId);
@@ -1215,9 +1352,13 @@ function onCanvasPointerDown(event: PointerEvent): void {
     startAlt: event.altKey,
     changed: false,
     pushSelection,
+    lastDabX: pos.x,
+    lastDabY: pos.y,
   };
   lastFrameAt = performance.now();
   if (activeTool === 'eraser' && applyEraserAt(pos.x, pos.y)) {
+    stroke.changed = true;
+  } else if (activeTool === 'transparent' && applyTransparencyAt(pos.x, pos.y)) {
     stroke.changed = true;
   }
   updateRingVisual();
@@ -1239,6 +1380,10 @@ function onCanvasPointerMove(event: PointerEvent): void {
       }
     } else if (stroke.tool === 'eraser') {
       if (applyEraserSegment(stroke.lastX, stroke.lastY, pos.x, pos.y)) {
+        stroke.changed = true;
+      }
+    } else if (stroke.tool === 'transparent') {
+      if (applyTransparencyStrokeSegment(stroke, pos.x, pos.y)) {
         stroke.changed = true;
       }
     }
@@ -1265,7 +1410,15 @@ function onCanvasPointerUp(event: PointerEvent): void {
     updateHistoryButtons();
   } else {
     updateEditedCount();
-    setMessage(finishedTool === 'eraser' ? 'Splats erased.' : 'Brush stroke applied.');
+    setMessage(
+      finishedTool === 'eraser'
+        ? 'Splats erased.'
+        : finishedTool === 'transparent'
+          ? 'Splats faded.'
+          : finishedTool === 'blur'
+            ? 'Blur applied.'
+            : 'Brush stroke applied.',
+    );
   }
   updateRingVisual();
 }
@@ -1289,7 +1442,8 @@ function applyPreviewToolState(): void {
   }
   canvas.style.cursor = activeTool === 'orbit' ? 'grab' : 'none';
   brushRing.classList.toggle('is-eraser', activeTool === 'eraser');
-  brushRing.classList.toggle('is-invert', activeTool !== 'eraser' && Boolean(stroke?.altKey));
+  brushRing.classList.toggle('is-transparent', activeTool === 'transparent');
+  brushRing.classList.toggle('is-invert', activeTool !== 'eraser' && activeTool !== 'transparent' && Boolean(stroke?.altKey));
   updateRingVisual();
 }
 
@@ -1384,6 +1538,8 @@ async function loadAvatar(): Promise<void> {
     opacities = ply.opacities;
     opacityLogits = ply.opacityLogits;
     baselineOpacityLogits = opacityLogits.slice();
+    scaleLogs = ply.scaleLogs;
+    baselineScaleLogs = scaleLogs.slice();
     sizes = ply.sizes;
     neighbors = [];
     neighborsReady = false;
@@ -1431,9 +1587,13 @@ async function buildEditedZip(): Promise<{ blob: Blob; ply: Uint8Array }> {
       Math.abs(centers[b + 1] - baselineCenters[b + 1]) > 1e-7 ||
       Math.abs(centers[b + 2] - baselineCenters[b + 2]) > 1e-7;
     const opacityChanged = Math.abs(opacityLogits[i] - baselineOpacityLogits[i]) > 1e-7;
+    const scaleChanged =
+      Math.abs(scaleLogs[b] - baselineScaleLogs[b]) > 1e-7 ||
+      Math.abs(scaleLogs[b + 1] - baselineScaleLogs[b + 1]) > 1e-7 ||
+      Math.abs(scaleLogs[b + 2] - baselineScaleLogs[b + 2]) > 1e-7;
     // Leave untouched rows byte-identical so loading + saving does not drift
     // floating-point offsets and only edited splats are rewritten.
-    if (!moved && !opacityChanged) continue;
+    if (!moved && !opacityChanged && !scaleChanged) continue;
     const base = plyHeaderEnd + i * plyStride;
     if (moved) {
       dataView.setFloat32(base + plyOffsets.x, centers[b] - rigBind[b], true);
@@ -1442,6 +1602,11 @@ async function buildEditedZip(): Promise<{ blob: Blob; ply: Uint8Array }> {
     }
     if (opacityChanged) {
       dataView.setFloat32(base + plyOffsets.opacity, opacityLogits[i], true);
+    }
+    if (scaleChanged) {
+      dataView.setFloat32(base + plyOffsets.scale_0, scaleLogs[b], true);
+      dataView.setFloat32(base + plyOffsets.scale_1, scaleLogs[b + 1], true);
+      dataView.setFloat32(base + plyOffsets.scale_2, scaleLogs[b + 2], true);
     }
   }
   const zip = new JSZip();
@@ -1515,6 +1680,7 @@ async function saveToDatabase(): Promise<void> {
     plyBytes = ply;
     baselineCenters = centers.slice();
     baselineOpacityLogits = opacityLogits.slice();
+    baselineScaleLogs = scaleLogs.slice();
     faceWidth = 1;
     faceWidthGesture = null;
     updateFaceWidthUI();
@@ -1567,6 +1733,8 @@ function bindEvents(): void {
         tool === 'push' ||
         tool === 'smooth' ||
         tool === 'flatten' ||
+        tool === 'blur' ||
+        tool === 'transparent' ||
         tool === 'eraser'
       ) {
         setTool(tool);
@@ -1579,6 +1747,13 @@ function bindEvents(): void {
   });
   strengthInput.addEventListener('input', () => {
     brushStrength = Math.min(1, Math.max(0.05, Number(strengthInput.value) || 0.4));
+    updateBrushUI();
+  });
+  transparencyStepInput.addEventListener('input', () => {
+    transparencyStep = Math.min(
+      TRANSPARENCY_STEP_MAX,
+      Math.max(TRANSPARENCY_STEP_MIN, (Number(transparencyStepInput.value) || 5) / 100),
+    );
     updateBrushUI();
   });
   depthInput.addEventListener('input', () => {
@@ -1617,6 +1792,8 @@ function bindEvents(): void {
     else if (event.key === '4') setTool('smooth');
     else if (event.key === '5') setTool('flatten');
     else if (event.key === '6' || event.key.toLowerCase() === 'e') setTool('eraser');
+    else if (event.key === '7' || event.key.toLowerCase() === 'b') setTool('blur');
+    else if (event.key === '8' || event.key.toLowerCase() === 't') setTool('transparent');
     else if (event.key.toLowerCase() === '[') {
       brushRadius = Math.max(10, brushRadius - 6);
       updateBrushUI();
@@ -1641,9 +1818,12 @@ function exposeDebugApi(): void {
       tool: activeTool,
       radius: brushRadius,
       strength: brushStrength,
+      transparencyStep,
       depthReach,
       faceWidth,
       erasedCount: countErasedSplats(),
+      blurredCount: countBlurredSplats(),
+      fadedCount: countFadedSplats(),
       neighborsReady,
       undoDepth: undoStack.length,
       redoDepth: redoStack.length,
@@ -1659,6 +1839,21 @@ function exposeDebugApi(): void {
     getOpacity: (index: number) => {
       if (index < 0 || index >= vertexCount) return null;
       return { logit: opacityLogits[index], opacity: opacities[index] };
+    },
+    getBaselineOpacity: (index: number) => {
+      if (index < 0 || index >= vertexCount) return null;
+      const logit = baselineOpacityLogits[index];
+      return { logit, opacity: 1 / (1 + Math.exp(-logit)) };
+    },
+    getScale: (index: number) => {
+      if (index < 0 || index >= vertexCount) return null;
+      const b = index * 3;
+      return {
+        scale0: scaleLogs[b],
+        scale1: scaleLogs[b + 1],
+        scale2: scaleLogs[b + 2],
+        size: sizes[index],
+      };
     },
     setTool,
     undo,
@@ -1685,6 +1880,32 @@ function exposeDebugApi(): void {
         if (opacityLogits[i] <= ERASED_OPACITY_LOGIT + 1e-4) erased.push(i);
       }
       return erased;
+    },
+    findBlurredIndices: () => {
+      const blurred: number[] = [];
+      for (let i = 0; i < vertexCount; i += 1) {
+        const b = i * 3;
+        if (
+          Math.abs(scaleLogs[b] - baselineScaleLogs[b]) > 1e-6 ||
+          Math.abs(scaleLogs[b + 1] - baselineScaleLogs[b + 1]) > 1e-6 ||
+          Math.abs(scaleLogs[b + 2] - baselineScaleLogs[b + 2]) > 1e-6
+        ) {
+          blurred.push(i);
+        }
+      }
+      return blurred;
+    },
+    findFadedIndices: () => {
+      const faded: number[] = [];
+      for (let i = 0; i < vertexCount; i += 1) {
+        if (
+          opacityLogits[i] > ERASED_OPACITY_LOGIT + 1e-4 &&
+          opacityLogits[i] < baselineOpacityLogits[i] - 1e-6
+        ) {
+          faded.push(i);
+        }
+      }
+      return faded;
     },
     project: (index: number) => {
       if (!camera || index < 0 || index >= vertexCount) return null;
@@ -1716,6 +1937,34 @@ function countErasedSplats(): number {
   let count = 0;
   for (let i = 0; i < vertexCount; i += 1) {
     if (opacityLogits[i] <= ERASED_OPACITY_LOGIT + 1e-4) count += 1;
+  }
+  return count;
+}
+
+function countBlurredSplats(): number {
+  let count = 0;
+  for (let i = 0; i < vertexCount; i += 1) {
+    const b = i * 3;
+    if (
+      Math.abs(scaleLogs[b] - baselineScaleLogs[b]) > 1e-6 ||
+      Math.abs(scaleLogs[b + 1] - baselineScaleLogs[b + 1]) > 1e-6 ||
+      Math.abs(scaleLogs[b + 2] - baselineScaleLogs[b + 2]) > 1e-6
+    ) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function countFadedSplats(): number {
+  let count = 0;
+  for (let i = 0; i < vertexCount; i += 1) {
+    if (
+      opacityLogits[i] > ERASED_OPACITY_LOGIT + 1e-4 &&
+      opacityLogits[i] < baselineOpacityLogits[i] - 1e-6
+    ) {
+      count += 1;
+    }
   }
   return count;
 }

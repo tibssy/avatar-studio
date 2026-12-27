@@ -176,7 +176,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   ghost edges** panel sets whole-avatar **Transparency** and an optional ghost silhouette fade
   (Edge fade, Opaque radius, Feather) rendered by the lab's avatar vertex shader;
 - open the **avatar sculpt editor** (`/avatar-editor.html?avatar=<id>`, linked from **Edit avatar** in
-  the Editor header) to edit existing Gaussian splats with MeshMixer-style brushes:
+  the Editor header) to edit existing Gaussian splats with MeshMixer-style brushes (**Elevate**, **Push**,
+  **Smooth**, **Flatten**, **Blur**, **Transparent** and **Eraser**); Blur enlarges splat scales (Alt
+  sharpens) and Transparent fades opacity by a configurable small **Fade step** percentage per dab:
   - **Face width** slider (80–120%) stretches or slims facial splats horizontally around the head
     centre — lower for slimmer cheeks/jaw, higher for a rounder face — with a soft falloff into the
     neck and top of the hat, integrated with undo/redo/reset and saved into `offset.ply`;

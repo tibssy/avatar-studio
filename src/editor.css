@@ -251,6 +251,12 @@ a:hover {
   box-shadow: 0 0 0 1px rgba(7, 12, 20, 0.55), inset 0 0 12px rgba(251, 113, 133, 0.16);
 }
 
+.ed-brush-ring.is-transparent {
+  border-color: rgba(147, 197, 253, 0.95);
+  border-style: dotted;
+  box-shadow: 0 0 0 1px rgba(7, 12, 20, 0.55), inset 0 0 12px rgba(96, 165, 250, 0.18);
+}
+
 .ed-viewport-foot {
   flex: 0 0 auto;
   display: flex;
