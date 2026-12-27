@@ -99,14 +99,11 @@ let loading: Promise<void> | null = null;
 let backend: 'webgpu' | 'wasm' = 'wasm';
 let loadMetrics: Record<string, number> = {};
 
-async function fetchWithProgress(
-  file: (typeof SERVER_FILES)[number],
+async function readStreamBytes(
+  res: Response,
+  total: number,
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array> {
-  const url = new URL(MODEL_BASE + file.path, scope.location.href).href;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch ${file.path}: HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length') || file.bytes);
   if (!res.body) {
     const bytes = new Uint8Array(await res.arrayBuffer());
     onProgress(bytes.byteLength, total);
@@ -135,6 +132,59 @@ async function fetchWithProgress(
     offset += chunk.length;
   }
   return out;
+}
+
+async function fetchChunkedModel(
+  path: string,
+  fallbackBytes: number,
+  onProgress: (loaded: number, total: number) => void,
+): Promise<Uint8Array | null> {
+  const manifestUrl = new URL(`${MODEL_BASE}${path}.parts.json?v=1`, scope.location.href).href;
+  const manifestRes = await fetch(manifestUrl);
+  if (!manifestRes.ok) return null;
+  const manifest = (await manifestRes.json()) as { bytes?: number; parts?: string[] };
+  const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
+  if (parts.length === 0) throw new Error(`Empty model parts manifest: ${path}`);
+  const total = Number(manifest.bytes) || fallbackBytes;
+  onProgress(0, total);
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (const part of parts) {
+    const partRes = await fetch(new URL(MODEL_BASE + part, scope.location.href).href);
+    if (!partRes.ok) throw new Error(`Failed to fetch ${part}: HTTP ${partRes.status}`);
+    const bytes = new Uint8Array(await partRes.arrayBuffer());
+    chunks.push(bytes);
+    received += bytes.length;
+    onProgress(received, total);
+  }
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+async function fetchWithProgress(
+  file: (typeof SERVER_FILES)[number],
+  onProgress: (loaded: number, total: number) => void,
+): Promise<Uint8Array> {
+  const url = new URL(MODEL_BASE + file.path, scope.location.href).href;
+  const res = await fetch(url);
+  if (!res.ok) {
+    try {
+      const chunked = await fetchChunkedModel(file.path, file.bytes, onProgress);
+      if (chunked) return chunked;
+    } catch (error) {
+      throw new Error(
+        `Failed to fetch ${file.path}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    throw new Error(`Failed to fetch ${file.path}: HTTP ${res.status}`);
+  }
+  const total = Number(res.headers.get('content-length') || file.bytes);
+  return readStreamBytes(res, total, onProgress);
 }
 
 async function hardwareWebGpuAvailable(): Promise<boolean> {

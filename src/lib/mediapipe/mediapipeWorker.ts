@@ -174,15 +174,16 @@ function hasHardwareWebGpu(): Promise<boolean> {
   }
 }
 
-async function fetchModelBytes(
-  model: MediaPipeModel,
+interface ModelPartsManifest {
+  bytes?: number;
+  parts?: string[];
+}
+
+async function readStreamBytes(
+  res: Response,
+  total: number,
   progress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array> {
-  const spec = MODELS[model];
-  const url = new URL(MODEL_BASE + spec.file, scope.location.href).href;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`Failed to fetch MediaPipe ${spec.file}: HTTP ${res.status}`);
-  const total = Number(res.headers.get('content-length') || spec.bytes);
   if (!res.body) {
     const buffer = await res.arrayBuffer();
     progress(buffer.byteLength, total);
@@ -211,6 +212,61 @@ async function fetchModelBytes(
     offset += chunk.length;
   }
   return out;
+}
+
+async function fetchChunkedModel(
+  path: string,
+  fallbackBytes: number,
+  progress: (loaded: number, total: number) => void,
+): Promise<Uint8Array | null> {
+  const manifestUrl = new URL(`${MODEL_BASE}${path}.parts.json?v=1`, scope.location.href).href;
+  const manifestRes = await fetch(manifestUrl);
+  if (!manifestRes.ok) return null;
+  const manifest = (await manifestRes.json()) as ModelPartsManifest;
+  const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
+  if (parts.length === 0) throw new Error(`Empty model parts manifest: ${path}`);
+  const total = Number(manifest.bytes) || fallbackBytes;
+  progress(0, total);
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (const part of parts) {
+    const partRes = await fetch(new URL(MODEL_BASE + part, scope.location.href).href);
+    if (!partRes.ok) throw new Error(`Failed to fetch ${part}: HTTP ${partRes.status}`);
+    const bytes = new Uint8Array(await partRes.arrayBuffer());
+    chunks.push(bytes);
+    received += bytes.length;
+    progress(received, total);
+  }
+  const out = new Uint8Array(received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
+async function fetchModelBytes(
+  model: MediaPipeModel,
+  progress: (loaded: number, total: number) => void,
+): Promise<Uint8Array> {
+  const spec = MODELS[model];
+  const url = new URL(MODEL_BASE + spec.file, scope.location.href).href;
+  const res = await fetch(url);
+  if (!res.ok) {
+    // Production hosts large model files as <50 MB parts in public storage.
+    try {
+      const chunked = await fetchChunkedModel(spec.file, spec.bytes, progress);
+      if (chunked) return chunked;
+    } catch (error) {
+      throw new Error(
+        `Failed to fetch MediaPipe ${spec.file}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    throw new Error(`Failed to fetch MediaPipe ${spec.file}: HTTP ${res.status}`);
+  }
+  const total = Number(res.headers.get('content-length') || spec.bytes);
+  return readStreamBytes(res, total, progress);
 }
 
 let pkg: TasksAudioModule | null = null;
