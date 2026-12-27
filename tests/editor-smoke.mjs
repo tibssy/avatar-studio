@@ -167,12 +167,13 @@ try {
   });
   page.on('requestfailed', (request) => failedRequests.push(`${request.url()} — ${request.failure()?.errorText ?? 'failed'}`));
 
-  await page.goto(`${origin}/editor.html?avatar=elf-me-01-refined-v2`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}/avatar-editor.html?avatar=elf-me-01-refined-v2`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => window.__avatarEditor?.getState?.().loaded === true, null, { timeout: 30000 });
   const initial = await page.evaluate(() => window.__avatarEditor.getState());
   assert(initial.splats === 20018, `Expected 20,018 splats, got ${initial.splats}`);
   assert(initial.editedCount === 0, `Expected clean initial state, got ${initial.editedCount}`);
   assert(initial.storagePath === 'elf-editor-test.zip', `Unexpected storage path: ${initial.storagePath}`);
+  assert(initial.neighborsReady === false, 'Neighbor graph should be built lazily after load.');
   const removedUi = await page.evaluate(() => ({
     ids: ['ed-bg-tabs', 'ed-bg-file', 'ed-bg-preview', 'ed-light-color', 'ed-light-brightness', 'ed-light-reset'].filter(
       (id) => document.getElementById(id) !== null,
@@ -214,6 +215,7 @@ try {
   await page.waitForTimeout(150);
   const smoothed = await state();
   assert(smoothed.undoDepth === 2 && smoothed.message.includes('applied'), `Smooth failed: ${JSON.stringify(smoothed)}`);
+  assert(smoothed.neighborsReady === true, 'Smooth brush should initialize the lazy neighbor graph.');
 
   await page.click('.ed-tool[data-tool="flatten"]');
   await page.mouse.move(cx - 18, cy + 12);
@@ -240,6 +242,210 @@ try {
   const undoReset = await state();
   assert(undoReset.editedCount === pushed.editedCount, `Undo reset failed: ${JSON.stringify(undoReset)}`);
 
+  // Face width slider: stretch/slim facial splats with soft falloff,
+  // restoring correctly through undo/redo/reset and saving into the ZIP.
+  const faceWidthIndices = {
+    cheekR: 11988,
+    cheekL: 15145,
+    eyeR: 10170,
+    earR: 31,
+    backHead: 7249,
+    hatTop: 7447,
+    neck: 3228,
+  };
+  const readFaceWidth = () =>
+    page.evaluate((indices) => {
+      const slider = document.getElementById('ed-face-width');
+      const out = document.getElementById('ed-face-width-out');
+      const editor = window.__avatarEditor;
+      return {
+        state: editor.getState(),
+        sliderValue: slider?.value ?? '',
+        sliderDisabled: slider?.disabled ?? true,
+        sliderMin: slider?.min ?? '',
+        sliderMax: slider?.max ?? '',
+        out: out?.textContent ?? '',
+        message: document.getElementById('ed-message')?.textContent ?? '',
+        centers: Object.fromEntries(
+          Object.entries(indices).map(([name, index]) => [name, editor.getCenter(index)]),
+        ),
+      };
+    }, faceWidthIndices);
+  const setFaceWidth = (percent) =>
+    page.evaluate((value) => {
+      const input = document.getElementById('ed-face-width');
+      input.value = String(value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    }, percent);
+  const assertCenterClose = (actual, expected, label) => {
+    assert(
+      actual && expected && actual.every((value, index) => Math.abs(value - expected[index]) < 1e-5),
+      `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+    );
+  };
+  const faceInitial = await readFaceWidth();
+  assert(
+    faceInitial.sliderValue === '100' &&
+      faceInitial.out === '100%' &&
+      !faceInitial.sliderDisabled &&
+      faceInitial.sliderMin === '80' &&
+      faceInitial.sliderMax === '120' &&
+      faceInitial.state.faceWidth === 1,
+    `Face width slider initial state mismatch: ${JSON.stringify({ slider: faceInitial.sliderValue, out: faceInitial.out, disabled: faceInitial.sliderDisabled, state: faceInitial.state.faceWidth })}`,
+  );
+
+  await setFaceWidth(115);
+  const faceRounder = await readFaceWidth();
+  assert(
+    faceRounder.state.faceWidth === 1.15 &&
+      faceRounder.sliderValue === '115' &&
+      faceRounder.out === '115%' &&
+      faceRounder.state.editedCount > 15000 &&
+      /rounder/.test(faceRounder.message),
+    `Face width widening failed: ${JSON.stringify({ width: faceRounder.state.faceWidth, edited: faceRounder.state.editedCount, out: faceRounder.out, message: faceRounder.message })}`,
+  );
+  for (const name of ['cheekR', 'cheekL', 'eyeR', 'earR', 'backHead']) {
+    const before = faceInitial.centers[name];
+    const after = faceRounder.centers[name];
+    assert(
+      Math.abs(after[0] - before[0] * 1.15) < 1e-5 &&
+        Math.abs(after[1] - before[1]) < 1e-5 &&
+        Math.abs(after[2] - before[2]) < 1e-5,
+      `Face splat ${name} did not widen by 15% around x=0: before=${JSON.stringify(before)}, after=${JSON.stringify(after)}`,
+    );
+  }
+  for (const name of ['hatTop', 'neck']) {
+    assertCenterClose(faceRounder.centers[name], faceInitial.centers[name], `Face falloff should leave ${name} untouched`);
+  }
+
+  await page.click('#ed-undo');
+  const faceUndo = await readFaceWidth();
+  assert(
+    faceUndo.state.faceWidth === 1 &&
+      faceUndo.sliderValue === '100' &&
+      faceUndo.out === '100%' &&
+      faceUndo.state.editedCount === undoReset.editedCount,
+    `Undo face width failed: ${JSON.stringify({ width: faceUndo.state.faceWidth, slider: faceUndo.sliderValue, edited: faceUndo.state.editedCount })}`,
+  );
+  assertCenterClose(faceUndo.centers.cheekR, faceInitial.centers.cheekR, 'Undo should restore the widened cheek');
+
+  await page.click('#ed-redo');
+  const faceRedo = await readFaceWidth();
+  assert(
+    faceRedo.state.faceWidth === 1.15 &&
+      faceRedo.sliderValue === '115' &&
+      Math.abs(faceRedo.centers.cheekR[0] - faceInitial.centers.cheekR[0] * 1.15) < 1e-5,
+    `Redo face width failed: ${JSON.stringify({ width: faceRedo.state.faceWidth, slider: faceRedo.sliderValue, cheek: faceRedo.centers.cheekR })}`,
+  );
+
+  await setFaceWidth(85);
+  const faceSlimmer = await readFaceWidth();
+  assert(
+    faceSlimmer.state.faceWidth === 0.85 &&
+      faceSlimmer.out === '85%' &&
+      /slimmer/.test(faceSlimmer.message) &&
+      Math.abs(faceSlimmer.centers.cheekR[0] - faceInitial.centers.cheekR[0] * 0.85) < 1e-5,
+    `Face width slimming failed: ${JSON.stringify({ width: faceSlimmer.state.faceWidth, out: faceSlimmer.out, message: faceSlimmer.message, cheek: faceSlimmer.centers.cheekR })}`,
+  );
+  await page.click('#ed-undo');
+  const faceBackToRounder = await readFaceWidth();
+  assert(
+    faceBackToRounder.state.faceWidth === 1.15 &&
+      Math.abs(faceBackToRounder.centers.cheekR[0] - faceInitial.centers.cheekR[0] * 1.15) < 1e-5,
+    `Undo slim face width failed: ${JSON.stringify({ width: faceBackToRounder.state.faceWidth, cheek: faceBackToRounder.centers.cheekR })}`,
+  );
+
+  await page.click('#ed-reset');
+  const faceReset = await readFaceWidth();
+  assert(
+    faceReset.state.faceWidth === 1 &&
+      faceReset.sliderValue === '100' &&
+      faceReset.out === '100%' &&
+      faceReset.state.editedCount === 0,
+    `Reset should clear the face width slider: ${JSON.stringify({ width: faceReset.state.faceWidth, slider: faceReset.sliderValue, edited: faceReset.state.editedCount })}`,
+  );
+  await page.click('#ed-undo');
+  const faceAfterResetUndo = await readFaceWidth();
+  assert(
+    faceAfterResetUndo.state.faceWidth === 1.15 &&
+      faceAfterResetUndo.sliderValue === '115' &&
+      Math.abs(faceAfterResetUndo.centers.cheekR[0] - faceInitial.centers.cheekR[0] * 1.15) < 1e-5,
+    `Undo reset should restore face width: ${JSON.stringify({ width: faceAfterResetUndo.state.faceWidth, slider: faceAfterResetUndo.sliderValue, cheek: faceAfterResetUndo.centers.cheekR })}`,
+  );
+
+  // Eraser brush: hides splats under the drag by setting their opacity logit,
+  // and works with undo/redo and saving.
+  await page.click('.ed-tool[data-tool="eraser"]');
+  const preEraser = await page.evaluate(() => ({
+    state: window.__avatarEditor.getState(),
+    strengthDisabled: document.getElementById('ed-strength')?.disabled ?? false,
+    depthDisabled: document.getElementById('ed-depth')?.disabled ?? false,
+    hasEraserButton: Boolean(document.querySelector('.ed-tool[data-tool="eraser"]')),
+  }));
+  assert(
+    preEraser.hasEraserButton &&
+      preEraser.state.tool === 'eraser' &&
+      preEraser.state.erasedCount === 0 &&
+      preEraser.strengthDisabled === true &&
+      preEraser.depthDisabled === true,
+    `Eraser tool state mismatch: ${JSON.stringify({ tool: preEraser.state.tool, erased: preEraser.state.erasedCount, strengthDisabled: preEraser.strengthDisabled, depthDisabled: preEraser.depthDisabled, hasButton: preEraser.hasEraserButton })}`,
+  );
+  await page.mouse.move(cx + 28, cy - 18);
+  await page.mouse.down();
+  await page.mouse.move(cx + 28, cy + 22, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(180);
+  const erased = await page.evaluate(() => {
+    const editor = window.__avatarEditor;
+    const state = editor.getState();
+    const erasedIndices = editor.findErasedIndices();
+    return {
+      state,
+      erasedIndices,
+      opacity: erasedIndices.length > 0 ? editor.getOpacity(erasedIndices[0]) : null,
+    };
+  });
+  assert(
+    erased.state.erasedCount > 0 &&
+      erased.erasedIndices.length === erased.state.erasedCount &&
+      erased.state.editedCount >= preEraser.state.editedCount &&
+      /Splats erased/.test(erased.state.message),
+    `Eraser did not erase splats: ${JSON.stringify({ erased: erased.state.erasedCount, indices: erased.erasedIndices.length, edited: erased.state.editedCount, message: erased.state.message })}`,
+  );
+  assert(
+    erased.opacity && erased.opacity.logit <= -29.9 && erased.opacity.opacity < 0.01,
+    `Erased splat opacity was not hidden: ${JSON.stringify(erased.opacity)}`,
+  );
+  const erasedIndex = erased.erasedIndices[0];
+
+  await page.click('#ed-undo');
+  const eraserUndo = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    opacity: window.__avatarEditor.getOpacity(index),
+  }), erasedIndex);
+  assert(
+    eraserUndo.state.erasedCount === 0 &&
+      eraserUndo.state.editedCount === preEraser.state.editedCount &&
+      eraserUndo.opacity &&
+      eraserUndo.opacity.logit > -29 &&
+      eraserUndo.opacity.opacity > 0.01,
+    `Undo eraser failed: ${JSON.stringify({ erased: eraserUndo.state.erasedCount, edited: eraserUndo.state.editedCount, opacity: eraserUndo.opacity })}`,
+  );
+
+  await page.click('#ed-redo');
+  const eraserRedo = await page.evaluate((index) => ({
+    state: window.__avatarEditor.getState(),
+    opacity: window.__avatarEditor.getOpacity(index),
+  }), erasedIndex);
+  assert(
+    eraserRedo.state.erasedCount === erased.state.erasedCount &&
+      eraserRedo.state.editedCount === erased.state.editedCount &&
+      eraserRedo.opacity &&
+      eraserRedo.opacity.logit <= -29.9,
+    `Redo eraser failed: ${JSON.stringify({ erased: eraserRedo.state.erasedCount, edited: eraserRedo.state.editedCount, opacity: eraserRedo.opacity })}`,
+  );
+
   // Apply one more brush stroke and save (mock Supabase storage + row update).
   await page.click('.ed-tool[data-tool="elevate"]');
   await page.mouse.move(cx - 10, cy + 15);
@@ -252,6 +458,16 @@ try {
     () => /Saved to database/.test(window.__avatarEditor.getState().message),
     null,
     { timeout: 60000 },
+  );
+  const savedEditorState = await readFaceWidth();
+  assert(
+    savedEditorState.state.faceWidth === 1 &&
+      savedEditorState.sliderValue === '100' &&
+      savedEditorState.out === '100%' &&
+      savedEditorState.state.editedCount === 0 &&
+      savedEditorState.state.erasedCount === erased.state.erasedCount &&
+      !savedEditorState.sliderDisabled,
+    `Save should bake and neutralize the face width slider and keep erased splats hidden: ${JSON.stringify({ width: savedEditorState.state.faceWidth, slider: savedEditorState.sliderValue, out: savedEditorState.out, edited: savedEditorState.state.editedCount, erased: savedEditorState.state.erasedCount, disabled: savedEditorState.sliderDisabled })}`,
   );
   assert(uploadedZip && uploadedZip.length > 3_000_000, `Edited ZIP was not uploaded or is too small: ${uploadedZip?.length}`);
   assert(!uploadedBackground, 'Avatar sculpt editor must not upload background images.');
@@ -286,7 +502,29 @@ try {
       changedRows += 1;
     }
   }
-  assert(changedRows > 0 && changedRows < 8000, `Saved PLY should only rewrite edited rows, got ${changedRows} changed rows.`);
+  assert(changedRows > 15000 && changedRows < 20018, `Saved PLY should rewrite edited rows only, got ${changedRows} changed rows.`);
+  const unchangedRowIndices = [7447, 3228];
+  for (const rowIndex of unchangedRowIndices) {
+    const offset = headerEnd + rowIndex * 68;
+    assert(
+      Buffer.compare(Buffer.from(savedPly.subarray(offset, offset + 12)), Buffer.from(originalPly.subarray(offset, offset + 12))) === 0,
+      `Row ${rowIndex} should remain byte-identical after face-width falloff.`,
+    );
+  }
+  const faceRowOffset = headerEnd + 11988 * 68;
+  assert(
+    Buffer.compare(Buffer.from(savedPly.subarray(faceRowOffset, faceRowOffset + 12)), Buffer.from(originalPly.subarray(faceRowOffset, faceRowOffset + 12))) !== 0,
+    'Face-width slider edit was not baked into the saved offset.ply.',
+  );
+  const savedView = new DataView(savedPly.buffer, savedPly.byteOffset, savedPly.byteLength);
+  const originalView = new DataView(originalPly.buffer, originalPly.byteOffset, originalPly.byteLength);
+  const erasedRowOffset = headerEnd + erasedIndex * 68;
+  const savedOpacityLogit = savedView.getFloat32(erasedRowOffset + 36, true);
+  const originalOpacityLogit = originalView.getFloat32(erasedRowOffset + 36, true);
+  assert(
+    savedOpacityLogit <= -29.9 && Math.abs(originalOpacityLogit - savedOpacityLogit) > 1,
+    `Erased splat opacity was not baked into offset.ply: original=${originalOpacityLogit}, saved=${savedOpacityLogit}`,
+  );
   const savedSkin = await savedZip.file('elf-editor-test/skin.glb').async('uint8array');
   const originalSkin = await originalZip.file('elf-me-01-refined/skin.glb').async('uint8array');
   assert(savedSkin.length === originalSkin.length, 'Rig skin.glb size changed.');
@@ -295,7 +533,7 @@ try {
   assert(pageErrors.length === 0, `Page errors: ${pageErrors.join(' | ')}`);
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
-  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, undo/redo/reset, background/lighting UI removed, ${changedRows} edited offsets, ZIP repack + versioned URL save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
+  console.log(`[editor-smoke] PASS — 20,018 splats, Elevate/Push/Smooth/Flatten, Eraser, face-width slider, undo/redo/reset, background/lighting UI removed, ${changedRows} edited offsets, ZIP repack + versioned URL save (${(uploadedZip.length / 1e6).toFixed(2)} MB).`);
 } catch (error) {
   console.error('[editor-smoke] FAIL —', error instanceof Error ? error.message : error);
   if (pageErrors.length) console.error('[editor-smoke] page errors:', pageErrors);

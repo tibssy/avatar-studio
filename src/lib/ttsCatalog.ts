@@ -19,6 +19,7 @@ export interface PocketVoiceAsset {
   id: string;
   label: string;
   url: string;
+  storagePath?: string;
 }
 
 export const CLONED_VOICE_PREFIX = 'clone:';
@@ -110,6 +111,9 @@ export function normalizePocketVoiceAssets(value: unknown): PocketVoiceAsset[] {
       id: raw.id,
       label: typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : raw.id,
       url: raw.url,
+      ...(typeof raw.storage_path === 'string' && raw.storage_path.trim()
+        ? { storagePath: raw.storage_path.trim() }
+        : {}),
     });
   }
   return out;

@@ -94,7 +94,7 @@ export default defineConfig({
         'gaussian-lab': page('gaussian-lab.html'),
         admin: page('admin.html'),
         editor: page('editor.html'),
-        'scene-editor': page('scene-editor.html'),
+        'avatar-editor': page('avatar-editor.html'),
       },
     },
   },

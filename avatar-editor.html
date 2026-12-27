@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#070c14" />
+    <meta name="robots" content="noindex,nofollow" />
+    <meta name="description" content="Avatar sculpt editor for Gaussian Avatar Studio — elevate, push, smooth and flatten Gaussian splats in the browser." />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Avatar Sculpt Editor — Gaussian Avatar Studio</title>
+  </head>
+  <body>
+    <div id="editor-root">
+      <header class="ed-header">
+        <div class="ed-brand">
+          <span class="ed-dot"></span>
+          <div>
+            <strong>Avatar Sculpt Editor</strong>
+            <span id="ed-subtitle">Loading avatar…</span>
+          </div>
+        </div>
+        <div class="ed-header-actions">
+          <a class="ed-btn" href="./admin.html">← Studio</a>
+          <a id="ed-lab-link" class="ed-btn" href="./gaussian-lab.html" target="_blank" rel="noopener">Open Avatar Live ↗</a>
+          <button id="ed-undo" class="ed-btn" type="button" disabled title="Undo (Ctrl+Z)">Undo</button>
+          <button id="ed-redo" class="ed-btn" type="button" disabled title="Redo (Ctrl+Shift+Z)">Redo</button>
+          <button id="ed-reset" class="ed-btn" type="button" disabled title="Reset brush edits">Reset</button>
+          <button id="ed-download" class="ed-btn" type="button" disabled title="Download edited ZIP">Download ZIP</button>
+          <button id="ed-save" class="ed-btn ed-btn-primary" type="button" disabled title="Upload edited sculpt ZIP to Supabase">Save changes</button>
+        </div>
+      </header>
+
+      <main class="ed-main">
+        <section id="ed-config-missing" class="ed-card ed-message-card" hidden>
+          <h1>Supabase is not configured</h1>
+          <p>This editor needs <code>VITE_SUPABASE_URL</code> and <code>VITE_SUPABASE_ANON_KEY</code> at build time (or in <code>.env.local</code> for local dev).</p>
+        </section>
+
+        <section id="ed-auth" class="ed-card ed-message-card" hidden>
+          <h1>Admin sign-in required</h1>
+          <p>Open <a href="./admin.html">Gaussian Avatar Studio</a>, sign in with your magic link, then click the <strong>Sculpt avatar</strong> (pencil) icon on an avatar.</p>
+          <a class="ed-btn ed-btn-primary" href="./admin.html">Go to Admin</a>
+        </section>
+
+        <section id="ed-unauthorized" class="ed-card ed-message-card" hidden>
+          <h1>Not authorized</h1>
+          <p>This account is signed in but is not listed in <code>public.admins</code>.</p>
+          <a class="ed-btn" href="./admin.html">Back to Studio</a>
+        </section>
+
+        <section id="ed-loading" class="ed-card ed-message-card" hidden>
+          <h1 id="ed-loading-title">Loading avatar…</h1>
+          <p id="ed-loading-message">Downloading ZIP, rig and Gaussian data…</p>
+        </section>
+
+        <section id="ed-error" class="ed-card ed-message-card ed-message-error" hidden>
+          <h1>Could not load the editor</h1>
+          <p id="ed-error-message"></p>
+          <a class="ed-btn" href="./admin.html">Back to Studio</a>
+        </section>
+
+        <section id="ed-app" class="ed-app" hidden>
+          <div class="ed-viewport-wrap">
+            <div id="ed-viewport" class="ed-viewport">
+              <canvas id="ed-canvas" aria-label="Editable 3D Gaussian splat preview"></canvas>
+              <div id="ed-brush-ring" class="ed-brush-ring" aria-hidden="true" hidden></div>
+            </div>
+            <div class="ed-viewport-foot">
+              <span id="ed-hint">Left-drag sculpt with the active brush · Right-drag orbit · Wheel zoom · Alt invert</span>
+              <span id="ed-stats">—</span>
+            </div>
+            <p id="ed-message" class="ed-message" role="status" aria-live="polite"></p>
+          </div>
+
+          <aside class="ed-sidebar">
+            <section class="ed-panel">
+              <div class="ed-panel-head">
+                <h2>Brush tools</h2>
+                <span id="ed-active-tool" class="ed-tag">Orbit</span>
+              </div>
+              <div class="ed-tools" role="group" aria-label="Sculpt tools">
+                <button class="ed-tool is-active" type="button" data-tool="orbit" title="Orbit view (1)">Orbit</button>
+                <button class="ed-tool" type="button" data-tool="elevate" title="Elevate / lower surface (2)">Elevate</button>
+                <button class="ed-tool" type="button" data-tool="push" title="Push / pull surface (3)">Push</button>
+                <button class="ed-tool" type="button" data-tool="smooth" title="Smooth surface (4)">Smooth</button>
+                <button class="ed-tool" type="button" data-tool="flatten" title="Flatten surface (5)">Flatten</button>
+                <button class="ed-tool" type="button" data-tool="eraser" title="Erase splats (6 or E)">Eraser</button>
+              </div>
+              <p id="ed-tool-help" class="ed-help">Left-drag (or one finger) to orbit · right-drag to orbit · wheel to zoom. Pick a brush to sculpt.</p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Brush settings</h2>
+              <label class="ed-slider"><span>Radius</span><input id="ed-radius" type="range" min="10" max="180" step="1" value="64" /><output id="ed-radius-out">64 px</output></label>
+              <label class="ed-slider"><span>Strength</span><input id="ed-strength" type="range" min="0.05" max="1" step="0.01" value="0.4" /><output id="ed-strength-out">40%</output></label>
+              <label class="ed-slider"><span>Depth reach</span><input id="ed-depth" type="range" min="0.015" max="0.2" step="0.005" value="0.06" /><output id="ed-depth-out">6.0 cm</output></label>
+              <p class="ed-help">
+                Only the front surface within <strong>Depth reach</strong> of the nearest splat under the brush is edited.
+                <strong>Elevate</strong> raises along the outward surface direction — hold <kbd>Alt</kbd> to press inward.
+                <strong>Push</strong> pulls the surface across the view plane.
+                <strong>Smooth</strong> relaxes neighbouring splats.
+                <strong>Flatten</strong> pulls the patch toward its average plane.
+                <strong>Eraser</strong> hides all splats inside the brush circle (through the avatar depth) by
+                setting their opacity to zero.
+              </p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Face shape</h2>
+              <label class="ed-slider">
+                <span>Face width</span>
+                <input id="ed-face-width" type="range" min="80" max="120" step="1" value="100" disabled />
+                <output id="ed-face-width-out">100%</output>
+              </label>
+              <div class="ed-scale-labels" aria-hidden="true">
+                <span>Slimmer</span>
+                <span>Neutral</span>
+                <span>Rounder</span>
+              </div>
+              <p class="ed-help">
+                Stretches the face horizontally around the head centre: lower to slim the cheeks and jaw, raise to
+                round them out. A soft falloff blends into the neck and top of the hat; changes are saved as splat offsets.
+              </p>
+            </section>
+
+            <section class="ed-panel">
+              <h2>Rig-safe editing</h2>
+              <p class="ed-help">
+                Edits move existing Gaussian offsets only: the 20,018 splat anchors, rig, ARKit blendshapes, animations and iris-occlusion metadata stay untouched. Editing the back of the head is not useful (one-shot head).
+              </p>
+              <p class="ed-help">
+                Background, lighting, voice and avatar transform are edited in the <a href="./editor.html">Editor</a>.
+              </p>
+              <dl class="ed-facts">
+                <div><dt>Splats</dt><dd id="ed-fact-splats">—</dd></div>
+                <div><dt>Edited splats</dt><dd id="ed-fact-edited">0</dd></div>
+                <div><dt>Storage path</dt><dd id="ed-fact-path">—</dd></div>
+              </dl>
+            </section>
+          </aside>
+        </section>
+      </main>
+    </div>
+    <script type="module" src="/src/avatar-editor.ts"></script>
+  </body>
+</html>

@@ -162,6 +162,9 @@ try {
       expressionChannels: Object.keys(lab?.getExpressionData() ?? {}).length,
       irisOcclusionLeft: lab?.renderer?.irisOcclusionConfig?.left_iris?.length ?? 0,
       irisOcclusionRight: lab?.renderer?.irisOcclusionConfig?.right_iris?.length ?? 0,
+      targetFps: lab?.getRenderStats?.().targetFps ?? 0,
+      fpsLabel: document.getElementById('lab-fps-btn')?.textContent?.trim() ?? '',
+      fpsPressed: document.getElementById('lab-fps-btn')?.getAttribute('aria-pressed') ?? '',
       watermarkText: watermark?.textContent?.trim() ?? '',
       watermarkVisible: Boolean(watermark && !watermark.hidden && watermark.getBoundingClientRect().width > 0),
       disclosureText: disclosure?.textContent?.trim() ?? '',
@@ -180,6 +183,27 @@ try {
   assert(
     labInfo.irisOcclusionLeft > 0 && labInfo.irisOcclusionRight > 0,
     `Iris occlusion config missing, eyeballs will show through blinking lids: ${JSON.stringify(labInfo)}`,
+  );
+  assert(
+    labInfo.targetFps === 60 && labInfo.fpsLabel === '60 FPS' && labInfo.fpsPressed === 'false',
+    `Default render cap should be 60 fps: ${JSON.stringify({ targetFps: labInfo.targetFps, fpsLabel: labInfo.fpsLabel, fpsPressed: labInfo.fpsPressed })}`,
+  );
+  await page.click('#lab-fps-btn');
+  await page.waitForFunction(
+    () => window.__gaussianLab?.getRenderStats?.().targetFps === 30,
+    null,
+    { timeout: 5000 },
+  );
+  const fps30 = await page.evaluate(() => ({
+    label: document.getElementById('lab-fps-btn')?.textContent?.trim() ?? '',
+    pressed: document.getElementById('lab-fps-btn')?.getAttribute('aria-pressed') ?? '',
+  }));
+  assert(fps30.label === '30 FPS' && fps30.pressed === 'true', `FPS toggle did not switch to 30: ${JSON.stringify(fps30)}`);
+  await page.click('#lab-fps-btn');
+  await page.waitForFunction(
+    () => window.__gaussianLab?.getRenderStats?.().targetFps === 60,
+    null,
+    { timeout: 5000 },
   );
   assert(labInfo.watermarkText === 'AI Generated' && labInfo.watermarkVisible, `AI Generated badge missing: ${JSON.stringify(labInfo)}`);
   assert(
@@ -361,9 +385,9 @@ try {
   await page.waitForTimeout(400);
   await page.screenshot({ path: join(artifactsDir, 'lab-main.png') });
 
-  // 7. Camera face-position following (eyes + slight head); expressions stay manual.
+  // 7. Camera face-position following (eyes + slight head) using Track face.
   if (fakeCamera) {
-    await page.click('#lab-camera-btn');
+    await page.click('#lab-track-face-btn');
     await page.waitForFunction(
       () => /Camera following your face/.test(document.querySelector('#lab-status')?.textContent ?? ''),
       null,
@@ -503,7 +527,63 @@ try {
       { timeout: 8000 },
     );
 
-    await page.click('#lab-camera-btn');
+    // Copy face emotion is an independent toggle sharing the same camera.
+    await page.click('#lab-copy-emotion-btn');
+    const copiedEmotion = await page.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const state = lab?.getTrackingState?.();
+        if (!state?.emotionActive) return false;
+        const weights = lab.getExpressionData();
+        const names = [
+          'mouthSmileLeft', 'mouthSmileRight', 'mouthFrownLeft', 'mouthFrownRight',
+          'eyeBlinkLeft', 'eyeBlinkRight', 'jawOpen', 'browInnerUp',
+          'eyeSquintLeft', 'eyeSquintRight', 'mouthPucker', 'mouthStretchLeft', 'mouthStretchRight',
+        ];
+        const max = Math.max(...names.map((name) => weights[name] ?? 0));
+        return max > 0.08 ? { max, state } : false;
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const copiedState = await copiedEmotion.jsonValue();
+    assert(copiedState.state.trackFace && copiedState.state.copyEmotion, 'Both camera toggles should stay active.');
+    const gazeBypass = await page.evaluate(() => window.__gaussianLab.renderer.getGazeOffset?.() === null);
+    assert(gazeBypass, 'Renderer look-at should yield to copied eyeLook channels while Copy face emotion is active.');
+    assert(
+      Number.isFinite(copiedState.state.pose?.roll) && Number.isFinite(copiedState.state.copyHead?.yaw),
+      `Head pose copy state missing: ${JSON.stringify(copiedState.state)}`,
+    );
+    assert(
+      (await page.locator('#lab-track-face-btn').getAttribute('aria-pressed')) === 'true' &&
+        (await page.locator('#lab-copy-emotion-btn').getAttribute('aria-pressed')) === 'true',
+      'Camera toggle buttons should report pressed state.',
+    );
+    assert(await page.locator('#lab-preview').isVisible(), 'Camera preview should stay visible while copying expressions.');
+
+    // Turning Track face off keeps the shared camera alive for Copy face emotion.
+    await page.click('#lab-track-face-btn');
+    await page.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getTrackingState?.();
+        return state && !state.trackFace && state.cameraOn && state.copyEmotion;
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const emotionOnly = await page.evaluate(() => ({
+      tracking: window.__gaussianLab.isTracking(),
+      copying: window.__gaussianLab.isCopyingEmotion(),
+      state: window.__gaussianLab.getTrackingState(),
+      recenterDisabled: document.getElementById('lab-recenter-btn')?.disabled,
+    }));
+    assert(!emotionOnly.tracking && emotionOnly.state.trackFace === false, 'Track face should turn off independently.');
+    assert(emotionOnly.copying && emotionOnly.state.emotionActive, 'Copy face emotion should keep running without Track face.');
+    assert(emotionOnly.recenterDisabled === true, 'Recenter should be disabled when only Copy face emotion is on.');
+    assert(await page.locator('#lab-preview').isVisible(), 'Camera preview should remain visible for Copy face emotion.');
+
+    // Turning the second toggle off stops the shared camera.
+    await page.click('#lab-copy-emotion-btn');
     await page.waitForFunction(
       () => document.querySelector('#lab-preview')?.hasAttribute('hidden') === true,
       null,
@@ -511,13 +591,15 @@ try {
     );
     const stopped = await page.evaluate(() => ({
       tracking: window.__gaussianLab.isTracking(),
+      copying: window.__gaussianLab.isCopyingEmotion(),
       recenterDisabled: document.getElementById('lab-recenter-btn')?.disabled,
       state: window.__gaussianLab.getTrackingState(),
     }));
-    assert(!stopped.tracking && stopped.state.tracking === false, 'Tracking should stop after Stop camera.');
-    assert(stopped.recenterDisabled === true && stopped.state.recenterEnabled === false, 'Recenter should be disabled after Stop camera.');
+    assert(!stopped.tracking && stopped.state.tracking === false, 'Tracking should stop after turning off both camera toggles.');
+    assert(!stopped.copying && stopped.state.copyEmotion === false && !stopped.state.cameraOn, 'Camera should stop after both toggles are off.');
+    assert(stopped.recenterDisabled === true && stopped.state.recenterEnabled === false, 'Recenter should be disabled after camera stops.');
     console.log(
-      `[lab-smoke] face follow active; yaw=${yawState.gaze.yawDeg.toFixed(1)}° pitch=${pitchState.gaze.pitchDeg.toFixed(1)}°`,
+      `[lab-smoke] face follow active; yaw=${yawState.gaze.yawDeg.toFixed(1)}° pitch=${pitchState.gaze.pitchDeg.toFixed(1)}°; emotion copy max=${copiedState.max.toFixed(2)}`,
     );
   }
 

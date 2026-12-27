@@ -30,6 +30,7 @@
           <span id="lab-progress" class="lab-pill">Loading…</span>
           <span id="lab-splats" class="lab-pill">20,018 splats</span>
           <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
+          <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
         </div>
       </header>
 
@@ -47,7 +48,8 @@
 
       <div class="lab-dock-wrap">
         <div class="lab-dock" role="toolbar" aria-label="Avatar controls">
-          <button id="lab-camera-btn" class="lab-btn lab-btn-primary" type="button">Start camera</button>
+          <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
+          <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face emotion</button>
           <button id="lab-recenter-btn" class="lab-btn" type="button" disabled title="Set your current face position as the neutral center">Recenter</button>
           <span class="lab-divider" aria-hidden="true"></span>
           <button id="lab-idle-btn" class="lab-btn is-on" type="button" aria-pressed="true">Idle motion</button>
