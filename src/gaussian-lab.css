@@ -361,6 +361,22 @@ button {
   background: var(--muted);
 }
 
+.lab-stt-lang {
+  padding: 1px 7px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  color: #b6c4d6;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.lab-stt-lang.is-detected {
+  border-color: rgba(94, 234, 212, 0.35);
+  color: var(--accent);
+}
+
 .lab-stt.is-active .lab-stt-title i {
   background: #fb7185;
   box-shadow: 0 0 0 4px rgba(251, 113, 133, 0.16);

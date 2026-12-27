@@ -1,18 +1,39 @@
 /**
- * Browser client for live TinyASR streaming transcription with Silero VAD.
+ * Browser client for live TinyASR streaming transcription with Silero VAD and
+ * tinylid automatic spoken-language detection.
  *
  * Audio is captured through an AudioWorklet at the device sample rate,
  * resampled to 16 kHz mono in the worklet, and streamed to a dedicated worker
  * running TinyASR WASM. The worker requires Silero VAD to load the model.
+ * While speaking, tinylid checks the language at increasing speech durations;
+ * when it becomes confident in another language it replays the recorded audio
+ * into a fresh session using that language's model, correcting the history.
  */
-import { TINYASR_MODEL_LANGUAGE, type TinyAsrEvent, type TinyAsrState, type TinyAsrWord } from './protocol';
+import {
+  TINYASR_DEFAULT_LANGUAGE,
+  TINYASR_LANGUAGE_STORAGE_KEY,
+  TINYASR_LID_AT,
+  TINYASR_LID_MOVE,
+  TINYASR_MODELS,
+  tinyAsrLanguageBase,
+  tinyAsrLanguageForModel,
+  tinyAsrLanguageName,
+  tinyAsrModelForLanguage,
+  type TinyAsrEvent,
+  type TinyAsrModelInfo,
+  type TinyAsrState,
+  type TinyAsrTopLanguage,
+  type TinyAsrWord,
+} from './protocol';
 
 export type { TinyAsrState } from './protocol';
 
 interface TinyAsrClientOptions {
   wasmBase: string;
   modelBase: string;
+  /** Fixed starting language; automatic detection still runs when enabled. */
   lang?: string;
+  autoDetect?: boolean;
   onUpdate?: (state: TinyAsrState) => void;
 }
 
@@ -23,6 +44,19 @@ interface MicCapture {
   node: AudioWorkletNode;
   gain: GainNode;
   raw: boolean;
+}
+
+interface LidResult {
+  lang: string;
+  p: number;
+  top: TinyAsrTopLanguage[];
+  sure: boolean;
+}
+
+interface PendingReplay {
+  language: string;
+  model: string;
+  p: number;
 }
 
 const RESAMPLER_WORKLET = `
@@ -69,6 +103,7 @@ registerProcessor('tinyasr-resampler', TinyAsrResampler);
 const PHASE_LABEL: Record<string, string> = {
   wasm: 'Loading speech runtime…',
   vad: 'Loading Silero VAD…',
+  lid: 'Loading language detector…',
   model: 'Loading speech model…',
   para: 'Loading punctuation model…',
   loading: 'Initializing TinyASR…',
@@ -83,6 +118,39 @@ function formatWords(words: TinyAsrWord[]): string {
     .join('');
 }
 
+/** Port of the TinyASR demo's speech-only filter for tinylid. */
+function speechOnly(audio: Float32Array): Float32Array {
+  const hop = 480;
+  const frames = Math.floor(audio.length / hop);
+  if (!frames) return audio.subarray(0, 0);
+  const db = new Float32Array(frames);
+  for (let f = 0; f < frames; f += 1) {
+    let energy = 0;
+    for (let i = f * hop; i < (f + 1) * hop; i += 1) energy += audio[i] * audio[i];
+    db[f] = 10 * Math.log10(energy / hop + 1e-12);
+  }
+  const sorted = [...db].sort((x, y) => x - y);
+  const floor = sorted[Math.floor(frames * 0.1)];
+  const threshold = Math.max(floor + 12, -55);
+  const pad = Math.round(0.2 / 0.03);
+  const keep = new Uint8Array(frames);
+  for (let f = 0; f < frames; f += 1) {
+    if (db[f] > threshold) {
+      for (let g = Math.max(0, f - pad); g <= Math.min(frames - 1, f + pad); g += 1) keep[g] = 1;
+    }
+  }
+  let keptFrames = 0;
+  for (let f = 0; f < frames; f += 1) keptFrames += keep[f];
+  const out = new Float32Array(keptFrames * hop);
+  let offset = 0;
+  for (let f = 0; f < frames; f += 1) {
+    if (!keep[f]) continue;
+    out.set(audio.subarray(f * hop, (f + 1) * hop), offset);
+    offset += hop;
+  }
+  return out;
+}
+
 export class TinyAsrLiveClient {
   private worker: Worker | null = null;
   private ready = false;
@@ -91,7 +159,12 @@ export class TinyAsrLiveClient {
   private error = '';
   private status = '';
   private progress = 0;
-  private lang: string;
+  private language: string;
+  private languageP = 0;
+  private detectingLanguage = false;
+  private currentModel: TinyAsrModelInfo;
+  private readonly fixedLanguage?: string;
+  private readonly autoDetect: boolean;
   private readonly wasmBase: string;
   private readonly modelBase: string;
   private readonly onUpdate?: (state: TinyAsrState) => void;
@@ -107,26 +180,83 @@ export class TinyAsrLiveClient {
   private committed: TinyAsrWord[] = [];
   private open: TinyAsrWord[] = [];
   private tail: TinyAsrWord[] = [];
-  private state: TinyAsrState = {
-    active: false,
-    loading: false,
-    ready: false,
-    status: '',
-    progress: 0,
-    transcript: '',
-    interim: '',
-    error: '',
-  };
+
+  private recordedChunks: Float32Array[] = [];
+  private recordedSamples = 0;
+  private sessionId = 0;
+  private lidStep = 0;
+  private lidBusy = false;
+  private lidConfirmed = false;
+  private lidSeq = 0;
+  private lidRetryAt = 0;
+  private switchingLanguage = false;
+  private pendingReplay: PendingReplay | null = null;
+  private lidWaiters = new Map<number, (top: TinyAsrTopLanguage[] | null) => void>();
+  private state: TinyAsrState;
 
   constructor(options: TinyAsrClientOptions) {
     this.wasmBase = options.wasmBase.endsWith('/') ? options.wasmBase : `${options.wasmBase}/`;
     this.modelBase = options.modelBase.endsWith('/') ? options.modelBase : `${options.modelBase}/`;
-    this.lang = options.lang ?? TINYASR_MODEL_LANGUAGE;
+    this.fixedLanguage = options.lang;
+    this.autoDetect = options.autoDetect ?? true;
     this.onUpdate = options.onUpdate;
+    this.language = this.resolveInitialLanguage();
+    this.currentModel = tinyAsrModelForLanguage(this.language) ?? TINYASR_MODELS[0];
+    this.state = {
+      active: false,
+      loading: false,
+      ready: false,
+      status: '',
+      progress: 0,
+      transcript: '',
+      interim: '',
+      error: '',
+      language: this.language,
+      languageP: 0,
+      detectingLanguage: false,
+    };
   }
 
   getState(): TinyAsrState {
     return { ...this.state };
+  }
+
+  private supportedLanguage(code: string): string | null {
+    const model = tinyAsrModelForLanguage(code);
+    if (!model) return null;
+    if (model.langs.includes(code)) return code;
+    return tinyAsrLanguageForModel(code, model);
+  }
+
+  private loadSavedLanguage(): string | null {
+    try {
+      const saved = localStorage.getItem(TINYASR_LANGUAGE_STORAGE_KEY);
+      return saved ? this.supportedLanguage(saved) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private saveLanguage(code: string): void {
+    try {
+      localStorage.setItem(TINYASR_LANGUAGE_STORAGE_KEY, code);
+    } catch {
+      // localStorage may be unavailable (private mode / sandboxed iframe).
+    }
+  }
+
+  private resolveInitialLanguage(): string {
+    if (this.fixedLanguage) {
+      return this.supportedLanguage(this.fixedLanguage) ?? TINYASR_DEFAULT_LANGUAGE;
+    }
+    const saved = this.loadSavedLanguage();
+    if (saved) return saved;
+    const ui = (typeof navigator !== 'undefined' ? navigator.language : '') || 'en';
+    return this.supportedLanguage(ui) ?? this.supportedLanguage(tinyAsrLanguageBase(ui)) ?? TINYASR_DEFAULT_LANGUAGE;
+  }
+
+  private modelInfoForFile(file: string): TinyAsrModelInfo {
+    return TINYASR_MODELS.find((model) => model.file === file) ?? this.currentModel;
   }
 
   private emit(): void {
@@ -139,6 +269,9 @@ export class TinyAsrLiveClient {
       transcript: this.fullTranscript(),
       interim: this.interimText(),
       error: this.error,
+      language: this.language,
+      languageP: this.languageP,
+      detectingLanguage: this.detectingLanguage,
     };
     this.onUpdate?.({ ...this.state });
   }
@@ -196,7 +329,7 @@ export class TinyAsrLiveClient {
     return worker;
   }
 
-  private ensureReady(): Promise<void> {
+  private ensureReady(initialModel: string): Promise<void> {
     if (this.ready) return Promise.resolve();
     if (this.readyWaiter) {
       return new Promise((resolve, reject) => {
@@ -225,16 +358,22 @@ export class TinyAsrLiveClient {
         type: 'init',
         wasmBase: this.wasmBase,
         modelBase: this.modelBase,
+        model: initialModel,
       });
     });
   }
 
-  private startWorkerSession(): Promise<void> {
+  private startWorkerSession(modelFile: string, lang: string): Promise<void> {
     if (this.startWaiter) return Promise.reject(new Error('TinyASR session start already pending.'));
     return new Promise<void>((resolve, reject) => {
       this.startWaiter = { resolve, reject };
-      this.worker?.postMessage({ type: 'start', lang: this.lang });
+      this.worker?.postMessage({ type: 'start', model: modelFile, lang });
     });
+  }
+
+  private resolveLidWaiters(): void {
+    for (const resolve of this.lidWaiters.values()) resolve(null);
+    this.lidWaiters.clear();
   }
 
   private handleWorkerMessage(message: Record<string, unknown>): void {
@@ -244,14 +383,14 @@ export class TinyAsrLiveClient {
       const loaded = Number(message.loaded ?? 0);
       const total = Number(message.total ?? 0);
       const fraction = total > 0 ? Math.min(1, loaded / total) : 0;
-      this.progress = phase === 'loading' ? Math.max(this.progress, fraction) : fraction;
-      const percent = total > 0 ? ` ${Math.round(fraction * 100)}%` : '';
       const label = PHASE_LABEL[phase] ?? 'Loading speech model…';
-      this.status = phase === 'vad' && total > 0
-        ? `${label.replace('…', '')}${percent}…`
-        : `${label}${percent}`;
-      this.loading = true;
-      this.emit();
+      const percent = total > 0 ? ` ${Math.round(fraction * 100)}%` : '';
+      if (!this.ready || this.loading) {
+        this.progress = phase === 'loading' ? Math.max(this.progress, fraction) : fraction;
+        this.status = total > 0 ? `${label.replace(/…$/, '')}${percent}…` : label;
+        this.loading = true;
+        this.emit();
+      }
       return;
     }
     if (type === 'ready') {
@@ -266,6 +405,8 @@ export class TinyAsrLiveClient {
       return;
     }
     if (type === 'started') {
+      if (typeof message.language === 'string') this.language = message.language;
+      if (typeof message.model === 'string') this.currentModel = this.modelInfoForFile(message.model);
       const waiter = this.startWaiter;
       this.startWaiter = null;
       waiter?.resolve();
@@ -273,26 +414,61 @@ export class TinyAsrLiveClient {
     }
     if (type === 'events') {
       const events = Array.isArray(message.events) ? (message.events as TinyAsrEvent[]) : [];
+      if (message.reset === true) {
+        const pending = this.pendingReplay;
+        this.pendingReplay = null;
+        this.switchingLanguage = false;
+        this.detectingLanguage = false;
+        this.resetTranscript();
+        if (typeof message.language === 'string') this.language = message.language;
+        if (typeof message.model === 'string') this.currentModel = this.modelInfoForFile(message.model);
+        this.languageP = pending && pending.model === this.currentModel.file ? pending.p : 0;
+      }
       for (const event of events) this.applyEvent(event);
       this.emit();
+      return;
+    }
+    if (type === 'probs') {
+      const id = Number(message.id ?? 0);
+      const waiter = this.lidWaiters.get(id);
+      if (!waiter) return;
+      this.lidWaiters.delete(id);
+      const top = Array.isArray(message.top) ? (message.top as TinyAsrTopLanguage[]) : null;
+      waiter(top);
       return;
     }
     if (type === 'stopped') {
       this.sessionStarted = false;
       this.active = false;
       this.loading = false;
+      this.switchingLanguage = false;
+      this.detectingLanguage = false;
+      this.pendingReplay = null;
       this.status = this.fullTranscript() ? 'Speech detected' : 'Stopped';
       this.emit();
       return;
     }
     if (type === 'error') {
       const detail = String(message.message ?? 'TinyASR failed.');
-      this.handleFailure(new Error(detail), String(message.context ?? ''));
+      const context = String(message.context ?? '');
+      if (context === 'replay') {
+        this.switchingLanguage = false;
+        this.pendingReplay = null;
+        this.detectingLanguage = false;
+        console.warn('[tinyasr] language switch failed.', detail);
+        this.emit();
+        return;
+      }
+      this.handleFailure(new Error(detail), context);
     }
   }
 
   private handleFailure(error: Error, context = ''): void {
     const message = error.message || 'TinyASR failed.';
+    this.resolveLidWaiters();
+    this.switchingLanguage = false;
+    this.pendingReplay = null;
+    this.detectingLanguage = false;
     if (context === 'init' || !this.ready) {
       const waiter = this.readyWaiter;
       this.readyWaiter = null;
@@ -386,6 +562,158 @@ export class TinyAsrLiveClient {
     void capture.ctx.close().catch(() => {});
   }
 
+  private concatRecorded(): Float32Array {
+    const all = new Float32Array(this.recordedSamples);
+    let offset = 0;
+    for (const chunk of this.recordedChunks) {
+      all.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return all;
+  }
+
+  private predict(samples: Float32Array): Promise<TinyAsrTopLanguage[] | null> {
+    if (!this.worker || !this.ready) return Promise.resolve(null);
+    const id = ++this.lidSeq;
+    return new Promise((resolve) => {
+      this.lidWaiters.set(id, resolve);
+      try {
+        this.worker!.postMessage({ type: 'predict', id, samples }, [samples.buffer]);
+      } catch (error) {
+        this.lidWaiters.delete(id);
+        console.warn('[tinyasr] could not run language detection.', error);
+        resolve(null);
+      }
+    });
+  }
+
+  private async detectFromSpeech(speech: Float32Array, sec: number, minP: number): Promise<LidResult | null> {
+    const top = await this.predict(speech.slice(0, Math.round(sec * 16000)));
+    if (!top || !top.length) return null;
+    const best = top[0];
+    return {
+      lang: best.lang,
+      p: best.p,
+      top,
+      sure: best.p >= minP && best.lang !== 'other' && best.lang !== 'nospeech',
+    };
+  }
+
+  private likeliest(result: LidResult): TinyAsrTopLanguage | null {
+    return result.top.find((candidate) => candidate.p >= 0.1 && tinyAsrModelForLanguage(candidate.lang)) ?? null;
+  }
+
+  private autoStep(): void {
+    if (
+      !this.autoDetect ||
+      !this.active ||
+      this.lidBusy ||
+      this.switchingLanguage ||
+      this.lidStep >= TINYASR_LID_AT.length
+    ) {
+      return;
+    }
+    const [sec, minP] = TINYASR_LID_AT[this.lidStep];
+    if (this.recordedSamples < sec * 16000 || this.recordedSamples < this.lidRetryAt) return;
+    const speech = speechOnly(this.concatRecorded());
+    if (speech.length < sec * 16000) {
+      this.lidRetryAt = this.recordedSamples + 4000;
+      return;
+    }
+    const gen = this.sessionId;
+    this.lidBusy = true;
+    this.detectingLanguage = true;
+    this.emit();
+    void this.detectFromSpeech(speech, sec, minP)
+      .then((result) => {
+        if (gen !== this.sessionId) return;
+        this.lidBusy = false;
+        this.detectingLanguage = false;
+        if (!this.active) {
+          this.emit();
+          return;
+        }
+        this.lidStep += 1;
+        if (!result) {
+          this.emit();
+          return;
+        }
+        if (!result.sure) {
+          this.emit();
+          return;
+        }
+        const modelInfo = tinyAsrModelForLanguage(result.lang);
+        if (!modelInfo) {
+          this.status = `Speech detected — sounds like ${tinyAsrLanguageName(result.lang)} (${Math.round(result.p * 100)}%), no model loaded`;
+          this.emit();
+          return;
+        }
+        const langCode = tinyAsrLanguageForModel(result.lang, modelInfo);
+        if (langCode === this.language) {
+          this.lidConfirmed = true;
+          this.languageP = result.p;
+          this.saveLanguage(langCode);
+          this.status = 'Listening';
+          this.emit();
+          return;
+        }
+        if (this.lidConfirmed && result.p < 0.8) {
+          this.emit();
+          return;
+        }
+        this.lidConfirmed = true;
+        this.saveLanguage(langCode);
+        this.startLanguageSwitch(langCode, modelInfo.file, result.p, gen);
+      })
+      .catch((error) => {
+        if (gen !== this.sessionId) return;
+        this.lidBusy = false;
+        this.detectingLanguage = false;
+        console.warn('[tinyasr] language detection failed.', error);
+        this.emit();
+      });
+  }
+
+  private startLanguageSwitch(language: string, model: string, p: number, gen: number): void {
+    if (gen !== this.sessionId || !this.worker || !this.ready) return;
+    this.switchingLanguage = true;
+    this.pendingReplay = { language, model, p };
+    this.status = `Switching to ${tinyAsrLanguageName(language)}…`;
+    this.emit();
+    this.worker.postMessage({
+      type: 'replay',
+      model,
+      lang: language,
+      chunks: this.recordedChunks,
+      finish: !this.active,
+    });
+  }
+
+  private async finalizeOnStop(gen: number): Promise<void> {
+    if (!this.autoDetect || this.lidConfirmed || !this.ready || !this.recordedChunks.length) return;
+    const speech = speechOnly(this.concatRecorded());
+    const sec = speech.length / 16000;
+    if (sec < 0.5 || sec > 30) return;
+    const result = await this.detectFromSpeech(speech, sec, 0.6);
+    if (gen !== this.sessionId || !result) return;
+    if (result.sure) {
+      const modelInfo = tinyAsrModelForLanguage(result.lang);
+      if (!modelInfo) return;
+      const langCode = tinyAsrLanguageForModel(result.lang, modelInfo);
+      this.saveLanguage(langCode);
+      if (langCode !== this.language) this.startLanguageSwitch(langCode, modelInfo.file, result.p, gen);
+      return;
+    }
+    const candidate = this.likeliest(result);
+    if (!candidate || candidate.p < TINYASR_LID_MOVE) return;
+    const modelInfo = tinyAsrModelForLanguage(candidate.lang);
+    if (!modelInfo) return;
+    const langCode = tinyAsrLanguageForModel(candidate.lang, modelInfo);
+    if (langCode === this.language) return;
+    this.saveLanguage(langCode);
+    this.startLanguageSwitch(langCode, modelInfo.file, candidate.p, gen);
+  }
+
   private handleMicChunk(samples: Float32Array): void {
     if (!this.active || !this.capture || !this.sessionStarted || !this.worker) return;
     let peak = 0;
@@ -399,7 +727,10 @@ export class TinyAsrLiveClient {
       this.switchingMic = true;
       void this.switchToProcessedMic();
     }
+    this.recordedChunks.push(samples.slice());
+    this.recordedSamples += samples.length;
     this.worker.postMessage({ type: 'audio', samples }, [samples.buffer]);
+    this.autoStep();
   }
 
   private async switchToProcessedMic(): Promise<void> {
@@ -430,6 +761,20 @@ export class TinyAsrLiveClient {
 
   async start(): Promise<void> {
     if (this.active || this.loading) return;
+    this.sessionId += 1;
+    const gen = this.sessionId;
+    this.language = this.resolveInitialLanguage();
+    this.currentModel = tinyAsrModelForLanguage(this.language) ?? TINYASR_MODELS[0];
+    this.languageP = 0;
+    this.detectingLanguage = false;
+    this.lidStep = 0;
+    this.lidBusy = false;
+    this.lidConfirmed = false;
+    this.lidRetryAt = 0;
+    this.switchingLanguage = false;
+    this.pendingReplay = null;
+    this.recordedChunks = [];
+    this.recordedSamples = 0;
     this.active = true;
     this.loading = true;
     this.error = '';
@@ -438,21 +783,23 @@ export class TinyAsrLiveClient {
     this.resetTranscript();
     this.emit();
 
+    const model = tinyAsrModelForLanguage(this.language) ?? TINYASR_MODELS[0];
+    const initialLanguage = tinyAsrLanguageForModel(this.language, model);
     const micPromise = this.openCapture(true);
-    const readyPromise = this.ensureReady();
+    const readyPromise = this.ensureReady(model.file);
     const [micResult, readyResult] = await Promise.allSettled([micPromise, readyPromise]);
     let capture: MicCapture | null = micResult.status === 'fulfilled' ? micResult.value : null;
     try {
       if (readyResult.status === 'rejected') throw readyResult.reason;
       if (micResult.status === 'rejected') throw micResult.reason;
       if (!capture) throw new Error('Microphone capture did not start.');
-      if (!this.active) {
+      if (!this.active || gen !== this.sessionId) {
         this.closeCapture(capture);
         return;
       }
       this.capture = capture;
-      await this.startWorkerSession();
-      if (!this.active || !this.capture) {
+      await this.startWorkerSession(model.file, tinyAsrLanguageForModel(this.language, model));
+      if (!this.active || !this.capture || gen !== this.sessionId) {
         this.closeCapture(capture);
         this.capture = null;
         if (this.ready) this.worker?.postMessage({ type: 'stop' });
@@ -464,6 +811,14 @@ export class TinyAsrLiveClient {
       activeCapture.node.port.onmessage = (event: MessageEvent<Float32Array>) => {
         if (this.capture?.node === activeCapture.node) this.handleMicChunk(event.data);
       };
+      // Clear anything an old stopped session's final replay may have posted
+      // while this session was starting.
+      this.resetTranscript();
+      this.language = initialLanguage;
+      this.currentModel = model;
+      this.languageP = 0;
+      this.switchingLanguage = false;
+      this.pendingReplay = null;
       this.sessionStarted = true;
       this.loading = false;
       this.active = true;
@@ -486,9 +841,12 @@ export class TinyAsrLiveClient {
   stop(): void {
     if (!this.active && !this.loading) return;
     const wasReady = this.ready;
+    const wasListening = this.sessionStarted;
+    const gen = this.sessionId;
     this.active = false;
     this.loading = false;
     this.sessionStarted = false;
+    this.detectingLanguage = false;
     if (this.capture) {
       this.closeCapture(this.capture);
       this.capture = null;
@@ -500,16 +858,20 @@ export class TinyAsrLiveClient {
       this.status = 'Stopped';
       this.emit();
       startWaiter?.reject(new Error('Cancelled'));
+      if (wasListening && this.autoDetect) void this.finalizeOnStop(gen);
       return;
     }
     // Cancel a model load/download that has not finished yet.
     const waiter = this.readyWaiter;
     this.readyWaiter = null;
+    this.resolveLidWaiters();
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;
     }
     this.ready = false;
+    this.switchingLanguage = false;
+    this.pendingReplay = null;
     this.status = 'Stopped';
     this.progress = 0;
     this.emit();
@@ -519,6 +881,7 @@ export class TinyAsrLiveClient {
 
   dispose(): void {
     this.stop();
+    this.resolveLidWaiters();
     this.worker?.terminate();
     this.worker = null;
     this.ready = false;

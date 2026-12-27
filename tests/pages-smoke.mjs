@@ -183,6 +183,7 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     permissions: ['camera', 'microphone'],
+    locale: 'en-US',
   });
   let supabaseManifestRequests = 0;
   await context.route('https://test.supabase.co/rest/v1/rpc/get_avatar_manifest', async (route) => {
@@ -354,6 +355,8 @@ try {
     sourceText.includes('39021c5372df3d311c9968583c60331e03ab097b') &&
       sourceText.includes('GPL-3.0-or-later') &&
       sourceText.includes('en-ru-uk.tzf.gz') &&
+      sourceText.includes('hu-fi-et.tzf.gz') &&
+      sourceText.includes('tinylid.bin.gz') &&
       sourceText.includes('silero_vad.onnx.gz'),
     'TinyASR source documentation is missing required source/build/model details.',
   );
@@ -376,7 +379,14 @@ try {
       { timeout: 60000 },
     );
     await page.waitForFunction(
-      () => /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? ''),
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return (
+          state?.language === 'en' &&
+          (state?.languageP ?? 0) > 0 &&
+          /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? '')
+        );
+      },
       null,
       { timeout: 30000 },
     );
@@ -384,6 +394,7 @@ try {
       state: window.__gaussianLab.getSttState(),
       panelHidden: document.getElementById('lab-stt')?.hidden,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
     }));
     assert(
@@ -391,13 +402,19 @@ try {
       `Pages live STT state mismatch: ${JSON.stringify(pagesStt)}`,
     );
     assert(
+      pagesStt.state.language === 'en' && pagesStt.state.languageP > 0 && /English/.test(pagesStt.lang),
+      `Pages live STT language detection mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
       pagesStt.status === 'Speech detected' && /starlight|magic/i.test(pagesStt.text),
       `Pages live STT status/transcript mismatch: ${JSON.stringify(pagesStt)}`,
     );
-    assert(
-      sttModelServer.requests.includes('silero_vad.onnx.gz') && sttModelServer.requests.includes('en-ru-uk.tzf.gz'),
-      `Pages live STT did not fetch Silero VAD + TinyASR model: ${JSON.stringify(sttModelServer.requests)}`,
-    );
+    for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {
+      assert(
+        sttModelServer.requests.includes(file),
+        `Pages live STT did not fetch ${file}: ${JSON.stringify(sttModelServer.requests)}`,
+      );
+    }
     assert(
       requests.some((path) => path === `${BASE}tinyasr/tinyasr-relaxed.wasm` || path === `${BASE}tinyasr/tinyasr.wasm`),
       `TinyASR WASM was not requested from the Pages subpath. Requests: ${requests.join(', ')}`,

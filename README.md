@@ -6,7 +6,7 @@
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
 ZIP, 52 ARKit blendshapes, live camera **face-position following** (Track face: eyes + slight head
 movement, with Recenter) and **facial-expression copying** (Copy face emotion), manual
-idle/smile/talk/blink controls, an optional **Live** on-device microphone speech-detection toggle (TinyASR + Silero VAD; local-only, not wired to replies yet), head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
+idle/smile/talk/blink controls, an optional **Live** on-device microphone speech-detection toggle (TinyASR + Silero VAD + tinylid auto language detection/correction; local-only, not wired to replies yet), head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
@@ -69,24 +69,34 @@ either is turned on and stops when both are off:
 ## Live speech detection (on-device STT)
 
 The lab dock includes a **Live** button that requests microphone access and starts on-device
-streaming speech recognition. This iteration only displays the detection state (**Listening…** /
-**Speech detected**) and live transcript; it is not connected to the avatar mouth, TTS or any reply
-pipeline.
+streaming speech recognition with automatic spoken-language detection. This iteration displays the
+detection state (**Listening…** / **Speech detected**), language badge and live transcript; it is
+not connected to the avatar mouth, TTS or any reply pipeline.
 
 - **Runtime:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first and
   standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
   `src/lib/tinyasr/tinyasrClient.ts` captures the microphone through an AudioWorklet that resamples
   to 16 kHz mono. Microphone audio stays on the device and is never uploaded.
+- **Auto language detection/correction:** the worker loads TinyASR's **tinylid** spoken-language
+  detector (`tinylid.bin.gz`). While speaking, it checks the speech heard so far at 1, 2, 5, 10 and
+  20 s (with decreasing confidence thresholds, matching the TinyASR web demo). When it is
+  confident in another language, the client loads that language's model and replays the recorded
+  audio into a fresh session, so the existing transcript is re-recognized and corrected. The
+  starting language comes from the last detected language (localStorage) or the browser language,
+  falling back to English; an unsure verdict at Stop can still switch from 40% confidence.
+  Supported model pairs currently hosted: **English/Russian/Ukrainian** (`en-ru-uk.tzf.gz`) and
+  **Hungarian/Finnish/Estonian** (`hu-fi-et.tzf.gz`).
 - **Silero VAD is required:** the worker downloads and passes `silero_vad.onnx` to
   `tinyasr_load()`; loading fails without it. The single-threaded WASM path works without
   COOP/COEP isolation, so it also runs on GitHub Pages.
 - **Model assets:** gitignored under `my_avatars/tinyasr/` for local dev (served at
-  `/__local-models/tinyasr/`): `en-ru-uk.tzf.gz` (~32 MiB), `silero_vad.onnx.gz` (~1.9 MiB) and
-  optional `tinypar.tpar.gz` (~0.7 MiB punctuation); copy them from the TinyASR `models/`
-  directory. Production builds read `VITE_TINYASR_MODEL_BASE` (GitHub repository variable, pointing
-  at the public `tts-models` bucket's `tinyasr/` folder).
-- **License:** TinyASR and its model files are **GPL-3.0-or-later**; see
-  `public/tinyasr/LICENSE` and [Licensing](#licensing).
+  `/__local-models/tinyasr/`): `en-ru-uk.tzf.gz` (~32 MiB), `hu-fi-et.tzf.gz` (~36 MiB),
+  `tinylid.bin.gz` (~3.7 MiB), `silero_vad.onnx.gz` (~1.9 MiB) and optional `tinypar.tpar.gz`
+  (~0.7 MiB punctuation); copy them from the TinyASR `models/` directory. Production builds read
+  `VITE_TINYASR_MODEL_BASE` (GitHub repository variable, pointing at the public `tts-models`
+  bucket's `tinyasr/` folder).
+- **License:** TinyASR, tinylid and the model files are **GPL-3.0-or-later**; see
+  `public/tinyasr/LICENSE`, `public/tinyasr/SOURCE.md` and [Licensing](#licensing).
 
 ## Voice (TTS)
 
@@ -277,7 +287,8 @@ pnpm test           # public app + Pages + editor smoke tests (headless Chromium
 
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
 expressions, live on-device speech detection with a synthetic fake microphone (TinyASR + required
-Silero VAD; skipped with a warning when the gitignored local models are absent), head-turn drag
+Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
+models are absent), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
 emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
@@ -364,7 +375,7 @@ src/
   lib/mediapipe/               MediaPipe TTS module Worker (model/WASM load + streaming synthesis off main thread)
   lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
   lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
-  lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler), TinyASR WASM worker + protocol
+  lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
@@ -420,9 +431,9 @@ THIRD_PARTY_NOTICES.md
   These are compatible with GPL-3.0-or-later and remain under their own licenses. Local TTS model
   bundles are downloaded under their own licences (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0;
   see the upstream model cards) and are gitignored, not committed.
-- **TinyASR (Live speech detection):** runtime + speech/punctuation models are
-  **GPL-3.0-or-later**, matching the project license (`public/tinyasr/LICENSE`). Corresponding
-  source, exact upstream commit, build steps and model checksums are documented in
+- **TinyASR (Live speech detection):** runtime, tinylid language detector and speech/punctuation
+  models are **GPL-3.0-or-later**, matching the project license (`public/tinyasr/LICENSE`).
+  Corresponding source, exact upstream commit, build steps and model checksums are documented in
   [public/tinyasr/SOURCE.md](public/tinyasr/SOURCE.md) (upstream
   [dkaraush/tinyasr](https://github.com/dkaraush/tinyasr) commit
   `39021c5372df3d311c9968583c60331e03ab097b`; models also at

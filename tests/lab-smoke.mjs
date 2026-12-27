@@ -128,6 +128,7 @@ try {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 800 },
     permissions: ['camera', 'microphone'],
+    locale: 'en-US',
   });
   page = await context.newPage();
 
@@ -254,7 +255,14 @@ try {
     );
     assert(await page.locator('#lab-stt').isVisible(), 'Live speech panel should be visible while listening.');
     await page.waitForFunction(
-      () => /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? ''),
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return (
+          state?.language === 'en' &&
+          (state?.languageP ?? 0) > 0 &&
+          /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? '')
+        );
+      },
       null,
       { timeout: 30000 },
     );
@@ -262,6 +270,7 @@ try {
       state: window.__gaussianLab.getSttState(),
       panelHidden: document.getElementById('lab-stt')?.hidden,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
       pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
       speechClass: document.getElementById('lab-stt')?.classList.contains('is-speech') ?? false,
@@ -269,6 +278,10 @@ try {
     assert(
       sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error,
       `Live STT state mismatch: ${JSON.stringify(sttInfo.state)}`,
+    );
+    assert(
+      sttInfo.state.language === 'en' && sttInfo.state.languageP > 0 && /English/.test(sttInfo.lang),
+      `Language detection state/label mismatch: ${JSON.stringify(sttInfo)}`,
     );
     assert(sttInfo.panelHidden === false, `Live speech panel should be visible: ${JSON.stringify(sttInfo)}`);
     assert(
@@ -279,6 +292,10 @@ try {
     assert(
       sttModelServer.requests.includes('silero_vad.onnx.gz'),
       `Silero VAD asset was not fetched before speech detection: ${JSON.stringify(sttModelServer.requests)}`,
+    );
+    assert(
+      sttModelServer.requests.includes('tinylid.bin.gz'),
+      `tinylid language detector asset was not fetched: ${JSON.stringify(sttModelServer.requests)}`,
     );
     assert(
       sttModelServer.requests.includes('en-ru-uk.tzf.gz'),
@@ -308,7 +325,95 @@ try {
       stoppedInfo.status === 'Speech detected' && /starlight|magic/i.test(stoppedInfo.text),
       `Live STT stopped state mismatch: ${JSON.stringify(stoppedInfo)}`,
     );
-    console.log('[lab-smoke] live STT detected speech with Silero VAD + TinyASR.');
+    console.log('[lab-smoke] live STT detected speech with Silero VAD + TinyASR + tinylid.');
+
+    // 1c. Auto language correction: start in Hungarian (browser locale hu-HU),
+    // feed English speech, and verify tinylid switches to English and replays
+    // the recorded audio so the transcript is corrected.
+    sttModelServer.requests.length = 0;
+    const autoContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'hu-HU',
+    });
+    const autoPage = await autoContext.newPage();
+    autoPage.on('pageerror', (error) => pageErrors.push(`[stt-auto] ${error.message}`));
+    autoPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[stt-auto] ${text}`);
+    });
+    autoPage.on('requestfailed', (request) => {
+      failedRequests.push(`[stt-auto] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`);
+    });
+    await autoPage.goto(`${baseUrl}/gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+    await autoPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state?.ready && state?.active && !state.loading && state?.language === 'hu');
+      },
+      null,
+      { timeout: 60000 },
+    );
+    const autoStart = await autoPage.evaluate(() => ({
+      language: window.__gaussianLab.getSttState().language,
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
+    }));
+    assert(
+      autoStart.language === 'hu' && /Magyar/.test(autoStart.lang),
+      `Auto STT should start in the browser language (hu): ${JSON.stringify(autoStart)}`,
+    );
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return (
+          state?.language === 'en' &&
+          (state?.languageP ?? 0) > 0 &&
+          /starlight|magic/i.test(document.getElementById('lab-stt-text')?.textContent ?? '')
+        );
+      },
+      null,
+      { timeout: 60000 },
+    );
+    const autoResult = await autoPage.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
+      text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+    }));
+    assert(
+      autoResult.state.language === 'en' && autoResult.state.languageP > 0 && /English/.test(autoResult.lang),
+      `Language auto-correction did not switch to English: ${JSON.stringify(autoResult)}`,
+    );
+    assert(
+      autoResult.status === 'Speech detected' && /starlight|magic/i.test(autoResult.text),
+      `Replayed transcript was not corrected after language switch: ${JSON.stringify(autoResult)}`,
+    );
+    for (const file of ['tinylid.bin.gz', 'hu-fi-et.tzf.gz', 'en-ru-uk.tzf.gz']) {
+      assert(
+        sttModelServer.requests.includes(file),
+        `Auto STT did not fetch ${file}: ${JSON.stringify(sttModelServer.requests)}`,
+      );
+    }
+    await autoPage.screenshot({ path: join(artifactsDir, 'lab-live-stt-auto.png') });
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state && !state.active && !state.loading);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await autoContext.close();
+    console.log('[lab-smoke] auto language detection corrected hu -> en by replaying history.');
   } else {
     console.warn('[lab-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
   }
@@ -757,7 +862,7 @@ try {
   assert(consoleErrors.length === 0, `Console errors: ${consoleErrors.join(' | ')}`);
   assert(failedRequests.length === 0, `Failed requests: ${failedRequests.join(' | ')}`);
 
-  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
+  console.log('[lab-smoke] PASS — elf-me-01-refined 20k splats, manifest, notices/watermark, clean main page (no scene editor controls), buttons, live speech detection + auto language correction, head-turn drag (camera fixed), wheel zoom, reset, face-follow tracking + recenter, mobile layout.');
 } catch (error) {
   if (page) {
     try {

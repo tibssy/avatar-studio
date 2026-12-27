@@ -24,7 +24,8 @@ research terms, or third-party components, which remain under the licenses below
 | `@fontsource-variable/inter` 5.3.2 | Inter variable font | SIL OFL 1.1 | https://github.com/rsms/inter |
 | `@fontsource-variable/jetbrains-mono` 5.3.1 | JetBrains Mono variable font | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
 | `public/tinyasr/tinyasr.wasm`, `public/tinyasr/tinyasr-relaxed.wasm` | TinyASR on-device streaming speech-recognition runtime (loaded in a module Worker by the optional Live button); corresponding source in `public/tinyasr/SOURCE.md` | **GPL-3.0-or-later** (license text at `public/tinyasr/LICENSE`) | https://github.com/dkaraush/tinyasr (commit `39021c5372df3d311c9968583c60331e03ab097b`) |
-| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR English/Russian/Ukrainian speech model + punctuation model, fetched at runtime from the public Supabase `tts-models` bucket only when Live is pressed (not committed; exact upstream paths + checksums in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/hu-fi-et.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR speech models (English/Russian/Ukrainian and Hungarian/Finnish/Estonian) + punctuation model, fetched on demand from the public Supabase `tts-models` bucket while Live is used (not committed; exact upstream paths + checksums in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| `tts-models/tinyasr/tinylid.bin.gz` | TinyASR tinylid spoken-language identification model, fetched on demand from the public `tts-models` bucket for automatic language detection/correction (not committed; checksum in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
 | `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
 
 ## Development-only tools (not part of the deployed site)
@@ -53,12 +54,12 @@ fixtures are not loaded by the deployed application.
   these non-commercial weights or derived avatars in a commercial product without replacing them
   with appropriately licensed components.
 - **GPL-3.0-or-later (project + TinyASR).** The project source and combined distributed app are
-  GPL-3.0-or-later (`LICENSE`), matching the TinyASR WASM runtime and model files
-  (`public/tinyasr/LICENSE`). The project repo is public and the exact TinyASR upstream commit
-  `39021c5372df3d311c9968583c60331e03ab097b`, build script, model paths/checksums and written
-  source offer are in `public/tinyasr/SOURCE.md`. The shipped TinyASR WASM binaries are unmodified
-  upstream builds; the served speech/punctuation models are unmodified upstream files. Silero VAD
-  is MIT (separate terms).
+  GPL-3.0-or-later (`LICENSE`), matching the TinyASR WASM runtime, tinylid language detector and
+  model files (`public/tinyasr/LICENSE`). The project repo is public and the exact TinyASR
+  upstream commit `39021c5372df3d311c9968583c60331e03ab097b`, build script, model
+  paths/checksums and written source offer are in `public/tinyasr/SOURCE.md`. The shipped TinyASR
+  WASM binaries are unmodified upstream builds; the served speech/punctuation/language-detection
+  models are unmodified upstream files. Silero VAD is MIT (separate terms).
 - **Attribution / changes.** The default avatar is generated with LAM-20K and then modified by
   `scripts/refine_avatar.py` (jaw/likeness canonical-space offset warp) and
   `scripts/iris_occlusion.py` (blink occlusion metadata). Dynamic face relighting is applied at

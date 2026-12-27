@@ -2,7 +2,13 @@ import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { resolve, sep } from 'node:path';
 
-export const TINYASR_MODEL_FILES = ['en-ru-uk.tzf.gz', 'silero_vad.onnx.gz', 'tinypar.tpar.gz'];
+export const TINYASR_MODEL_FILES = [
+  'en-ru-uk.tzf.gz',
+  'hu-fi-et.tzf.gz',
+  'silero_vad.onnx.gz',
+  'tinylid.bin.gz',
+  'tinypar.tpar.gz',
+];
 
 /**
  * Serve the local gitignored TinyASR model bundle for offline smoke tests.

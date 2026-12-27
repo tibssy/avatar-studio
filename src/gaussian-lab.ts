@@ -72,6 +72,7 @@ import {
   type AvatarGhostSettings,
 } from './avatarGhost';
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
+import { tinyAsrLanguageName } from './lib/tinyasr/protocol';
 import './gaussian-lab.css';
 
 type TrackingModule = typeof import('./lib/avatarTracking');
@@ -437,6 +438,7 @@ const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
 const liveBtn = need<HTMLButtonElement>('lab-live-btn');
 const fpsBtn = need<HTMLButtonElement>('lab-fps-btn');
 const sttPanel = need<HTMLDivElement>('lab-stt');
+const sttLangEl = need<HTMLSpanElement>('lab-stt-lang');
 const sttStateEl = need<HTMLSpanElement>('lab-stt-state');
 const sttTextEl = need<HTMLDivElement>('lab-stt-text');
 const watermark = need<HTMLDivElement>('lab-watermark');
@@ -793,6 +795,9 @@ let sttState: TinyAsrState = {
   transcript: '',
   interim: '',
   error: '',
+  language: '',
+  languageP: 0,
+  detectingLanguage: false,
 };
 
 let backgroundMode: BackgroundMode = 'studio';
@@ -2343,6 +2348,14 @@ function renderSttUi(): void {
   sttPanel.classList.toggle('is-speech', sttState.active && speechDetected);
   sttPanel.classList.toggle('is-error', Boolean(sttState.error));
   updateToggle(liveBtn, sttState.active || sttState.loading);
+  sttLangEl.hidden = sttPanel.hidden;
+  sttLangEl.textContent = sttState.language
+    ? `${tinyAsrLanguageName(sttState.language)}${sttState.languageP > 0 ? ` · ${Math.round(sttState.languageP * 100)}%` : ''}`
+    : 'Auto';
+  sttLangEl.classList.toggle('is-detected', sttState.languageP > 0);
+  sttLangEl.title = sttState.language
+    ? `Speech language: ${tinyAsrLanguageName(sttState.language)}`
+    : 'Automatic language detection';
   sttStateEl.textContent = sttState.error
     ? 'Error'
     : sttState.loading

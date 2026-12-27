@@ -1,8 +1,9 @@
 # TinyASR — corresponding source and build information
 
-The optional **Live** on-device speech detection feature uses **TinyASR** under
-the **GNU General Public License v3.0 or later**. This project is also
-distributed under GPL-3.0-or-later (see the repository root `LICENSE`).
+The optional **Live** on-device speech detection feature uses **TinyASR** and
+its **tinylid** spoken-language detector under the **GNU General Public License
+v3.0 or later**. This project is also distributed under GPL-3.0-or-later (see
+the repository root `LICENSE`).
 
 ## Shipped WebAssembly binaries
 
@@ -38,6 +39,8 @@ the public bucket (`https://bipibmfdrwivyoghoknd.supabase.co/storage/v1/object/p
 | File | Upstream path in the same commit | SHA-256 | License |
 | --- | --- | --- | --- |
 | `en-ru-uk.tzf.gz` | `models/en-ru-uk.tzf.gz` | `5215d4e6c90b9c119f1267862d83833ba5b6ea9c28c5df4ebefe4265e26f2f53` | GPL-3.0-or-later |
+| `hu-fi-et.tzf.gz` | `models/hu-fi-et.tzf.gz` | `1a9748a89206e1dd0d34111d36e9c26e6ce81118da9258287601adcaaebca353` | GPL-3.0-or-later |
+| `tinylid.bin.gz` | `models/tinylid.bin.gz` | `3c5a84e8ef21c8245f07a9fe1f3ea2c0bf1366b2a2db7ecc26668d491ecf8e79` | GPL-3.0-or-later |
 | `tinypar.tpar.gz` | `models/tinypar.tpar.gz` | `e8b35212b43fd673de7fd86ced813fe44a2b126132a52b1c394d227e04917f4c` | GPL-3.0-or-later |
 | `silero_vad.onnx.gz` | `models/silero_vad.onnx.gz` | `4f4fd094f7d05a852d037c5c190c91fd2c0b87047f4f788da63ad7322e7fbc13` | MIT (Silero VAD) |
 
