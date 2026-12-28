@@ -8,7 +8,7 @@ import {
   FALLBACK_LLM_MODEL_ID,
   LLM_MAX_HISTORY_MESSAGES,
   LLM_MAX_NEW_TOKENS,
-  LLM_SYSTEM_PROMPT,
+  composeLlmSystemPrompt,
   createEmptyLlmState,
   getLlmModel,
   isLlmModelId,
@@ -411,7 +411,7 @@ export class LocalLlmClient {
     const history = this.messages.filter((message) => message.content.trim().length > 0);
     const recent = history.slice(-LLM_MAX_HISTORY_MESSAGES);
     return [
-      { role: 'system', content: this.systemPrompt || LLM_SYSTEM_PROMPT },
+      { role: 'system', content: composeLlmSystemPrompt(this.systemPrompt) },
       ...recent.map((message) => ({ role: message.role, content: message.content }) as LlmMessage),
     ];
   }

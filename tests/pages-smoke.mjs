@@ -479,7 +479,9 @@ try {
         pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
         pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
         pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0 &&
-        pagesStt.fake.llmSystemPrompts[0] === 'You are a helpful starlit guide.',
+        pagesStt.fake.llmSystemPrompts[0].startsWith('You are a helpful starlit guide.\n\nEmotion tags:') &&
+        pagesStt.fake.llmSystemPrompts[0].includes('[happy]') &&
+        pagesStt.fake.llmSystemPrompts[0].includes('[curious]'),
       `Pages Live reply / streaming TTS / avatar name / system prompt mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {

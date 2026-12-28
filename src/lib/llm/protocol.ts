@@ -77,12 +77,44 @@ export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
 export const LLM_SYSTEM_PROMPT =
   'You are the on-device assistant inside Gaussian Avatar Live, a non-commercial research demo. Keep replies friendly, concise and to one or two sentences.';
 
+/** Emotion tags used by the avatar expression layer (kept fixed for parsing). */
+export const LLM_EMOTION_TAGS = [
+  'neutral',
+  'happy',
+  'sad',
+  'angry',
+  'surprised',
+  'curious',
+  'warm',
+] as const;
+
+export type LlmEmotionTag = (typeof LLM_EMOTION_TAGS)[number];
+
+/**
+ * Fixed instruction appended to every avatar's system message so local LLMs
+ * emit parseable sentence-start emotion tags. TTS/chat rendering strips tags
+ * before display; the expression layer will consume them later.
+ */
+export const LLM_EMOTION_PROMPT =
+  `Emotion tags: start every sentence with exactly one tag from this list: ${LLM_EMOTION_TAGS.map((tag) => `[${tag}]`).join(' ')}. ` +
+  'Put the tag at the very beginning, followed by a space and a complete sentence. ' +
+  'Choose the tag that best matches how that sentence should be spoken. ' +
+  'Use only those exact tags; never invent new tags, and use [neutral] if none fits. ' +
+  'Never output a tag by itself, and never explain the tags. ' +
+  'Examples: [happy] Hello! [curious] How can I help you? [sad] I am sorry to hear that. [warm] I am here to listen.';
+
 export const LLM_SYSTEM_PROMPT_MAX_LENGTH = 1000;
 
 /** Normalize a per-avatar system message from Studio (leave blank for the default prompt). */
 export function normalizeLlmSystemPrompt(value: unknown): string {
   if (typeof value !== 'string') return '';
   return value.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LLM_SYSTEM_PROMPT_MAX_LENGTH);
+}
+
+/** Compose the per-avatar persona with the fixed emotion-tag instruction. */
+export function composeLlmSystemPrompt(persona?: string): string {
+  const base = persona?.trim() || LLM_SYSTEM_PROMPT;
+  return `${base}\n\n${LLM_EMOTION_PROMPT}`;
 }
 
 export const LLM_MAX_NEW_TOKENS = 128;

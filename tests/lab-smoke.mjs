@@ -421,7 +421,11 @@ try {
       sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
         sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance &&
         sttInfo.fake.llmSystemPrompts.length === 1 &&
-        /on-device assistant inside Gaussian Avatar Live/.test(sttInfo.fake.llmSystemPrompts[0]),
+        /on-device assistant inside Gaussian Avatar Live/.test(sttInfo.fake.llmSystemPrompts[0]) &&
+        /Emotion tags: start every sentence with exactly one tag/.test(sttInfo.fake.llmSystemPrompts[0]) &&
+        ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+          sttInfo.fake.llmSystemPrompts[0].includes(`[${tag}]`),
+        ),
       `Live EOU auto-send / default system prompt mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
     );
     assert(
