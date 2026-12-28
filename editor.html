@@ -109,6 +109,18 @@
             </section>
 
             <section class="ed-panel">
+              <h2>Live assistant behavior</h2>
+              <label class="ed-voice-field ed-system-prompt-field">
+                <span>System message</span>
+                <textarea id="sc-system-prompt" rows="4" maxlength="1000" placeholder="You are the on-device assistant inside Gaussian Avatar Live. Keep replies friendly, concise and to one or two sentences."></textarea>
+              </label>
+              <p class="ed-help">
+                Instructions that define how this avatar acts during Live voice conversations with the local LLM.
+                Leave blank to use the default assistant prompt. Max 1000 characters.
+              </p>
+            </section>
+
+            <section class="ed-panel">
               <h2>PocketTTS cloned voices</h2>
               <form id="sc-voice-form" class="ed-voice-form">
                 <div class="ed-voice-row">

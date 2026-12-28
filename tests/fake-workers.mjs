@@ -15,6 +15,7 @@ export function installFakeLabWorkers(options = {}) {
   const state = {
     llmInits: [],
     llmPrompts: [],
+    llmSystemPrompts: [],
     ttsLoads: 0,
     ttsSegments: [],
     ttsVoices: [],
@@ -72,7 +73,10 @@ export function installFakeLabWorkers(options = {}) {
       if (message.type !== 'generate') return;
       const lastUser =
         [...(message.messages || [])].reverse().find((item) => item.role === 'user')?.content ?? '';
+      const systemPrompt =
+        (message.messages || []).find((item) => item.role === 'system')?.content ?? '';
       state.llmPrompts.push(lastUser);
+      state.llmSystemPrompts.push(String(systemPrompt));
       if (/starlight|magic/i.test(lastUser)) {
         const reply = `Mock ${this.modelId}. The **starlight** is ready.`;
         this.emit({ type: 'delta', id: message.id, text: 'Mock ' });

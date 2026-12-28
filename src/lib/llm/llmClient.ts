@@ -29,6 +29,8 @@ interface LlmClientOptions {
   remoteHost?: string;
   modelId?: string;
   backend?: LlmBackendRequest;
+  /** Per-avatar system message; falls back to LLM_SYSTEM_PROMPT when blank. */
+  systemPrompt?: string;
   onUpdate?: (state: LlmState) => void;
 }
 
@@ -52,6 +54,7 @@ export class LocalLlmClient {
   private readonly assetBase: string;
   private readonly remoteHost?: string;
   private readonly backendRequest: LlmBackendRequest;
+  private readonly systemPrompt?: string;
   private readonly explicitModel: boolean;
   private readonly capabilityPromise: Promise<void>;
   private readonly onUpdate?: (state: LlmState) => void;
@@ -82,6 +85,7 @@ export class LocalLlmClient {
     this.assetBase = options.assetBase.endsWith('/') ? options.assetBase : `${options.assetBase}/`;
     this.remoteHost = options.remoteHost?.trim() || undefined;
     this.backendRequest = options.backend ?? 'auto';
+    this.systemPrompt = options.systemPrompt?.trim() || undefined;
     this.explicitModel = typeof options.modelId === 'string' && isLlmModelId(options.modelId);
     this.modelId = this.explicitModel && options.modelId && isLlmModelId(options.modelId)
       ? options.modelId
@@ -400,7 +404,7 @@ export class LocalLlmClient {
     const history = this.messages.filter((message) => message.content.trim().length > 0);
     const recent = history.slice(-LLM_MAX_HISTORY_MESSAGES);
     return [
-      { role: 'system', content: LLM_SYSTEM_PROMPT },
+      { role: 'system', content: this.systemPrompt || LLM_SYSTEM_PROMPT },
       ...recent.map((message) => ({ role: message.role, content: message.content }) as LlmMessage),
     ];
   }

@@ -83,6 +83,7 @@ import {
   formatLlmDownloadSize,
   getLlmModel,
   isLlmModelId,
+  normalizeLlmSystemPrompt,
   type LlmBackendRequest,
   type LlmModelId,
   type LlmState,
@@ -120,6 +121,7 @@ interface AvatarManifestEntry {
   transform?: AvatarTransform;
   ghost?: AvatarGhostSettings;
   talkText?: string;
+  llmSystemPrompt?: string;
   tts?: AvatarTtsConfig;
 }
 
@@ -212,6 +214,9 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   const ghost = normalizeAvatarGhost(raw.ghost ?? rawTransform?.ghost);
   const rawTts = raw.tts && typeof raw.tts === 'object' ? raw.tts as Record<string, unknown> : null;
   const talkText = normalizeTalkText(rawTransform?.talkText ?? raw.talkText ?? rawTts?.text) || undefined;
+  const llmSystemPrompt =
+    normalizeLlmSystemPrompt(rawTransform?.llmSystemPrompt ?? raw.llmSystemPrompt ?? raw.llm_system_prompt) ||
+    undefined;
   const tts = normalizeAvatarTts(raw.tts);
   if (tts && talkText) tts.text = talkText;
   return {
@@ -224,6 +229,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ...(transform ? { transform } : {}),
     ...(ghost ? { ghost } : {}),
     ...(talkText ? { talkText } : {}),
+    ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
     ...(tts ? { tts } : {}),
   };
 }
@@ -2930,6 +2936,7 @@ function getLlmClient(): LocalLlmClient {
       remoteHost: LLM_MODEL_HOST || undefined,
       modelId: LLM_MODEL_OVERRIDE,
       backend: LLM_BACKEND,
+      systemPrompt: avatar.llmSystemPrompt,
       onUpdate: (state) => {
         llmState = state;
         renderLlmUi();
@@ -3232,6 +3239,7 @@ async function loadAvatar(): Promise<void> {
         transform: item.transform ?? null,
         ghost: item.ghost ?? null,
         talkText: item.talkText ?? null,
+        llmSystemPrompt: item.llmSystemPrompt ?? null,
         tts: item.tts ?? null,
       })),
       pocketVoices: avatarManifest.pocketVoices,

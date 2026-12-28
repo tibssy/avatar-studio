@@ -418,8 +418,10 @@ try {
     );
     assert(
       sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
-        sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance,
-      `Live EOU auto-send / resume mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
+        sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance &&
+        sttInfo.fake.llmSystemPrompts.length === 1 &&
+        /on-device assistant inside Gaussian Avatar Live/.test(sttInfo.fake.llmSystemPrompts[0]),
+      `Live EOU auto-send / default system prompt mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
     );
     assert(
       sttModelServer.requests.includes('silero_vad.onnx.gz'),

@@ -208,6 +208,7 @@ try {
               scale: 0.9,
               orientation: { yaw: 12, pitch: 0, roll: 0 },
               talkText: 'Remote hello from the avatar.',
+              llmSystemPrompt: 'You are a helpful starlit guide.',
             },
             tts: { engine: 'phonon', voice: 'claire' },
           },
@@ -477,8 +478,9 @@ try {
       pagesStt.live.phase === 'listening' && !pagesStt.tts.talking &&
         pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
         pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
-        pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0,
-      `Pages Live reply / streaming TTS / avatar name mismatch: ${JSON.stringify(pagesStt)}`,
+        pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0 &&
+        pagesStt.fake.llmSystemPrompts[0] === 'You are a helpful starlit guide.',
+      `Pages Live reply / streaming TTS / avatar name / system prompt mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {
       assert(
@@ -620,6 +622,7 @@ try {
         position: { x: 0, y: 0, z: 0 },
         scale: 1,
         orientation: { yaw: 0, pitch: 0, roll: 0 },
+        llmSystemPrompt: 'You are the remote avatar assistant.',
       },
       tts_engine: 'pocket',
       tts_voice: 'alba',
@@ -1028,8 +1031,9 @@ try {
     `Editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
   );
   assert(
-    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba',
-    `Editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba' &&
+      sceneReady.llmSystemPrompt === 'You are the remote avatar assistant.',
+    `Editor TTS/system prompt state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, systemPrompt: sceneReady.llmSystemPrompt })}`,
   );
   const editorShellState = await scenePage.evaluate(() => ({
     editAvatarHref: document.getElementById('sc-avatar-edit-link')?.getAttribute('href') ?? '',
@@ -1038,6 +1042,8 @@ try {
     setDefaultText: document.getElementById('sc-set-default')?.textContent ?? '',
     hasVoiceForm: Boolean(document.getElementById('sc-voice-form')),
     voiceListText: document.getElementById('sc-voice-list')?.textContent ?? '',
+    systemPromptValue: document.getElementById('sc-system-prompt')?.value ?? '',
+    systemPromptMaxLength: document.getElementById('sc-system-prompt')?.getAttribute('maxlength') ?? '',
   }));
   assert(
     editorShellState.editAvatarHref === './avatar-editor.html?avatar=elf-me-01-refined' &&
@@ -1045,7 +1051,9 @@ try {
       editorShellState.setDefaultDisabled === false &&
       /Set as default/.test(editorShellState.setDefaultText) &&
       editorShellState.hasVoiceForm &&
-      /No cloned PocketTTS voices/.test(editorShellState.voiceListText),
+      /No cloned PocketTTS voices/.test(editorShellState.voiceListText) &&
+      editorShellState.systemPromptValue === 'You are the remote avatar assistant.' &&
+      editorShellState.systemPromptMaxLength === '1000',
     `Editor header/sidebar state mismatch: ${JSON.stringify(editorShellState)}`,
   );
 
@@ -1114,12 +1122,14 @@ try {
     `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
   );
   await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
+  await scenePage.fill('#sc-system-prompt', '  Act like a cheerful pirate captain.  ');
   await scenePage.waitForFunction(
     () => {
       const state = window.__sceneEditor?.getState();
       const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
       return (
         state?.talkText === 'Hello from the ghost avatar!' &&
+        state?.llmSystemPrompt === 'Act like a cheerful pirate captain.' &&
         frameLab?.getTtsState?.().text === 'Hello from the ghost avatar!'
       );
     },
@@ -1301,7 +1311,8 @@ try {
       Math.abs(scenePatch.body.transform?.ghost?.innerRadius - 0.09) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.feather - 0.14) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01 &&
-      scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!',
+      scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!' &&
+      scenePatch.body.transform?.llmSystemPrompt === 'Act like a cheerful pirate captain.',
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

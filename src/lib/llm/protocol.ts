@@ -77,6 +77,14 @@ export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
 export const LLM_SYSTEM_PROMPT =
   'You are the on-device assistant inside Gaussian Avatar Live, a non-commercial research demo. Keep replies friendly, concise and to one or two sentences.';
 
+export const LLM_SYSTEM_PROMPT_MAX_LENGTH = 1000;
+
+/** Normalize a per-avatar system message from Studio (leave blank for the default prompt). */
+export function normalizeLlmSystemPrompt(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LLM_SYSTEM_PROMPT_MAX_LENGTH);
+}
+
 export const LLM_MAX_NEW_TOKENS = 128;
 export const LLM_MAX_HISTORY_MESSAGES = 12;
 

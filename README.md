@@ -250,7 +250,10 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), optionally set the **Talk text** phrase
   spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
   **Test voice** to synthesize the current phrase on the embedded live preview before saving
-  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`);
+  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`); the
+  **Live assistant behavior** panel also has a per-avatar **System message** textarea (max 1000
+  chars, stored in `transform.llmSystemPrompt`; blank uses the default prompt) that defines how the
+  avatar acts during Live voice conversations;
 - in the Editor sidebar, upload **PocketTTS cloned voices** as `.safetensors` voice-state files
   (validated for current Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the
   public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as
