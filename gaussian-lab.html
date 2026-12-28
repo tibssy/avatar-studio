@@ -26,19 +26,18 @@
               <strong>Avatar Live</strong>
               <span id="lab-subtitle">Loading lightweight 3DGS avatar…</span>
             </div>
+            <span id="lab-progress" class="lab-pill lab-brand-progress">Loading…</span>
           </div>
-          <div class="lab-dock lab-dock-main" role="toolbar" aria-label="Avatar controls">
-            <button id="lab-track-face-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Follow your face position with eyes and a slight head turn">Track face</button>
-            <button id="lab-copy-emotion-btn" class="lab-btn" type="button" aria-pressed="false" title="Copy your facial expressions from the camera">Copy face</button>
+          <div class="lab-dock lab-dock-main" role="toolbar" aria-label="Avatar test controls">
+            <button id="lab-copy-emotion-btn" class="lab-btn lab-icon-btn" type="button" aria-pressed="false" aria-label="Copy face" title="Copy face: copy your facial expressions from the camera"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg></button>
+            <button id="lab-smile-btn" class="lab-btn lab-icon-btn" type="button" aria-pressed="false" aria-label="Smile" title="Smile (auto-clears after 5 seconds)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><path d="M8.5 9.5h.01M15.5 9.5h.01"/></svg></button>
+            <button id="lab-talk-btn" class="lab-btn lab-icon-btn" type="button" aria-pressed="false" aria-label="Talk" title="Talk"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H9l-5 4V5Z"/><path d="M8 9h8M8 12h5"/></svg></button>
+            <button id="lab-blink-btn" class="lab-btn lab-icon-btn" type="button" aria-label="Blink" title="Blink"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10c2.5 3 5.2 4.5 8 4.5s5.5-1.5 8-4.5"/><path d="M6 13.5 4.5 16M12 15v3M18 13.5l1.5 2.5"/></svg></button>
+            <span class="lab-divider" aria-hidden="true"></span>
             <button id="lab-recenter-btn" class="lab-btn lab-icon-btn" type="button" disabled aria-label="Recenter face" title="Set your current face position as the neutral center"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></svg></button>
             <button id="lab-reset-btn" class="lab-btn lab-icon-btn" type="button" aria-label="Reset view" title="Reset camera and head view"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg></button>
-            <span class="lab-divider" aria-hidden="true"></span>
-            <button id="lab-smile-btn" class="lab-btn" type="button" aria-pressed="false">Smile</button>
-            <button id="lab-talk-btn" class="lab-btn" type="button" aria-pressed="false">Talk</button>
-            <button id="lab-blink-btn" class="lab-btn" type="button">Blink</button>
           </div>
           <div class="lab-pills">
-            <span id="lab-progress" class="lab-pill">Loading…</span>
             <span class="lab-pill lab-pill-ok">WebGL2 · 3DGS</span>
             <button id="lab-fps-btn" class="lab-pill lab-pill-btn" type="button" aria-pressed="false" title="Rendering capped at 60 fps — click for 30 fps">60 FPS</button>
           </div>
@@ -68,8 +67,9 @@
       </div>
 
       <div class="lab-dock-wrap">
-        <div class="lab-dock lab-dock-live" role="group" aria-label="Live voice conversation">
-          <button id="lab-live-btn" class="lab-btn lab-btn-primary" type="button" aria-pressed="false" title="Talk hands-free: on-device speech recognition sends each utterance to the local LLM on silence and speaks the streamed reply with TTS">Live</button>
+        <div class="lab-dock lab-dock-live" role="group" aria-label="Call controls">
+          <button id="lab-track-face-btn" class="lab-btn lab-btn-primary lab-icon-btn" type="button" aria-pressed="false" aria-label="Track face" title="Track face: follow your face position with eyes and a slight head turn"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3.2"/></svg></button>
+          <button id="lab-live-btn" class="lab-btn lab-btn-primary lab-icon-btn" type="button" aria-pressed="false" aria-label="Live" title="Live: talk hands-free; on-device speech recognition sends each utterance to the local LLM on silence and speaks the streamed reply with TTS"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M6.3 6.3a8 8 0 0 0 0 11.4M17.7 17.7a8 8 0 0 0 0-11.4"/></svg></button>
           <select id="lab-llm-model" class="lab-live-model-select" aria-label="Live local LLM model"></select>
           <div id="lab-llm-download" class="lab-llm-download" role="status" aria-live="polite" title="Local LLM download/load state">
             <span class="lab-llm-download-track" aria-hidden="true"><i id="lab-llm-download-bar"></i></span>

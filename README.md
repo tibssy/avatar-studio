@@ -6,7 +6,7 @@
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
 ZIP, 52 ARKit blendshapes, live camera **face-position following** (Track face: eyes + slight head
 movement, with a Recenter icon button) and **facial-expression copying** (Copy face), manual
-smile/talk/blink controls with idle motion always on, an optional **Live** hands-free on-device voice toggle (TinyASR + Silero VAD streaming speech recognition with tinylid auto language detection, a local Liquid AI LFM LLM — LFM3-1.7B with LFM2.5 fallbacks, loaded on demand from Hugging Face via WebGPU/WASM — and a chunked local TTS reply streamed into the left chat log and the avatar's voice), a dedicated Live dock row with model selector and download indicator, head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
+smile (auto-clears after 5 s)/talk/blink icon controls with idle motion always on, an optional **Live** hands-free on-device voice toggle (TinyASR + Silero VAD streaming speech recognition with tinylid auto language detection, a local Liquid AI LFM LLM — LFM3-1.7B with LFM2.5 fallbacks, loaded on demand from Hugging Face via WebGPU/WASM — and a chunked local TTS reply streamed into the left chat log and the avatar's voice), a compact Live/call dock with model selector and download indicator, head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
@@ -62,21 +62,26 @@ either is turned on and stops when both are off:
 - **Copy face** mirrors the user's facial expressions (MediaPipe blendshapes), head
   turns/tilts (facial transformation matrix), and eyeball movement (`eyeLook*` channels) onto the
   avatar. Expressions are calibrated against a neutral face captured when it is switched on; Track
-  face is not required, and manual **Smile**, **Talk**, **Blink** and always-on idle motion overlays
-  still work on top; **Talk** plays the avatar's configured TTS voice. Android Chrome uses the MediaPipe
+  face is not required, and manual **Smile** (auto-clears after 5 s), **Talk**, **Blink** and
+  always-on idle motion overlays still work on top; **Talk** plays the avatar's configured TTS
+  voice. The test controls (Copy face, Smile, Talk, Blink, then Recenter/Reset view) are compact icon
+  buttons with tooltips; Track face, Live, model selector and download indicator form the
+  bottom-center call group. Android Chrome uses the MediaPipe
   CPU delegate first (desktop tries GPU first) and both automatically fall back to CPU if GPU
   detection fails; `?mpDelegate=cpu|gpu` overrides the delegate.
 
 ## Live voice conversation (on-device STT → local LLM → TTS)
 
-The HUD is tucked into the corners to leave the avatar and center background unobstructed: the
-**Avatar Live** brand bubble and compact main control dock (Track face, Copy face,
-Recenter/Reset view icon buttons, Smile, Talk, Blink) sit top left; the status pills and the Live
-row (**Live**, local-LLM model selector LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M, and
-download/progress indicator) sit top right; and the full status bubble sits bottom left with the
-disclosure and watermark bottom right. The splat count is not shown in the pills, and idle motion
-is always on. On narrower screens the HUD falls back to compact stacked top rows with the Live row
-above the footer. Press **Live** to start a hands-free on-device conversation:
+The HUD is grouped by function and kept out of the avatar's way: the **Avatar Live** brand bubble
+(with the grouped **Ready in … s** badge) sits top left; the icon-only test controls (**Copy face**,
+**Smile** with a 5 s auto-clear, **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top
+center; **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
+group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
+(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M) and the download/progress indicator. The shortened status
+bubble (`Idle motion on · drag to turn head · scroll to zoom` when idle, with full text in its
+tooltip) sits bottom left, with the disclosure and watermark bottom right. On narrower screens the top groups
+stack compactly and the call row stays centered above the footer. Press **Live** to start a
+hands-free on-device conversation:
 
 - **Streaming STT:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first
   and standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);

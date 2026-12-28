@@ -635,7 +635,9 @@ const currentWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
 
 const idleMotion = true;
+const SMILE_AUTO_OFF_MS = 5000;
 let smiling = false;
+let smileTimeout = 0;
 let talking = false;
 let smileLevel = 0;
 let talkLevel = 0;
@@ -1805,13 +1807,14 @@ function updateAnimation(now: number): void {
         }
       }
     } else {
-      const bits: string[] = ['Idle motion ' + (idleMotion ? 'on' : 'off')];
+      const bits: string[] = ['Idle motion on'];
       if (smiling) bits.push('smiling');
       if (talking) bits.push(talkStatusSuffix());
-      bits.push(`${EMBEDDED ? 'drag to orbit' : 'drag to turn head'} · scroll to zoom · use Track face or Copy face emotion to start the camera`);
+      bits.push(EMBEDDED ? 'drag to orbit' : 'drag to turn head · scroll to zoom');
       text = bits.join(' · ');
     }
     if (statusEl.textContent !== text) statusEl.textContent = text;
+    statusEl.title = text;
     statusEl.classList.toggle('is-error', Boolean(cameraError) || Boolean(detectErrorMessage));
   }
 }
@@ -2928,6 +2931,25 @@ function getLlmClient(): LocalLlmClient {
   return llmClient;
 }
 
+function setSmiling(value: boolean): void {
+  smiling = value;
+  updateToggle(smileBtn, smiling);
+  statusDirty = true;
+  if (smileTimeout) {
+    window.clearTimeout(smileTimeout);
+    smileTimeout = 0;
+  }
+  if (value) {
+    smileTimeout = window.setTimeout(() => {
+      smileTimeout = 0;
+      if (!smiling) return;
+      smiling = false;
+      updateToggle(smileBtn, false);
+      statusDirty = true;
+    }, SMILE_AUTO_OFF_MS);
+  }
+}
+
 function bindControls(): void {
   liveBtn.addEventListener('click', () => {
     if (liveEnabled) stopLiveStt();
@@ -2947,9 +2969,7 @@ function bindControls(): void {
     renderLlmUi();
   });
   smileBtn.addEventListener('click', () => {
-    smiling = !smiling;
-    updateToggle(smileBtn, smiling);
-    statusDirty = true;
+    setSmiling(!smiling);
   });
   pocketWebGpuPlayer.onStart = () => {
     if (!talking || ttsMode !== 'loading' || !usesClonedPocket()) return;
@@ -3006,6 +3026,10 @@ function bindControls(): void {
 }
 
 async function cleanup(): Promise<void> {
+  if (smileTimeout) {
+    window.clearTimeout(smileTimeout);
+    smileTimeout = 0;
+  }
   liveEnabled = false;
   livePhase = 'idle';
   liveTurn += 1;

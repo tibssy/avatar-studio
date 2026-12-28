@@ -244,7 +244,11 @@ try {
 
   // 1b. Live on-device speech detection (TinyASR + required Silero VAD) with a
   // synthetic speech fake microphone. Requires the gitignored local models.
-  assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Live button label mismatch.');
+  assert(
+    (await page.locator('#lab-live-btn').getAttribute('aria-label')) === 'Live' &&
+      Boolean(await page.locator('#lab-live-btn svg').count()),
+    'Live icon button label mismatch.',
+  );
   assert(await page.locator('#lab-stt').isHidden(), 'Live speech panel should be hidden before Live is pressed.');
   if (sttModelServer) {
     await page.evaluate(installFakeLabWorkers, { mediapipeTts: false, readyDelay: 300 });
@@ -890,18 +894,21 @@ try {
         label: b.getAttribute('aria-label') ?? '',
         svg: Boolean(b.querySelector('svg')),
       })),
-      liveButtons: Array.from(liveRow?.querySelectorAll('button') ?? []).map((b) => b.textContent?.trim() ?? ''),
+      liveButtons: Array.from(liveRow?.querySelectorAll('button') ?? []).map(
+        (b) => b.textContent?.trim() || b.getAttribute('aria-label')?.trim() || '',
+      ),
       idleButtonExists: document.getElementById('lab-idle-btn') !== null,
-      copyEmotionLabel: document.getElementById('lab-copy-emotion-btn')?.textContent?.trim() ?? '',
+      copyEmotionLabel: document.getElementById('lab-copy-emotion-btn')?.getAttribute('aria-label') ?? '',
+      trackInLiveRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
+      progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
+      pillsText: document.querySelector('.lab-pills')?.textContent?.trim() ?? '',
+      brandText: document.querySelector('.lab-brand')?.textContent?.trim() ?? '',
       statusText: statusEl?.textContent?.trim() ?? '',
       statusInFooter: Boolean(statusEl?.closest('.lab-footer')),
-      statusInLeftFooter: Boolean(
-        statusRect && statusRect.left >= 16 && statusRect.left <= 28 && statusRect.bottom > window.innerHeight - 60,
-      ),
       footerLeftHintExists: Array.from(document.querySelectorAll('.lab-footer > span')).some(
         (el) => !el.classList.contains('lab-disclosure') && /Drag to turn head/.test(el.textContent ?? ''),
       ),
-      liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
+      liveText: document.getElementById('lab-live-btn')?.getAttribute('aria-label') ?? '',
       resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
       liveInLiveRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
       modelInLiveRow: Boolean(document.getElementById('lab-llm-model')?.closest('.lab-dock-live')),
@@ -926,16 +933,20 @@ try {
         mainRect &&
           Math.abs((mainRect.left + mainRect.right) / 2 - window.innerWidth / 2) < 8,
       ),
-      mainTopLeftWithBrand: Boolean(
-        brandRect && mainRect &&
-          Math.abs(brandRect.top - mainRect.top) < 20 &&
-          mainRect.left >= brandRect.right,
+      mainCenteredTop: Boolean(
+        mainRect &&
+          Math.abs((mainRect.left + mainRect.right) / 2 - window.innerWidth / 2) < 8 &&
+          mainRect.top < window.innerHeight * 0.12,
       ),
-      liveTopRight: Boolean(
-        liveRect && pillsRect &&
-          liveRect.top >= pillsRect.bottom &&
-          liveRect.top < window.innerHeight * 0.15 &&
-          Math.abs(liveRect.right - (window.innerWidth - 22)) < 6,
+      callCenteredBottom: Boolean(
+        liveRect &&
+          Math.abs((liveRect.left + liveRect.right) / 2 - window.innerWidth / 2) < 8 &&
+          liveRect.top > window.innerHeight * 0.65,
+      ),
+      statusBottomLeft: Boolean(
+        statusEl && statusRect &&
+          statusRect.left >= 16 && statusRect.left <= 28 &&
+          statusRect.bottom > window.innerHeight - 60,
       ),
     };
   });
@@ -947,23 +958,21 @@ try {
   );
   assert(
     !llmLayout.idleButtonExists && llmLayout.copyEmotionLabel === 'Copy face' &&
-      llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Idle motion') &&
-      !llmLayout.mainButtons.includes('Copy face emotion') && !llmLayout.mainButtons.includes('Live') &&
-      llmLayout.mainButtons.includes('Recenter face') && llmLayout.mainButtons.includes('Reset view') &&
-      llmLayout.mainButtons.includes('Smile') && llmLayout.mainButtons.includes('Talk') &&
-      llmLayout.mainButtons.includes('Blink') &&
-      llmLayout.liveButtons.includes('Live') && !llmLayout.liveButtons.includes('Reset view') &&
-      llmLayout.mainIconButtons.length === 2 &&
+      llmLayout.mainButtons.join(',') === 'Copy face,Smile,Talk,Blink,Recenter face,Reset view' &&
+      !llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Live') &&
+      llmLayout.liveButtons.join(',') === 'Track face,Live' && llmLayout.trackInLiveRow &&
+      llmLayout.mainIconButtons.length === 6 &&
       llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
-    `Control button labels/icon buttons/idle removal mismatch: ${JSON.stringify(llmLayout)}`,
+    `Grouped icon buttons mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmLayout.pillsTopRight && llmLayout.mainTopLeftWithBrand && llmLayout.liveTopRight &&
-      llmLayout.statusInFooter && llmLayout.statusInLeftFooter &&
-      !llmLayout.footerLeftHintExists &&
-      llmLayout.statusText.includes('Idle motion on') &&
-      llmLayout.statusText.includes('use Track face or Copy face emotion to start the camera'),
-    `Corner HUD layout mismatch: ${JSON.stringify(llmLayout)}`,
+    llmLayout.pillsTopRight && llmLayout.mainCenteredTop && llmLayout.callCenteredBottom &&
+      llmLayout.statusBottomLeft && llmLayout.progressInBrand &&
+      llmLayout.pillsText.includes('WebGL2') && llmLayout.pillsText.includes('60 FPS') &&
+      !/Ready in/.test(llmLayout.pillsText) && /Ready in/.test(llmLayout.brandText) &&
+      llmLayout.statusInFooter && !llmLayout.footerLeftHintExists &&
+      llmLayout.statusText === 'Idle motion on · drag to turn head · scroll to zoom',
+    `Grouped HUD layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
     llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
@@ -1169,11 +1178,12 @@ try {
   assert((await page.locator('#lab-smile-btn').getAttribute('aria-pressed')) === 'true', 'Smile toggle did not turn on.');
   await page.waitForTimeout(250);
   await page.screenshot({ path: join(artifactsDir, 'lab-smile.png') });
-  await page.click('#lab-smile-btn');
   await page.waitForFunction(
-    () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 1) < 0.12,
+    () =>
+      document.getElementById('lab-smile-btn')?.getAttribute('aria-pressed') === 'false' &&
+      (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 1) < 0.12,
     null,
-    { timeout: 8000 },
+    { timeout: 9000 },
   );
 
   // 3. Talk button drives jaw/mouth blendshapes and switches the rig to Responding.

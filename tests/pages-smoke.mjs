@@ -324,8 +324,10 @@ try {
   );
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
   const pagesLiveRow = await page.evaluate(() => ({
-    liveText: document.getElementById('lab-live-btn')?.textContent?.trim() ?? '',
+    liveText: document.getElementById('lab-live-btn')?.getAttribute('aria-label') ?? '',
     statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
+    progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
+    trackInRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
     hasSplatsPill: document.getElementById('lab-splats') !== null,
     hasIdleButton: document.getElementById('lab-idle-btn') !== null,
     resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
@@ -338,7 +340,8 @@ try {
     hasOldChat: document.getElementById('lab-llm-btn') !== null || document.getElementById('lab-llm') !== null,
   }));
   assert(
-    pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter &&
+    pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter && pagesLiveRow.progressInBrand &&
+      pagesLiveRow.trackInRow &&
       !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
       pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
@@ -396,7 +399,11 @@ try {
 
   // Live on-device speech detection must load the WASM from the Pages
   // subpath and the model + Silero VAD from the configured model base.
-  assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Pages Live button label mismatch.');
+  assert(
+    (await page.locator('#lab-live-btn').getAttribute('aria-label')) === 'Live' &&
+      Boolean(await page.locator('#lab-live-btn svg').count()),
+    'Pages Live icon button label mismatch.',
+  );
   if (sttModelServer) {
     await page.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
     await page.click('#lab-live-btn');
