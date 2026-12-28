@@ -128,7 +128,7 @@ export type LlmWorkerMessage =
   | LlmProgressMessage
   | { type: 'ready'; modelId: LlmModelId; backend: LlmBackend }
   | { type: 'delta'; id: number; text: string }
-  | { type: 'result'; id: number; text: string; tokens: number; ms: number }
+  | { type: 'result'; id: number; text: string; tokens: number; ms: number; cancelled?: boolean }
   | { type: 'error'; context: 'init' | 'generate'; id?: number; message: string };
 
 export function getLlmModel(id: string): LlmModelSpec | null {

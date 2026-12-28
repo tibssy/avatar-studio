@@ -241,7 +241,7 @@ try {
   });
 
   // Root of the Pages base path must serve the lab.
-  await page.goto(`${origin}${BASE}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}${BASE}?bargeIn=0`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
     () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
     null,

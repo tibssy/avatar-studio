@@ -48,6 +48,8 @@ interface GenerateWaiter {
   reject: (error: Error) => void;
   spec: LlmModelSpec;
   onDelta?: (delta: string, fullText: string) => void;
+  cancelled?: boolean;
+  cancelSettled?: () => void;
 }
 
 export class LocalLlmClient {
@@ -63,6 +65,7 @@ export class LocalLlmClient {
   private loadWaiter: LoadWaiter | null = null;
   private loadPromise: Promise<LlmModelId> | null = null;
   private generateWaiter: GenerateWaiter | null = null;
+  private cancelPromise: Promise<void> | null = null;
   private generateSeq = 0;
 
   private modelId: LlmModelId;
@@ -323,13 +326,15 @@ export class LocalLlmClient {
       if (last?.role === 'assistant') {
         const text = String(message.text ?? '').trim();
         if (text) last.content = text;
+        else if (waiter.cancelled) this.messages.pop();
         else last.content = last.content.trim();
       }
       this.generating = false;
       this.status = this.readyStatus(waiter.spec);
       this.error = '';
+      this.finishCancelWait(waiter);
       this.emit();
-      waiter.resolve(last?.content ?? '');
+      waiter.resolve(last?.role === 'assistant' ? last.content : '');
       return;
     }
     if (type === 'error') {
@@ -344,6 +349,7 @@ export class LocalLlmClient {
         this.generating = false;
         this.error = detail;
         this.status = `Generation failed: ${detail}`;
+        this.finishCancelWait(waiter);
         this.emit();
         waiter?.reject(new Error(detail));
         return;
@@ -388,6 +394,7 @@ export class LocalLlmClient {
     this.backend = null;
     this.error = message;
     this.status = `Local LLM stopped: ${message}`;
+    this.finishCancelWait(waiter);
     this.emit();
     waiter?.reject(new Error(message));
   }
@@ -416,7 +423,10 @@ export class LocalLlmClient {
     if (!this.loaded || this.loading || !this.worker || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));
     }
-    if (this.generating) return Promise.reject(new Error('The model is already generating a reply.'));
+    if (this.generating) {
+      if (this.cancelPromise) return this.cancelPromise.then(() => this.generate(text, options));
+      return Promise.reject(new Error('The model is already generating a reply.'));
+    }
     const prompt = text.trim();
     if (!prompt) return Promise.reject(new Error('Type a message first.'));
     const spec = getLlmModel(this.activeModelId);
@@ -448,6 +458,34 @@ export class LocalLlmClient {
         reject(new Error(detail));
       }
     });
+  }
+
+  /** Stop the in-flight generation without unloading the model. */
+  cancelGeneration(): Promise<void> {
+    const waiter = this.generateWaiter;
+    if (!this.generating || !waiter || !this.worker) return Promise.resolve();
+    if (waiter.cancelled) return this.cancelPromise ?? Promise.resolve();
+    waiter.cancelled = true;
+    const done = new Promise<void>((resolve) => {
+      waiter.cancelSettled = resolve;
+    });
+    this.cancelPromise = done;
+    this.status = `Stopping ${waiter.spec.label}…`;
+    this.emit();
+    try {
+      this.worker.postMessage({ type: 'cancel', id: waiter.id });
+    } catch {
+      this.finishCancelWait(waiter);
+    }
+    return done;
+  }
+
+  private finishCancelWait(waiter: GenerateWaiter | null): void {
+    if (!waiter?.cancelSettled) return;
+    const settle = waiter.cancelSettled;
+    waiter.cancelSettled = undefined;
+    this.cancelPromise = null;
+    settle();
   }
 
   clearMessages(): void {
@@ -502,6 +540,7 @@ export class LocalLlmClient {
     this.totalBytes = 0;
     this.error = '';
     this.status = this.idleStatus();
+    this.finishCancelWait(waiter);
     this.emit();
     waiter?.reject(new Error('Unloaded'));
   }
@@ -518,6 +557,7 @@ export class LocalLlmClient {
     this.generating = false;
     this.activeModelId = null;
     this.backend = null;
+    this.finishCancelWait(generateWaiter);
     loadWaiter?.reject(new Error('Disposed'));
     generateWaiter?.reject(new Error('Disposed'));
   }

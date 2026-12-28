@@ -129,4 +129,6 @@ export interface TinyAsrState {
   paused: boolean;
   /** Smoothed microphone input level, 0..1, for the UI meter. */
   micLevel: number;
+  /** True while the lightweight onset gate hears active speech. */
+  speechActive: boolean;
 }

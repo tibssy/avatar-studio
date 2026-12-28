@@ -12,10 +12,13 @@ export function installFakeLabWorkers(options = {}) {
   const fakeMediaPipe = Boolean(options && options.mediapipeTts);
   const fakePocket = Boolean(options && options.pocketTts);
   const readyDelay = Number(options && options.readyDelay) || 900;
+  const liveReplyDelay = Number(options && options.liveReplyDelayMs) || 300;
+  const ttsSegmentSeconds = Math.max(0.05, Number(options && options.ttsSegmentSeconds) || 0.4);
   const state = {
     llmInits: [],
     llmPrompts: [],
     llmSystemPrompts: [],
+    llmCancelCalls: 0,
     ttsLoads: 0,
     ttsSegments: [],
     ttsVoices: [],
@@ -38,6 +41,7 @@ export function installFakeLabWorkers(options = {}) {
       this.modelId = '';
       this.terminated = false;
       this.timers = [];
+      this.llmRuns = new Map();
     }
 
     later(fn, delay) {
@@ -70,25 +74,75 @@ export function installFakeLabWorkers(options = {}) {
         );
         return;
       }
+      if (message.type === 'cancel') {
+        state.llmCancelCalls += 1;
+        const run = this.llmRuns.get(Number(message.id ?? 0));
+        if (run && !run.done) {
+          run.cancelled = true;
+          run.finalText = run.text.trim();
+          run.finish();
+        }
+        return;
+      }
       if (message.type !== 'generate') return;
+      const id = message.id;
       const lastUser =
         [...(message.messages || [])].reverse().find((item) => item.role === 'user')?.content ?? '';
       const systemPrompt =
         (message.messages || []).find((item) => item.role === 'system')?.content ?? '';
       state.llmPrompts.push(lastUser);
       state.llmSystemPrompts.push(String(systemPrompt));
+
+      const run = {
+        text: '',
+        finalText: '',
+        done: false,
+        cancelled: false,
+        timers: [],
+        finish: () => {},
+      };
+      const emitDelta = (text) => {
+        if (this.terminated || run.done) return;
+        run.text += text;
+        this.emit({ type: 'delta', id, text });
+      };
+      const schedule = (fn, delay) => {
+        const timer = setTimeout(() => {
+          if (this.terminated || run.done) return;
+          fn();
+        }, delay);
+        run.timers.push(timer);
+        this.timers.push(timer);
+      };
+      run.finish = () => {
+        if (run.done) return;
+        run.done = true;
+        for (const timer of run.timers) clearTimeout(timer);
+        run.timers = [];
+        this.llmRuns.delete(id);
+        this.emit({
+          type: 'result',
+          id,
+          text: run.finalText,
+          tokens: 10,
+          ms: 10,
+          ...(run.cancelled ? { cancelled: true } : {}),
+        });
+      };
+      this.llmRuns.set(id, run);
+
       if (/starlight|magic/i.test(lastUser)) {
-        const reply = `Mock ${this.modelId}. The **starlight** is ready.`;
-        this.emit({ type: 'delta', id: message.id, text: 'Mock ' });
-        this.later(() => this.emit({ type: 'delta', id: message.id, text: `${this.modelId}. ` }), 20);
-        this.later(() => {
-          this.emit({ type: 'delta', id: message.id, text: 'The **starlight** is ready.' });
-          this.emit({ type: 'result', id: message.id, text: reply, tokens: 10, ms: 300 });
-        }, 300);
+        run.finalText = `Mock ${this.modelId}. The **starlight** is ready.`;
+        emitDelta('Mock ');
+        schedule(() => emitDelta(`${this.modelId}. `), 20);
+        schedule(() => {
+          emitDelta('The **starlight** is ready.');
+          run.finish();
+        }, liveReplyDelay);
         return;
       }
       if (/markdown/i.test(lastUser)) {
-        const reply = [
+        run.finalText = [
           '## Formatting',
           '',
           '**Bold** and `code` plus [link](https://example.com).',
@@ -102,18 +156,15 @@ export function installFakeLabWorkers(options = {}) {
           '',
           '<script>alert(1)</script>',
         ].join('\n');
-        this.emit({ type: 'delta', id: message.id, text: reply });
-        this.later(
-          () => this.emit({ type: 'result', id: message.id, text: reply, tokens: 30, ms: 20 }),
-          30,
-        );
+        emitDelta(run.finalText);
+        schedule(() => run.finish(), 30);
         return;
       }
-      const reply = `Mock ${this.modelId}: ${lastUser}`;
-      this.emit({ type: 'delta', id: message.id, text: 'Mock ' });
-      this.later(() => {
-        this.emit({ type: 'delta', id: message.id, text: `${this.modelId}: ${lastUser}` });
-        this.emit({ type: 'result', id: message.id, text: reply, tokens: 4, ms: 10 });
+      run.finalText = `Mock ${this.modelId}: ${lastUser}`;
+      emitDelta('Mock ');
+      schedule(() => {
+        emitDelta(`${this.modelId}: ${lastUser}`);
+        run.finish();
       }, 30);
     }
 
@@ -140,7 +191,7 @@ export function installFakeLabWorkers(options = {}) {
       state.ttsSegments.push(text);
       state.ttsVoices.push(String(message.voice ?? ''));
       const sampleRate = 24000;
-      const samples = new Float32Array(9600);
+      const samples = new Float32Array(Math.round(sampleRate * ttsSegmentSeconds));
       for (let i = 0; i < samples.length; i += 1) {
         samples[i] = Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 0.05;
       }
@@ -181,7 +232,7 @@ export function installFakeLabWorkers(options = {}) {
               firstChunkMs: 5,
               chunks: 2,
               wordTimestampCount: 0,
-              audioSeconds: 0.4,
+              audioSeconds: ttsSegmentSeconds,
               backend: 'cpu',
               model: String(message.model ?? 'phonon'),
               loadMs: { totalLoadMs: 20 },
@@ -215,7 +266,7 @@ export function installFakeLabWorkers(options = {}) {
       state.ttsSegments.push(text);
       state.ttsVoices.push(String(message.voice?.kind ?? ''));
       const sampleRate = 24000;
-      const samples = new Float32Array(9600);
+      const samples = new Float32Array(Math.round(sampleRate * ttsSegmentSeconds));
       for (let i = 0; i < samples.length; i += 1) {
         samples[i] = Math.sin((2 * Math.PI * 220 * i) / sampleRate) * 0.05;
       }
@@ -257,7 +308,7 @@ export function installFakeLabWorkers(options = {}) {
             id,
             frames: 2,
             frameBudget: 2,
-            audioSeconds: 0.4,
+            audioSeconds: ttsSegmentSeconds,
             elapsedMs: 25,
             firstFrameMs: 5,
             chunks: 2,

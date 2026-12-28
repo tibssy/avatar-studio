@@ -10,6 +10,7 @@
 import {
   AutoModelForCausalLM,
   AutoTokenizer,
+  InterruptableStoppingCriteria,
   LogLevel,
   Tensor,
   TextStreamer,
@@ -39,6 +40,10 @@ let needsLogitsToKeep = false;
 
 const fileProgress = new Map<string, { loaded: number; total: number }>();
 let lastProgressPost = 0;
+const generationQueue: Record<string, unknown>[] = [];
+const pendingCancels = new Set<number>();
+let activeGeneration: { id: number; criteria: InterruptableStoppingCriteria; cancelled: boolean } | null = null;
+let generationRunning = false;
 
 function post(message: LlmWorkerMessage): void {
   scope.postMessage(message);
@@ -142,6 +147,17 @@ function cleanOutput(text: string): string {
 
 async function generate(message: Record<string, unknown>): Promise<void> {
   const id = Number(message.id ?? 0);
+  const criteria = new InterruptableStoppingCriteria();
+  const run = { id, criteria, cancelled: false };
+  if (pendingCancels.delete(id)) {
+    run.cancelled = true;
+    criteria.interrupt();
+  }
+  activeGeneration = run;
+  const chunks: string[] = [];
+  let generatedTokens = 0;
+  const started = performance.now();
+  let generationStarted = false;
   try {
     if (!tokenizer || !model || !currentModel || !currentBackend) {
       throw new Error('The local LLM is not loaded yet.');
@@ -165,8 +181,6 @@ async function generate(message: Record<string, unknown>): Promise<void> {
       chatOptions as Parameters<typeof tokenizer.apply_chat_template>[1],
     ) as unknown as Record<string, unknown>;
 
-    const chunks: string[] = [];
-    let generatedTokens = 0;
     const streamer = new TextStreamer(tokenizer, {
       skip_prompt: true,
       skip_special_tokens: true,
@@ -180,7 +194,7 @@ async function generate(message: Record<string, unknown>): Promise<void> {
       },
     });
     const maxNewTokens = Math.min(Math.max(Number(message.maxNewTokens) || 128, 1), 512);
-    const started = performance.now();
+    generationStarted = true;
     await model.generate({
       ...inputs,
       ...(needsLogitsToKeep ? { logits_to_keep: new Tensor('int64', [1n], [1]) } : {}),
@@ -190,6 +204,7 @@ async function generate(message: Record<string, unknown>): Promise<void> {
       top_k: 50,
       repetition_penalty: currentModel.id === 'lfm3-1.7b' ? 1.1 : 1.05,
       streamer,
+      stopping_criteria: criteria,
     });
     post({
       type: 'result',
@@ -197,14 +212,50 @@ async function generate(message: Record<string, unknown>): Promise<void> {
       text: cleanOutput(chunks.join('')),
       tokens: generatedTokens,
       ms: Math.round(performance.now() - started),
+      ...(run.cancelled ? { cancelled: true } : {}),
     });
   } catch (error) {
-    post({
-      type: 'error',
-      context: 'generate',
-      id,
-      message: error instanceof Error ? error.message : String(error),
-    });
+    if (run.cancelled && generationStarted) {
+      post({
+        type: 'result',
+        id,
+        text: cleanOutput(chunks.join('')),
+        tokens: generatedTokens,
+        ms: Math.round(performance.now() - started),
+        cancelled: true,
+      });
+    } else {
+      post({
+        type: 'error',
+        context: 'generate',
+        id,
+        message: error instanceof Error ? error.message : String(error),
+      });
+    }
+  } finally {
+    if (activeGeneration === run) activeGeneration = null;
+  }
+}
+
+function cancelGeneration(id: number): void {
+  if (activeGeneration && activeGeneration.id === id) {
+    activeGeneration.cancelled = true;
+    activeGeneration.criteria.interrupt();
+  } else {
+    pendingCancels.add(id);
+  }
+}
+
+async function processGenerationQueue(): Promise<void> {
+  if (generationRunning) return;
+  const message = generationQueue.shift();
+  if (!message) return;
+  generationRunning = true;
+  try {
+    await generate(message);
+  } finally {
+    generationRunning = false;
+    if (generationQueue.length) void processGenerationQueue();
   }
 }
 
@@ -216,6 +267,9 @@ scope.onmessage = ((event: MessageEvent) => {
       post({ type: 'error', context: 'init', message: error instanceof Error ? error.message : String(error) });
     });
   } else if (type === 'generate') {
-    void generate(message);
+    generationQueue.push(message);
+    void processGenerationQueue();
+  } else if (type === 'cancel') {
+    cancelGeneration(Number(message.id ?? 0));
   }
 }) as DedicatedWorkerGlobalScope['onmessage'];

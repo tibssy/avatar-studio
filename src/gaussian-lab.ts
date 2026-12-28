@@ -584,6 +584,8 @@ const LLM_MODEL_HOST = (
   ''
 ).trim();
 const LLM_ASSET_BASE = new URL(`${import.meta.env.BASE_URL}llm/`, window.location.href).href;
+// Full-duplex barge-in is on by default; ?bargeIn=0 restores half-duplex mute.
+const LIVE_BARGE_IN = params.get('bargeIn') !== '0' && params.get('bargeIn') !== 'false';
 if (EMBEDDED) root.classList.add('is-embedded');
 let avatarManifest: AvatarManifest = FALLBACK_MANIFEST;
 let avatarId = FALLBACK_MANIFEST.default;
@@ -843,6 +845,7 @@ let sttState: TinyAsrState = {
   detectingLanguage: false,
   paused: false,
   micLevel: 0,
+  speechActive: false,
 };
 
 type LivePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
@@ -2465,7 +2468,7 @@ function renderSttUi(): void {
   sttPanel.classList.toggle('is-active', sttState.active || sttState.loading || liveEnabled);
   sttPanel.classList.toggle('is-speech', sttState.active && !liveBusy && speechDetected);
   sttPanel.classList.toggle('is-error', Boolean(sttState.error));
-  const micLevel = sttState.active && !sttState.paused && !liveBusy
+  const micLevel = sttState.active && !sttState.paused
     ? Math.max(0, Math.min(1, sttState.micLevel ?? 0))
     : 0;
   sttLevelBar.style.width = `${Math.round(micLevel * 100)}%`;
@@ -2529,6 +2532,9 @@ function getSttClient(): TinyAsrLiveClient {
       onUpdate: (state) => {
         sttState = state;
         renderSttUi();
+      },
+      onSpeechStart: () => {
+        handleLiveSpeechStart();
       },
       onEndOfUtterance: (utterance) => {
         handleLiveUtterance(utterance);
@@ -2607,23 +2613,47 @@ function stopLiveStt(): void {
     updateToggle(talkBtn, false);
     statusDirty = true;
   }
-  // End of conversation: clear the chat history and hide the left panel.
+  // End of conversation: cancel any in-flight reply, clear chat history and
+  // hide the left panel.
+  if (llmClient?.getState().generating) void llmClient.cancelGeneration();
   llmClient?.resetConversation();
   renderLlmUi();
 }
 
+function handleLiveSpeechStart(): void {
+  if (!liveEnabled || !LIVE_BARGE_IN) return;
+  if (livePhase !== 'thinking' && livePhase !== 'speaking') return;
+  interruptLiveReply();
+  sttClient?.clearTurnTranscript();
+}
+
+function interruptLiveReply(): void {
+  liveTurn += 1;
+  if (llmClient?.getState().generating) void llmClient.cancelGeneration();
+  talking = false;
+  stopTtsSpeech();
+  updateToggle(talkBtn, false);
+  livePhase = 'listening';
+  renderLlmUi();
+  statusDirty = true;
+}
+
 function handleLiveUtterance(utterance: TinyAsrUtterance): void {
-  if (!liveEnabled || livePhase !== 'listening') return;
+  if (!liveEnabled) return;
   const prompt = utterance.text.trim();
   if (!prompt) return;
+  if (LIVE_BARGE_IN && livePhase !== 'listening') {
+    interruptLiveReply();
+  }
+  if (livePhase !== 'listening') return;
   const turn = ++liveTurn;
   liveLastUtterance = prompt;
   liveLastReply = '';
   livePhase = 'thinking';
-  // Half-duplex: mute TinyASR while the local LLM thinks and TTS speaks, so
-  // the avatar's own voice cannot be transcribed and re-sent in a loop. The
-  // left transcript area is cleared per turn; history stays in the chat log.
-  sttClient?.pause();
+  // Half-duplex fallback (?bargeIn=0) mutes TinyASR while the reply is active;
+  // in full-duplex mode the mic stays live and user speech can barge in.
+  if (!LIVE_BARGE_IN) sttClient?.pause();
+  // The transcript area is cleared per turn; history stays in the chat log.
   sttClient?.clearTurnTranscript();
   renderLlmUi();
   statusDirty = true;
@@ -2656,7 +2686,8 @@ async function runLiveTurn(turn: number, prompt: string): Promise<void> {
     await voice.finish();
     if (turn !== liveTurn || !liveEnabled) return;
     livePhase = 'listening';
-    sttClient?.resume();
+    if (!LIVE_BARGE_IN) sttClient?.resume();
+    else sttClient?.clearTurnTranscript();
     renderLlmUi();
     statusDirty = true;
   } catch (error) {
@@ -2665,7 +2696,7 @@ async function runLiveTurn(turn: number, prompt: string): Promise<void> {
     voice?.cancel();
     if (livePhase === 'thinking' || livePhase === 'speaking') {
       livePhase = 'listening';
-      sttClient?.resume();
+      if (!LIVE_BARGE_IN) sttClient?.resume();
       renderLlmUi();
       statusDirty = true;
     }
@@ -3258,6 +3289,7 @@ async function loadAvatar(): Promise<void> {
         lastUtterance: liveLastUtterance,
         lastReply: liveLastReply,
         ttsStreamActive: Boolean(liveTtsStream),
+        bargeIn: LIVE_BARGE_IN,
       }),
       getLlmState: () => ({ ...llmState, ...(llmClient?.getState() ?? {}) }),
       loadLlmModel: async (modelId: unknown) => {

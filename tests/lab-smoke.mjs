@@ -7,6 +7,7 @@ import { chromium } from 'playwright';
 import { build, preview } from 'vite';
 import { startLocalSttModelServer } from './stt-model-server.mjs';
 import { installFakeLabWorkers } from './fake-workers.mjs';
+import { installControlledMic } from './controlled-mic.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
@@ -147,7 +148,7 @@ try {
     failedRequests.push(`${request.url()} — ${request.failure()?.errorText ?? 'failed'}`);
   });
 
-  await page.goto(`${baseUrl}/gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${baseUrl}/gaussian-lab.html?bargeIn=0`, { waitUntil: 'domcontentloaded' });
 
   // 1. Lightweight default avatar bundle loads and renders.
   await page.waitForFunction(
@@ -490,7 +491,7 @@ try {
     autoPage.on('requestfailed', (request) => {
       failedRequests.push(`[stt-auto] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`);
     });
-    await autoPage.goto(`${baseUrl}/gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+    await autoPage.goto(`${baseUrl}/gaussian-lab.html?bargeIn=0`, { waitUntil: 'domcontentloaded' });
     await autoPage.waitForFunction(
       () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
       null,
@@ -624,7 +625,7 @@ try {
     ttsPage.on('requestfailed', (request) =>
       failedRequests.push(`[live-tts] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
     );
-    await ttsPage.goto(`${baseUrl}/gaussian-lab.html?tts=phonon`, { waitUntil: 'domcontentloaded' });
+    await ttsPage.goto(`${baseUrl}/gaussian-lab.html?tts=phonon&bargeIn=0`, { waitUntil: 'domcontentloaded' });
     await ttsPage.waitForFunction(
       () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
       null,
@@ -758,7 +759,7 @@ try {
     pocketPage.on('requestfailed', (request) =>
       failedRequests.push(`[live-pocket] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
     );
-    await pocketPage.goto(`${baseUrl}/gaussian-lab.html?pocketBackend=webgpu`, { waitUntil: 'domcontentloaded' });
+    await pocketPage.goto(`${baseUrl}/gaussian-lab.html?pocketBackend=webgpu&bargeIn=0`, { waitUntil: 'domcontentloaded' });
     await pocketPage.waitForFunction(
       () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
       null,
@@ -844,6 +845,280 @@ try {
     );
     await pocketContext.close();
     console.log('[lab-smoke] live STT -> streamed LLM -> segmented TTS worked with MediaPipe and cloned PocketTTS players.');
+
+    // 1c4. Full-duplex barge-in during TTS using browser echo-cancellation
+    // constraints and a controlled microphone stream. A second spoken turn
+    // while TTS is playing stops playback immediately, then becomes the next turn.
+    const bargeTtsContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'en-US',
+    });
+    await installControlledMic(bargeTtsContext, resolve(root, 'tests/fixtures/stt-speech.wav'));
+    const bargeTtsPage = await bargeTtsContext.newPage();
+    bargeTtsPage.on('pageerror', (error) => pageErrors.push(`[barge-tts] ${error.message}`));
+    bargeTtsPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[barge-tts] ${text}`);
+    });
+    bargeTtsPage.on('requestfailed', (request) =>
+      failedRequests.push(`[barge-tts] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await bargeTtsPage.goto(`${baseUrl}/gaussian-lab.html?tts=phonon`, { waitUntil: 'domcontentloaded' });
+    await bargeTtsPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await bargeTtsPage.evaluate(installFakeLabWorkers, {
+      mediapipeTts: true,
+      readyDelay: 300,
+      liveReplyDelayMs: 60,
+      ttsSegmentSeconds: 2,
+    });
+    await bargeTtsPage.click('#lab-live-btn');
+    await bargeTtsPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state?.ready && state?.active && !state.loading && window.__testMic?.ready);
+      },
+      null,
+      { timeout: 60000 },
+    );
+    const micConstraints = await bargeTtsPage.evaluate(() => window.__testMic.constraints);
+    assert(
+      micConstraints?.echoCancellation === true &&
+        micConstraints?.noiseSuppression === true &&
+        micConstraints?.autoGainControl === true,
+      `Full-duplex capture should request browser echo cancellation: ${JSON.stringify(micConstraints)}`,
+    );
+    const bargeTtsLive = await bargeTtsPage.evaluate(() => window.__gaussianLab.getLiveState());
+    assert(
+      bargeTtsLive.bargeIn === true,
+      `Barge-in should be enabled by default: ${JSON.stringify(bargeTtsLive)}`,
+    );
+    await bargeTtsPage.evaluate(() => window.__testMic.play());
+    await bargeTtsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        return (
+          lab?.getLiveState?.().phase === 'speaking' &&
+          lab?.getTtsState?.().mode === 'playing' &&
+          lab?.getTtsState?.().mediapipe?.active === true &&
+          window.__fakeLabWorkers?.llmPrompts?.length === 1 &&
+          document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-user').length === 1
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const bargeStartedAt = Date.now();
+    await bargeTtsPage.evaluate(() => window.__testMic.play());
+    await bargeTtsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const tts = lab?.getTtsState?.();
+        return (
+          live?.phase === 'listening' &&
+          live?.bargeIn === true &&
+          stt?.paused === false &&
+          stt?.active === true &&
+          tts?.talking === false &&
+          tts?.mode === 'off' &&
+          tts?.mediapipe?.active !== true
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const bargeElapsed = Date.now() - bargeStartedAt;
+    const bargeTtsInterrupted = await bargeTtsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+        bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => ({
+          className: el.className,
+          text: (el.querySelector('.lab-llm-body') ?? el).textContent ?? '',
+        })),
+      };
+    });
+    assert(
+      bargeElapsed < 1600,
+      `TTS barge-in took too long (${bargeElapsed} ms): ${JSON.stringify(bargeTtsInterrupted)}`,
+    );
+    assert(
+      bargeTtsInterrupted.live.phase === 'listening' &&
+        bargeTtsInterrupted.stt.active === true && bargeTtsInterrupted.stt.paused === false &&
+        bargeTtsInterrupted.tts.talking === false && bargeTtsInterrupted.tts.mode === 'off' &&
+        bargeTtsInterrupted.bubbles.length === 2 &&
+        /starlight is ready/i.test(bargeTtsInterrupted.bubbles[1].text),
+      `Interrupted TTS/chat state mismatch: ${JSON.stringify(bargeTtsInterrupted)}`,
+    );
+    await bargeTtsPage.waitForFunction(
+      () => window.__fakeLabWorkers?.llmPrompts?.length >= 2,
+      null,
+      { timeout: 20000 },
+    );
+    const bargeTtsNext = await bargeTtsPage.evaluate(() => ({
+      prompts: window.__fakeLabWorkers.llmPrompts,
+      live: window.__gaussianLab.getLiveState(),
+      stt: window.__gaussianLab.getSttState(),
+    }));
+    assert(
+      /starlight|magic/i.test(bargeTtsNext.prompts[1]) && bargeTtsNext.live.enabled &&
+        bargeTtsNext.live.bargeIn && bargeTtsNext.stt.paused === false,
+      `Interrupted turn did not start a new prompt: ${JSON.stringify(bargeTtsNext)}`,
+    );
+    await bargeTtsPage.click('#lab-live-btn');
+    await bargeTtsPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await bargeTtsContext.close();
+
+    // 1c5. Full-duplex barge-in while the local LLM is still generating:
+    // cancellation keeps the model loaded, preserves partial history and lets
+    // the following utterance become the next turn.
+    const bargeThinkContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'en-US',
+    });
+    await installControlledMic(bargeThinkContext, resolve(root, 'tests/fixtures/stt-speech.wav'));
+    const bargeThinkPage = await bargeThinkContext.newPage();
+    bargeThinkPage.on('pageerror', (error) => pageErrors.push(`[barge-think] ${error.message}`));
+    bargeThinkPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[barge-think] ${text}`);
+    });
+    bargeThinkPage.on('requestfailed', (request) =>
+      failedRequests.push(`[barge-think] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await bargeThinkPage.goto(`${baseUrl}/gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+    await bargeThinkPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await bargeThinkPage.evaluate(installFakeLabWorkers, {
+      mediapipeTts: false,
+      readyDelay: 300,
+      liveReplyDelayMs: 4000,
+    });
+    await bargeThinkPage.click('#lab-live-btn');
+    await bargeThinkPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(state?.ready && state?.active && !state.loading && window.__testMic?.ready);
+      },
+      null,
+      { timeout: 60000 },
+    );
+    await bargeThinkPage.evaluate(() => window.__testMic.play());
+    await bargeThinkPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        return (
+          window.__fakeLabWorkers?.llmPrompts?.length === 1 &&
+          lab?.getLlmState?.().generating === true &&
+          lab?.getLlmState?.().loaded === true &&
+          (lab?.getLiveState?.().lastReply ?? '').length > 0
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const thinkStartedAt = Date.now();
+    await bargeThinkPage.evaluate(() => window.__testMic.play());
+    await bargeThinkPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        return (
+          window.__fakeLabWorkers?.llmCancelCalls >= 1 &&
+          lab?.getLlmState?.().generating === false &&
+          lab?.getLlmState?.().loaded === true &&
+          lab?.getTtsState?.().talking === false &&
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          stt?.active === true
+        );
+      },
+      null,
+      { timeout: 5000 },
+    );
+    const thinkElapsed = Date.now() - thinkStartedAt;
+    const bargeThinkInterrupted = await bargeThinkPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+        bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => ({
+          className: el.className,
+          text: (el.querySelector('.lab-llm-body') ?? el).textContent ?? '',
+        })),
+      };
+    });
+    assert(
+      thinkElapsed < 1600 && bargeThinkInterrupted.fake.llmCancelCalls >= 1 &&
+        bargeThinkInterrupted.llm.loaded === true &&
+        bargeThinkInterrupted.llm.generating === false &&
+        bargeThinkInterrupted.llm.messages.length === 2 &&
+        bargeThinkInterrupted.llm.messages[1].role === 'assistant' &&
+        !/starlight is ready/i.test(bargeThinkInterrupted.llm.messages[1].content) &&
+        bargeThinkInterrupted.bubbles.length === 2 &&
+        !/starlight is ready/i.test(bargeThinkInterrupted.bubbles[1].text) &&
+        bargeThinkInterrupted.live.phase === 'listening' &&
+        bargeThinkInterrupted.stt.paused === false &&
+        bargeThinkInterrupted.tts.talking === false,
+      `Interrupted generation state mismatch: ${JSON.stringify({ thinkElapsed, bargeThinkInterrupted })}`,
+    );
+    await bargeThinkPage.waitForFunction(
+      () => window.__fakeLabWorkers?.llmPrompts?.length >= 2,
+      null,
+      { timeout: 20000 },
+    );
+    const bargeThinkNext = await bargeThinkPage.evaluate(() => ({
+      prompts: window.__fakeLabWorkers.llmPrompts,
+      live: window.__gaussianLab.getLiveState(),
+      llm: window.__gaussianLab.getLlmState(),
+    }));
+    assert(
+      /starlight|magic/i.test(bargeThinkNext.prompts[1]) && bargeThinkNext.llm.loaded === true &&
+        bargeThinkNext.live.enabled && bargeThinkNext.live.bargeIn,
+      `Interrupted generation did not start the next turn: ${JSON.stringify(bargeThinkNext)}`,
+    );
+    await bargeThinkPage.click('#lab-live-btn');
+    await bargeThinkPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await bargeThinkContext.close();
+    console.log('[lab-smoke] full-duplex barge-in stopped TTS and cancelled LLM generation with browser AEC constraints.');
   } else {
     console.warn('[lab-smoke] local TinyASR models not found under my_avatars/tinyasr; live STT assertions skipped.');
   }

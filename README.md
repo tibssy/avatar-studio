@@ -112,11 +112,18 @@ hands-free on-device conversation:
   player fires `onEnd` only after every queued segment finishes playing. With TTS **Off**, the
   avatar uses its silent procedural mouth fallback while the reply streams. Existing avatar TTS
   engine/voice configuration and manual Talk behavior are unchanged.
-- **Half-duplex mic:** while the model thinks and TTS speaks, TinyASR's microphone processing is
-  paused (`paused: true`) and late events are ignored; listening resumes automatically after the
-  last audio source ends. This prevents the avatar's own voice from being transcribed and re-sent.
-  Pressing Live off (or Talk) stops capture and cancels speech; errors show in the left panel and
-  listening resumes without breaking manual Talk.
+- **Full-duplex barge-in + browser echo cancellation:** Live keeps the microphone listening while
+  the model is thinking or TTS is speaking. Capture starts in processed mode with
+  `echoCancellation: true`, `noiseSuppression: true` and `autoGainControl: true`; a fast RMS speech
+  onset gate in `TinyAsrLiveClient` fires `onSpeechStart` after ~120 ms of loud input. Speaking
+  during a reply immediately cancels the local LLM generation (Transformers.js
+  `InterruptableStoppingCriteria`; the model stays loaded and partial assistant history is kept),
+  stops/cancels the TTS queue and active audio, returns to listening, and lets that utterance
+  become the next turn (the `commit`/`eou` path also interrupts as a fallback). Browser AEC is the
+  primary guard against self-triggering; headphones are still recommended for speakers. Pass
+  `?bargeIn=0` to restore the previous half-duplex mute-during-reply behavior. Pressing Live off (or
+  Talk) stops capture and cancels speech; errors show in the left panel and listening resumes
+  without breaking manual Talk.
 - **Auto language detection/correction:** the worker loads TinyASR's **tinylid** spoken-language
   detector (`tinylid.bin.gz`). While speaking, it checks the speech heard so far at 1, 2, 5, 10 and
   20 s (with decreasing confidence thresholds, matching the TinyASR web demo). When it is
