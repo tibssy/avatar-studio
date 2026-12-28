@@ -7,9 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
 import { build } from 'vite';
 import { startLocalSttModelServer } from './stt-model-server.mjs';
+import { installFakeLabWorkers } from './fake-workers.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 process.chdir(root);
+await import('../scripts/copy-llm-assets.mjs');
 
 const BASE = '/avatar-studio/';
 process.env.PAGES_BASE = BASE;
@@ -152,7 +154,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md', 'llm/ort-wasm-simd-threaded.asyncify.wasm', 'llm/ort-wasm-simd-threaded.asyncify.mjs']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');
@@ -206,6 +208,7 @@ try {
               scale: 0.9,
               orientation: { yaw: 12, pitch: 0, roll: 0 },
               talkText: 'Remote hello from the avatar.',
+              llmSystemPrompt: 'You are a helpful starlit guide.',
             },
             tts: { engine: 'phonon', voice: 'claire' },
           },
@@ -238,7 +241,7 @@ try {
   });
 
   // Root of the Pages base path must serve the lab.
-  await page.goto(`${origin}${BASE}`, { waitUntil: 'domcontentloaded' });
+  await page.goto(`${origin}${BASE}?bargeIn=0`, { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(
     () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
     null,
@@ -321,6 +324,33 @@ try {
     `PocketTTS cloned voices from manifest were not normalized: ${JSON.stringify(info.pocketVoices)}`,
   );
   assert((await page.title()).includes('Gaussian Avatar Live'), `Unexpected public app title: ${await page.title()}`);
+  const pagesLiveRow = await page.evaluate(() => ({
+    liveText: document.getElementById('lab-live-btn')?.getAttribute('aria-label') ?? '',
+    statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
+    progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
+    trackInRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
+    unloadInRow: Boolean(document.getElementById('lab-llm-unload-btn')?.closest('.lab-dock-live')),
+    hasSplatsPill: document.getElementById('lab-splats') !== null,
+    hasIdleButton: document.getElementById('lab-idle-btn') !== null,
+    resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
+    liveInRow: Boolean(document.getElementById('lab-live-btn')?.closest('.lab-dock-live')),
+    modelInRow: Boolean(document.getElementById('lab-llm-model')?.closest('.lab-dock-live')),
+    downloadInRow: Boolean(document.getElementById('lab-llm-download')?.closest('.lab-dock-live')),
+    downloadText: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => option.value),
+    logInsideStt: Boolean(document.getElementById('lab-llm-log')?.closest('#lab-stt')),
+    hasOldChat: document.getElementById('lab-llm-btn') !== null || document.getElementById('lab-llm') !== null,
+  }));
+  assert(
+    pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter && pagesLiveRow.progressInBrand &&
+      pagesLiveRow.trackInRow && pagesLiveRow.unloadInRow &&
+      !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
+      pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
+      pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
+      pagesLiveRow.options.join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      pagesLiveRow.logInsideStt && !pagesLiveRow.hasOldChat,
+    `Pages Live LLM row / left chat log mismatch: ${JSON.stringify(pagesLiveRow)}`,
+  );
   const sceneControlIds = await page.evaluate(() =>
     ['lab-bg-btn', 'lab-bg-panel', 'lab-bg-file', 'lab-light-btn', 'lab-light-panel'].filter(
       (id) => document.getElementById(id) !== null,
@@ -341,6 +371,10 @@ try {
     'Notices page missing TinyASR/Silero VAD licence information.',
   );
   assert(noticesHtml.includes('tinyasr/SOURCE.md'), 'Notices page missing TinyASR corresponding-source link.');
+  assert(
+    noticesHtml.includes('LFM Open License v1.0') && noticesHtml.includes('LFM3-1.7B-ONNX') && noticesHtml.includes('@huggingface/transformers'),
+    'Notices page missing local LLM / Liquid AI license information.',
+  );
   const licenseHtml = await page.request.get(`${origin}${BASE}LICENSE`);
   assert(licenseHtml.ok(), `LICENSE HTTP ${licenseHtml.status()}`);
   const licenseText = await licenseHtml.text();
@@ -367,8 +401,13 @@ try {
 
   // Live on-device speech detection must load the WASM from the Pages
   // subpath and the model + Silero VAD from the configured model base.
-  assert((await page.locator('#lab-live-btn').innerText()).trim() === 'Live', 'Pages Live button label mismatch.');
+  assert(
+    (await page.locator('#lab-live-btn').getAttribute('aria-label')) === 'Live' &&
+      Boolean(await page.locator('#lab-live-btn svg').count()),
+    'Pages Live icon button label mismatch.',
+  );
   if (sttModelServer) {
+    await page.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
     await page.click('#lab-live-btn');
     await page.waitForFunction(
       () => {
@@ -390,12 +429,36 @@ try {
       null,
       { timeout: 30000 },
     );
+    await page.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const llm = lab?.getLlmState?.();
+        return (
+          live?.phase === 'listening' &&
+          stt?.paused === false &&
+          /starlight|magic/i.test(live?.lastUtterance ?? '') &&
+          llm?.messages?.some(
+            (message) => message.role === 'assistant' && /The \*\*starlight\*\* is ready\./.test(message.content),
+          ) &&
+          window.__fakeLabWorkers?.ttsSegments?.length >= 2
+        );
+      },
+      null,
+      { timeout: 60000 },
+    );
     const pagesStt = await page.evaluate(() => ({
       state: window.__gaussianLab.getSttState(),
+      live: window.__gaussianLab.getLiveState(),
+      tts: window.__gaussianLab.getTtsState(),
+      fake: window.__fakeLabWorkers,
       panelHidden: document.getElementById('lab-stt')?.hidden,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
+      authors: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-author')).map((el) => el.textContent ?? ''),
     }));
     assert(
       pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
@@ -406,8 +469,18 @@ try {
       `Pages live STT language detection mismatch: ${JSON.stringify(pagesStt)}`,
     );
     assert(
-      pagesStt.status === 'Speech detected' && /starlight|magic/i.test(pagesStt.text),
-      `Pages live STT status/transcript mismatch: ${JSON.stringify(pagesStt)}`,
+      (pagesStt.status === 'Listening…' || pagesStt.status === 'Speech detected') &&
+        pagesStt.state.active && !pagesStt.state.paused &&
+        !pagesStt.text.includes(pagesStt.live.lastUtterance),
+      `Pages live STT status/cleared transcript mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
+      pagesStt.live.phase === 'listening' && !pagesStt.tts.talking &&
+        pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
+        pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
+        pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0 &&
+        pagesStt.fake.llmSystemPrompts[0] === 'You are a helpful starlit guide.',
+      `Pages Live reply / streaming TTS / avatar name / system prompt mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {
       assert(
@@ -424,10 +497,20 @@ try {
     await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getSttState?.();
-        return Boolean(state && !state.active && !state.loading);
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
       },
       null,
       { timeout: 10000 },
+    );
+    const pagesStopped = await page.evaluate(() => ({
+      panelHidden: document.getElementById('lab-stt')?.hidden ?? false,
+      llmMessages: window.__gaussianLab.getLlmState().messages.length,
+      bubbles: document.querySelectorAll('#lab-llm-log .lab-llm-msg').length,
+    }));
+    assert(
+      pagesStopped.panelHidden && pagesStopped.llmMessages === 0 && pagesStopped.bubbles === 0,
+      `Pages end-of-conversation UX should clear history and hide chat: ${JSON.stringify(pagesStopped)}`,
     );
     console.log('[pages-smoke] live STT loaded from the Pages subpath and detected speech.');
   } else {
@@ -539,6 +622,7 @@ try {
         position: { x: 0, y: 0, z: 0 },
         scale: 1,
         orientation: { yaw: 0, pitch: 0, roll: 0 },
+        llmSystemPrompt: 'You are the remote avatar assistant.',
       },
       tts_engine: 'pocket',
       tts_voice: 'alba',
@@ -947,8 +1031,9 @@ try {
     `Editor preview did not load the row avatar: ${JSON.stringify(sceneReady)}`,
   );
   assert(
-    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba',
-    `Editor TTS state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voices: sceneReady.pocketVoices })}`,
+    sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba' &&
+      sceneReady.llmSystemPrompt === 'You are the remote avatar assistant.',
+    `Editor TTS/system prompt state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, systemPrompt: sceneReady.llmSystemPrompt })}`,
   );
   const editorShellState = await scenePage.evaluate(() => ({
     editAvatarHref: document.getElementById('sc-avatar-edit-link')?.getAttribute('href') ?? '',
@@ -957,6 +1042,8 @@ try {
     setDefaultText: document.getElementById('sc-set-default')?.textContent ?? '',
     hasVoiceForm: Boolean(document.getElementById('sc-voice-form')),
     voiceListText: document.getElementById('sc-voice-list')?.textContent ?? '',
+    systemPromptValue: document.getElementById('sc-system-prompt')?.value ?? '',
+    systemPromptMaxLength: document.getElementById('sc-system-prompt')?.getAttribute('maxlength') ?? '',
   }));
   assert(
     editorShellState.editAvatarHref === './avatar-editor.html?avatar=elf-me-01-refined' &&
@@ -964,7 +1051,9 @@ try {
       editorShellState.setDefaultDisabled === false &&
       /Set as default/.test(editorShellState.setDefaultText) &&
       editorShellState.hasVoiceForm &&
-      /No cloned PocketTTS voices/.test(editorShellState.voiceListText),
+      /No cloned PocketTTS voices/.test(editorShellState.voiceListText) &&
+      editorShellState.systemPromptValue === 'You are the remote avatar assistant.' &&
+      editorShellState.systemPromptMaxLength === '1000',
     `Editor header/sidebar state mismatch: ${JSON.stringify(editorShellState)}`,
   );
 
@@ -1033,12 +1122,14 @@ try {
     `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
   );
   await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
+  await scenePage.fill('#sc-system-prompt', '  Act like a cheerful pirate captain.  ');
   await scenePage.waitForFunction(
     () => {
       const state = window.__sceneEditor?.getState();
       const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
       return (
         state?.talkText === 'Hello from the ghost avatar!' &&
+        state?.llmSystemPrompt === 'Act like a cheerful pirate captain.' &&
         frameLab?.getTtsState?.().text === 'Hello from the ghost avatar!'
       );
     },
@@ -1220,7 +1311,8 @@ try {
       Math.abs(scenePatch.body.transform?.ghost?.innerRadius - 0.09) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.feather - 0.14) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01 &&
-      scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!',
+      scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!' &&
+      scenePatch.body.transform?.llmSystemPrompt === 'Act like a cheerful pirate captain.',
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

@@ -1,0 +1,171 @@
+export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m';
+export type LlmBackend = 'webgpu' | 'wasm';
+export type LlmBackendRequest = 'auto' | LlmBackend;
+
+export interface LlmModelSpec {
+  id: LlmModelId;
+  label: string;
+  hubId: string;
+  params: string;
+  context: string;
+  /** Quantization used on WebGPU and WASM respectively. */
+  webgpuDtype: 'q4' | 'q4f16';
+  wasmDtype: 'q4' | 'fp32';
+  /** Optional ONNX base name override for the WASM export (e.g. model_q4f32). */
+  wasmModelFile?: string;
+  /** Optional WebGPU dtype used when the adapter lacks shader-f16. */
+  webgpuFallbackDtype?: 'q4';
+  /** Approximate one-time download size (weights + tokenizer/config), in MB. */
+  webgpuSizeMb: number;
+  wasmSizeMb: number;
+  summary: string;
+  note: string;
+}
+
+/**
+ * Models are hosted on Hugging Face (official LiquidAI ONNX exports) and
+ * downloaded directly by Transformers.js into the browser's Cache API.
+ * Nothing is committed or proxied by this repository.
+ */
+export const LLM_MODELS: LlmModelSpec[] = [
+  {
+    id: 'lfm3-1.7b',
+    label: 'LFM3-1.7B',
+    hubId: 'LiquidAI/LFM3-1.7B-ONNX',
+    params: '1.73B',
+    context: '256K',
+    webgpuDtype: 'q4f16',
+    webgpuFallbackDtype: 'q4',
+    wasmDtype: 'q4',
+    webgpuSizeMb: 1400,
+    wasmSizeMb: 1640,
+    summary: 'Best quality — primary model on WebGPU',
+    note: 'LFM3 tri-hybrid; recommended on a 4 GB GPU or WebGPU device.',
+  },
+  {
+    id: 'lfm2.5-1.2b',
+    label: 'LFM2.5-1.2B',
+    hubId: 'LiquidAI/LFM2.5-1.2B-Instruct-ONNX',
+    params: '1.2B',
+    context: '128K',
+    webgpuDtype: 'q4',
+    wasmDtype: 'q4',
+    webgpuSizeMb: 855,
+    wasmSizeMb: 855,
+    summary: 'Medium fallback — faster and smaller',
+    note: 'LFM2.5 hybrid; good balance for lower-memory devices.',
+  },
+  {
+    id: 'lfm2.5-350m',
+    label: 'LFM2.5-350M',
+    hubId: 'LiquidAI/LFM2.5-350M-ONNX',
+    params: '350M',
+    context: '128K',
+    webgpuDtype: 'q4',
+    wasmDtype: 'fp32',
+    wasmModelFile: 'model_q4f32',
+    webgpuSizeMb: 300,
+    wasmSizeMb: 490,
+    summary: 'Light fallback — fits ~1 GB and CPU/WASM',
+    note: 'Ultra-light fallback; selected automatically when WebGPU is unavailable.',
+  },
+];
+
+export const DEFAULT_LLM_MODEL_ID: LlmModelId = 'lfm3-1.7b';
+export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
+
+export const LLM_SYSTEM_PROMPT =
+  'You are the on-device assistant inside Gaussian Avatar Live, a non-commercial research demo. Keep replies friendly, concise and to one or two sentences.';
+
+export const LLM_SYSTEM_PROMPT_MAX_LENGTH = 1000;
+
+/** Normalize a per-avatar system message from Studio (leave blank for the default prompt). */
+export function normalizeLlmSystemPrompt(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  return value.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LLM_SYSTEM_PROMPT_MAX_LENGTH);
+}
+
+export const LLM_MAX_NEW_TOKENS = 128;
+export const LLM_MAX_HISTORY_MESSAGES = 12;
+
+export type LlmMessageRole = 'system' | 'user' | 'assistant';
+
+export interface LlmMessage {
+  role: LlmMessageRole;
+  content: string;
+}
+
+export interface LlmVisibleMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface LlmState {
+  modelId: LlmModelId;
+  activeModelId: LlmModelId | null;
+  loading: boolean;
+  loaded: boolean;
+  generating: boolean;
+  backend: LlmBackend | null;
+  status: string;
+  /** Model download progress, 0..1. */
+  progress: number;
+  loadedBytes: number;
+  totalBytes: number;
+  error: string;
+  hasWebGpu: boolean | null;
+  messages: LlmVisibleMessage[];
+}
+
+export interface LlmProgressMessage {
+  type: 'progress';
+  phase: 'download' | 'tokenizer' | 'loading';
+  loaded?: number;
+  total?: number;
+}
+
+export type LlmWorkerMessage =
+  | LlmProgressMessage
+  | { type: 'ready'; modelId: LlmModelId; backend: LlmBackend }
+  | { type: 'delta'; id: number; text: string }
+  | { type: 'result'; id: number; text: string; tokens: number; ms: number; cancelled?: boolean }
+  | { type: 'error'; context: 'init' | 'generate'; id?: number; message: string };
+
+export function getLlmModel(id: string): LlmModelSpec | null {
+  return LLM_MODELS.find((model) => model.id === id) ?? null;
+}
+
+export function isLlmModelId(id: string): id is LlmModelId {
+  return LLM_MODELS.some((model) => model.id === id);
+}
+
+export function chooseDefaultLlmModel(hasWebGpu: boolean): LlmModelId {
+  return hasWebGpu ? DEFAULT_LLM_MODEL_ID : FALLBACK_LLM_MODEL_ID;
+}
+
+export function llmDownloadSizeMb(spec: LlmModelSpec, backend: LlmBackend): number {
+  return backend === 'webgpu' ? spec.webgpuSizeMb : spec.wasmSizeMb;
+}
+
+export function formatLlmDownloadSize(spec: LlmModelSpec, backend: LlmBackend): string {
+  const mb = llmDownloadSizeMb(spec, backend);
+  return mb >= 1000 ? `${(mb / 1000).toFixed(2)} GB` : `${mb} MB`;
+}
+
+export function createEmptyLlmState(modelId: LlmModelId = DEFAULT_LLM_MODEL_ID): LlmState {
+  return {
+    modelId,
+    activeModelId: null,
+    loading: false,
+    loaded: false,
+    generating: false,
+    backend: null,
+    status: 'Detecting WebGPU…',
+    progress: 0,
+    loadedBytes: 0,
+    totalBytes: 0,
+    error: '',
+    hasWebGpu: null,
+    messages: [],
+  };
+}

@@ -111,8 +111,11 @@
           A static, browser-only demo for viewing and animating lightweight 3D Gaussian head
           avatars. Camera tracking runs locally in the browser and video frames are never sent to a
           server. The optional <strong>Live</strong> button requests microphone access and runs
-          on-device speech detection (TinyASR + Silero VAD + tinylid spoken-language detection)
-          entirely in the browser; microphone audio is not uploaded. There is no in-browser avatar creation or scene editing on the public page.
+          on-device speech detection (TinyASR + Silero VAD + tinylid spoken-language detection),
+          sends each completed utterance to a local Liquid AI LFM ONNX model downloaded from Hugging
+          Face on first use, and speaks the streamed reply with local TTS (MediaPipe or cloned
+          PocketTTS); all processing and message text stay on the device and microphone audio is not
+          uploaded. The Live dock row shows the selected model and download indicator. There is no in-browser avatar creation or scene editing on the public page.
           The optional Studio (admin, scene editor and sculpt editor) uses Supabase (Auth, Postgres
           and Storage) to store admin-uploaded or edited avatar ZIPs, background images, thumbnails
           and manifest metadata; public viewing does not require an account.
@@ -152,6 +155,8 @@
         <li><strong>JSZip</strong> — MIT (dependency of the splat renderer).</li>
         <li><strong>TinyASR</strong> — runtime (<code>tinyasr/tinyasr.wasm</code>, <code>tinyasr/tinyasr-relaxed.wasm</code>), tinylid spoken-language detector (<code>tinylid.bin.gz</code>) and speech/punctuation models (<code>en-ru-uk.tzf.gz</code>, <code>hu-fi-et.tzf.gz</code>, <code>tinypar.tpar.gz</code>, fetched from the public <code>tts-models</code> bucket only when Live needs them) — <strong>GPL-3.0-or-later</strong>. Source: <a href="https://github.com/dkaraush/tinyasr">dkaraush/tinyasr</a>; models: <a href="https://huggingface.co/TelegramMessenger/TinyASR">TelegramMessenger/TinyASR</a>. License text: <a href="./tinyasr/LICENSE">tinyasr/LICENSE</a>.</li>
         <li><strong>Silero VAD</strong> (<code>silero_vad.onnx</code>, fetched from the public <code>tts-models</code> bucket and required by TinyASR) — MIT. Source: <a href="https://github.com/snakers4/silero-vad">snakers4/silero-vad</a>.</li>
+        <li><strong>@huggingface/transformers</strong> 4.3.2 and <strong>ONNX Runtime Web</strong> (including <code>llm/ort-wasm-simd-threaded.asyncify.*</code>) — Apache-2.0 / MIT. Sources: <a href="https://github.com/huggingface/transformers.js">huggingface/transformers.js</a>, <a href="https://github.com/microsoft/onnxruntime">microsoft/onnxruntime</a>.</li>
+        <li><strong>Liquid AI LFM models</strong> (<code>LFM3-1.7B-ONNX</code>, <code>LFM2.5-1.2B-Instruct-ONNX</code>, <code>LFM2.5-350M-ONNX</code>, downloaded on demand from Hugging Face when Live uses the local LLM; not distributed by this site) — <strong>LFM Open License v1.0</strong>: <a href="https://huggingface.co/LiquidAI/LFM3-1.7B-ONNX">LFM3-1.7B</a>, <a href="https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX">LFM2.5-1.2B</a>, <a href="https://huggingface.co/LiquidAI/LFM2.5-350M-ONNX">LFM2.5-350M</a>. LFM is separate from the project's GPL license.</li>
       </ul>
       <p>
         <strong>TinyASR licensing and corresponding source:</strong> TinyASR, tinylid and their
@@ -159,6 +164,13 @@
         license as this project. Exact upstream commit, build steps, model checksums and the
         written source offer are documented in <a href="./tinyasr/SOURCE.md">tinyasr/SOURCE.md</a>.
         The Live button is optional and only begins listening after you press it.
+      </p>
+      <p>
+        <strong>LFM model license:</strong> the optional local LLM models used by Live are Liquid AI LFM3/LFM2.5
+        ONNX exports downloaded from Hugging Face under the <strong>LFM Open License v1.0</strong>.
+        They are free to use (including commercially) by organizations under $10M annual revenue;
+        larger organizations require a separate commercial license. The models are not distributed by
+        this site and are not covered by the project's GPL-3.0-or-later license.
       </p>
       <p>
         OMG-Avatar, its preset and its watermark image are not included in this site.

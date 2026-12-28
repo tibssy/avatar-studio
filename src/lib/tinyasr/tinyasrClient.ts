@@ -23,6 +23,7 @@ import {
   type TinyAsrModelInfo,
   type TinyAsrState,
   type TinyAsrTopLanguage,
+  type TinyAsrUtterance,
   type TinyAsrWord,
 } from './protocol';
 
@@ -35,6 +36,10 @@ interface TinyAsrClientOptions {
   lang?: string;
   autoDetect?: boolean;
   onUpdate?: (state: TinyAsrState) => void;
+  /** Fires when the fast speech-onset gate detects the start of a spoken utterance. */
+  onSpeechStart?: () => void;
+  /** Fires after Silero VAD/end-of-turn confirms silence and the utterance is committed. */
+  onEndOfUtterance?: (utterance: TinyAsrUtterance) => void;
 }
 
 interface MicCapture {
@@ -168,6 +173,8 @@ export class TinyAsrLiveClient {
   private readonly wasmBase: string;
   private readonly modelBase: string;
   private readonly onUpdate?: (state: TinyAsrState) => void;
+  private readonly onSpeechStart?: () => void;
+  private readonly onEndOfUtterance?: (utterance: TinyAsrUtterance) => void;
 
   private readyWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
   private startWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
@@ -176,10 +183,19 @@ export class TinyAsrLiveClient {
   private micHeard = 0;
   private micPeak = 0;
   private switchingMic = false;
+  private paused = false;
+  private micLevel = 0;
+  private lastLevelEmit = 0;
+  private speechActive = false;
+  private speechLoudFrames = 0;
+  private speechQuietFrames = 0;
+  private noiseFloor = 0.002;
 
   private committed: TinyAsrWord[] = [];
   private open: TinyAsrWord[] = [];
   private tail: TinyAsrWord[] = [];
+  private pendingUtterance: TinyAsrWord[] = [];
+  private pendingEou: { p: number } | null = null;
 
   private recordedChunks: Float32Array[] = [];
   private recordedSamples = 0;
@@ -200,6 +216,8 @@ export class TinyAsrLiveClient {
     this.fixedLanguage = options.lang;
     this.autoDetect = options.autoDetect ?? true;
     this.onUpdate = options.onUpdate;
+    this.onSpeechStart = options.onSpeechStart;
+    this.onEndOfUtterance = options.onEndOfUtterance;
     this.language = this.resolveInitialLanguage();
     this.currentModel = tinyAsrModelForLanguage(this.language) ?? TINYASR_MODELS[0];
     this.state = {
@@ -214,6 +232,9 @@ export class TinyAsrLiveClient {
       language: this.language,
       languageP: 0,
       detectingLanguage: false,
+      paused: false,
+      micLevel: 0,
+      speechActive: false,
     };
   }
 
@@ -272,6 +293,9 @@ export class TinyAsrLiveClient {
       language: this.language,
       languageP: this.languageP,
       detectingLanguage: this.detectingLanguage,
+      paused: this.paused,
+      micLevel: this.micLevel,
+      speechActive: this.speechActive,
     };
     this.onUpdate?.({ ...this.state });
   }
@@ -294,15 +318,27 @@ export class TinyAsrLiveClient {
     this.committed = [];
     this.open = [];
     this.tail = [];
+    this.pendingUtterance = [];
+    this.pendingEou = null;
   }
 
-  private applyEvent(event: TinyAsrEvent): void {
+  private applyEvent(event: TinyAsrEvent, replay = false): { text: string; eouP: number } | null {
     switch (event.type) {
-      case 'commit':
-        if (Array.isArray(event.words)) this.committed.push(...event.words);
+      case 'commit': {
+        const words = Array.isArray(event.words) ? event.words : [];
+        this.committed.push(...words);
+        if (!replay) this.pendingUtterance.push(...words);
         this.open = [];
         this.tail = [];
+        if (!replay && this.pendingEou && this.active) {
+          const p = this.pendingEou.p;
+          const text = formatWords(this.pendingUtterance).trim();
+          this.pendingUtterance = [];
+          this.pendingEou = null;
+          if (text) return { text, eouP: p };
+        }
         break;
+      }
       case 'replace':
         if (Array.isArray(event.words)) this.committed = [...event.words];
         this.open = [];
@@ -311,10 +347,19 @@ export class TinyAsrLiveClient {
       case 'partial':
         this.open = Array.isArray(event.open) ? event.open : [];
         this.tail = Array.isArray(event.tail) ? event.tail : [];
+        // Do not cancel a pending end-of-turn on partial updates: TinyASR can
+        // refresh partials between the eou event and its following commit.
+        // The next commit is the authoritative utterance boundary.
+        break;
+      case 'eou':
+        if (!replay && typeof event.p === 'number' && event.p > 0.5) {
+          this.pendingEou = { p: event.p };
+        }
         break;
       default:
         break;
     }
+    return null;
   }
 
   private ensureWorker(): Worker {
@@ -414,7 +459,13 @@ export class TinyAsrLiveClient {
     }
     if (type === 'events') {
       const events = Array.isArray(message.events) ? (message.events as TinyAsrEvent[]) : [];
-      if (message.reset === true) {
+      const replay = message.reset === true;
+      // Ignore worker events after the user stopped/turned off Live, and drop
+      // late audio events from the previous utterance while half-duplex muted
+      // for TTS. A replay reset is still applied while active.
+      if (!this.active) return;
+      if (this.paused && !replay) return;
+      if (replay) {
         const pending = this.pendingReplay;
         this.pendingReplay = null;
         this.switchingLanguage = false;
@@ -424,8 +475,19 @@ export class TinyAsrLiveClient {
         if (typeof message.model === 'string') this.currentModel = this.modelInfoForFile(message.model);
         this.languageP = pending && pending.model === this.currentModel.file ? pending.p : 0;
       }
-      for (const event of events) this.applyEvent(event);
+      let finalized: { text: string; eouP: number } | null = null;
+      for (const event of events) {
+        const result = this.applyEvent(event, replay);
+        if (result) finalized = result;
+      }
       this.emit();
+      if (finalized && this.active) {
+        this.onEndOfUtterance?.({
+          text: finalized.text,
+          language: this.language,
+          eouP: finalized.eouP,
+        });
+      }
       return;
     }
     if (type === 'probs') {
@@ -438,8 +500,14 @@ export class TinyAsrLiveClient {
       return;
     }
     if (type === 'stopped') {
+      // A new session start may already be in-flight; ignore the stale
+      // acknowledgement from the previous stop so its 'started' can finish.
+      if (this.startWaiter) return;
       this.sessionStarted = false;
       this.active = false;
+      this.paused = false;
+      this.micLevel = 0;
+      this.resetSpeechOnset();
       this.loading = false;
       this.switchingLanguage = false;
       this.detectingLanguage = false;
@@ -465,6 +533,9 @@ export class TinyAsrLiveClient {
 
   private handleFailure(error: Error, context = ''): void {
     const message = error.message || 'TinyASR failed.';
+    this.paused = false;
+    this.micLevel = 0;
+    this.resetSpeechOnset();
     this.resolveLidWaiters();
     this.switchingLanguage = false;
     this.pendingReplay = null;
@@ -629,7 +700,7 @@ export class TinyAsrLiveClient {
         if (gen !== this.sessionId) return;
         this.lidBusy = false;
         this.detectingLanguage = false;
-        if (!this.active) {
+        if (!this.active || this.paused) {
           this.emit();
           return;
         }
@@ -714,13 +785,62 @@ export class TinyAsrLiveClient {
     this.startLanguageSwitch(langCode, modelInfo.file, candidate.p, gen);
   }
 
+  private resetSpeechOnset(): void {
+    this.speechActive = false;
+    this.speechLoudFrames = 0;
+    this.speechQuietFrames = 0;
+  }
+
+  private updateSpeechOnset(rms: number): void {
+    const threshold = Math.min(0.045, Math.max(0.01, this.noiseFloor * 3.2));
+    if (!this.speechActive) {
+      if (rms < threshold) {
+        this.noiseFloor += (rms - this.noiseFloor) * 0.02;
+        this.noiseFloor = Math.min(0.03, Math.max(0.0005, this.noiseFloor));
+      }
+      if (rms >= threshold) {
+        this.speechLoudFrames += 1;
+        if (this.speechLoudFrames >= 3) {
+          this.speechActive = true;
+          this.speechLoudFrames = 0;
+          this.speechQuietFrames = 0;
+          this.emit();
+          this.onSpeechStart?.();
+        }
+      } else {
+        this.speechLoudFrames = 0;
+      }
+      return;
+    }
+    if (rms >= threshold * 0.5) {
+      this.speechQuietFrames = 0;
+    } else {
+      this.speechQuietFrames += 1;
+      if (this.speechQuietFrames >= 12) {
+        this.speechActive = false;
+        this.speechQuietFrames = 0;
+        this.speechLoudFrames = 0;
+        this.emit();
+      }
+    }
+  }
+
   private handleMicChunk(samples: Float32Array): void {
+    if (this.paused) return;
     if (!this.active || !this.capture || !this.sessionStarted || !this.worker) return;
     let peak = 0;
+    let sumSquares = 0;
     for (let i = 0; i < samples.length; i += 1) {
-      const value = Math.abs(samples[i]);
+      const sample = samples[i];
+      sumSquares += sample * sample;
+      const value = Math.abs(sample);
       if (value > peak) peak = value;
     }
+    const rms = Math.sqrt(sumSquares / Math.max(1, samples.length));
+    const target = Math.min(1, Math.max(0, (rms - 0.003) / 0.12));
+    this.micLevel += (target - this.micLevel) * (target > this.micLevel ? 0.6 : 0.18);
+    if (this.micLevel < 0.002) this.micLevel = 0;
+    this.updateSpeechOnset(rms);
     this.micHeard += samples.length;
     if (peak > this.micPeak) this.micPeak = peak;
     if (this.capture.raw && !this.switchingMic && this.micHeard >= 32000 && this.micPeak < 0.001) {
@@ -731,6 +851,11 @@ export class TinyAsrLiveClient {
     this.recordedSamples += samples.length;
     this.worker.postMessage({ type: 'audio', samples }, [samples.buffer]);
     this.autoStep();
+    const now = performance.now();
+    if (now - this.lastLevelEmit >= 45) {
+      this.lastLevelEmit = now;
+      this.emit();
+    }
   }
 
   private async switchToProcessedMic(): Promise<void> {
@@ -775,6 +900,11 @@ export class TinyAsrLiveClient {
     this.pendingReplay = null;
     this.recordedChunks = [];
     this.recordedSamples = 0;
+    this.paused = false;
+    this.micLevel = 0;
+    this.lastLevelEmit = 0;
+    this.noiseFloor = 0.002;
+    this.resetSpeechOnset();
     this.active = true;
     this.loading = true;
     this.error = '';
@@ -785,7 +915,9 @@ export class TinyAsrLiveClient {
 
     const model = tinyAsrModelForLanguage(this.language) ?? TINYASR_MODELS[0];
     const initialLanguage = tinyAsrLanguageForModel(this.language, model);
-    const micPromise = this.openCapture(true);
+    // Processed capture enables the browser's WebRTC-style echo cancellation,
+    // noise suppression and AGC so full-duplex barge-in is usable with speakers.
+    const micPromise = this.openCapture(false);
     const readyPromise = this.ensureReady(model.file);
     const [micResult, readyResult] = await Promise.allSettled([micPromise, readyPromise]);
     let capture: MicCapture | null = micResult.status === 'fulfilled' ? micResult.value : null;
@@ -838,7 +970,7 @@ export class TinyAsrLiveClient {
     }
   }
 
-  stop(): void {
+  stop(finalizeLanguage = true): void {
     if (!this.active && !this.loading) return;
     const wasReady = this.ready;
     const wasListening = this.sessionStarted;
@@ -847,6 +979,16 @@ export class TinyAsrLiveClient {
     this.loading = false;
     this.sessionStarted = false;
     this.detectingLanguage = false;
+    this.paused = false;
+    this.micLevel = 0;
+    this.resetSpeechOnset();
+    this.committed = [];
+    this.open = [];
+    this.tail = [];
+    this.recordedChunks = [];
+    this.recordedSamples = 0;
+    this.pendingUtterance = [];
+    this.pendingEou = null;
     if (this.capture) {
       this.closeCapture(this.capture);
       this.capture = null;
@@ -858,7 +1000,7 @@ export class TinyAsrLiveClient {
       this.status = 'Stopped';
       this.emit();
       startWaiter?.reject(new Error('Cancelled'));
-      if (wasListening && this.autoDetect) void this.finalizeOnStop(gen);
+      if (finalizeLanguage && wasListening && this.autoDetect) void this.finalizeOnStop(gen);
       return;
     }
     // Cancel a model load/download that has not finished yet.
@@ -877,6 +1019,52 @@ export class TinyAsrLiveClient {
     this.emit();
     waiter?.reject(new Error('Cancelled'));
     startWaiter?.reject(new Error('Cancelled'));
+  }
+
+  /** Mute the microphone while keeping the session/transcript alive (half-duplex). */
+  pause(): void {
+    if (!this.active || this.paused) return;
+    this.paused = true;
+    this.micLevel = 0;
+    this.resetSpeechOnset();
+    this.pendingUtterance = [];
+    this.pendingEou = null;
+    this.open = [];
+    this.tail = [];
+    this.status = 'Paused';
+    this.emit();
+  }
+
+  /**
+   * Clear the per-turn STT text and replay/LID buffers while keeping the
+   * current language and worker session. Called after an utterance is sent so
+   * the left transcript area starts clean on the next turn.
+   */
+  clearTurnTranscript(): void {
+    this.committed = [];
+    this.open = [];
+    this.tail = [];
+    this.pendingUtterance = [];
+    this.pendingEou = null;
+    this.recordedChunks = [];
+    this.recordedSamples = 0;
+    this.lidStep = 0;
+    this.lidRetryAt = 0;
+    this.lidConfirmed = false;
+    this.micLevel = 0;
+    this.resetSpeechOnset();
+    this.emit();
+  }
+
+  /** Resume microphone processing after speech playback finishes. */
+  resume(): void {
+    if (!this.paused) return;
+    this.paused = false;
+    this.resetSpeechOnset();
+    if (this.active) {
+      this.status = 'Listening';
+      this.emit();
+    }
   }
 
   dispose(): void {

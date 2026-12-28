@@ -10,6 +10,7 @@ dist-pages
 my_avatars
 public/mediapipe/wasm
 public/mediapipe/audio
+public/llm
 public/ffmpeg
 test-artifacts
 

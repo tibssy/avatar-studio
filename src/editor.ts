@@ -37,6 +37,10 @@ import {
   type PocketVoiceAsset,
   type TtsEngineId,
 } from './lib/ttsCatalog';
+import {
+  LLM_SYSTEM_PROMPT_MAX_LENGTH,
+  normalizeLlmSystemPrompt,
+} from './lib/llm/protocol';
 import './editor.css';
 import './editor-shell.css';
 
@@ -211,6 +215,7 @@ const ttsTestBtn = need<HTMLButtonElement>('sc-tts-test');
 const ttsRefreshVoicesBtn = need<HTMLButtonElement>('sc-tts-refresh-voices');
 const ttsNote = need<HTMLElement>('sc-tts-note');
 const talkTextInput = need<HTMLInputElement>('sc-talk-text');
+const systemPromptInput = need<HTMLTextAreaElement>('sc-system-prompt');
 
 const voiceForm = need<HTMLFormElement>('sc-voice-form');
 const voiceIdInput = need<HTMLInputElement>('sc-voice-id');
@@ -248,6 +253,7 @@ let previewError: string | null = null;
 let ttsEngine: TtsEngineId = 'pocket';
 let ttsVoice = 'alba';
 let talkText = '';
+let llmSystemPrompt = '';
 let pocketVoices: PocketVoiceAsset[] = [];
 let pocketVoicesError = '';
 let ttsTesting = false;
@@ -531,6 +537,7 @@ function updateTtsNote(): void {
 
 function updateTtsUI(): void {
   if (document.activeElement !== talkTextInput) talkTextInput.value = talkText;
+  if (document.activeElement !== systemPromptInput) systemPromptInput.value = llmSystemPrompt;
   ttsEngineSelect.disabled = ttsTesting;
   ttsVoiceSelect.disabled = ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.disabled = !previewReady || ttsEngine === 'off' || ttsTesting;
@@ -972,6 +979,7 @@ async function saveScene(): Promise<void> {
       ...cloneAvatarTransform(transformPreset),
       ghost: cloneAvatarGhost(avatarGhost),
       ...(talkText ? { talkText } : {}),
+      ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
     };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
@@ -995,7 +1003,7 @@ async function saveScene(): Promise<void> {
     applyAppearanceToPreview();
     applyTransformToPreview();
     applyTtsToPreview();
-    setMessage(`Saved background, lighting, transform, ghost effect & voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}).`);
+    setMessage(`Saved background, lighting, transform, ghost effect, voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}) & live assistant behavior.`);
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[editor] save failed', error);
@@ -1050,6 +1058,9 @@ async function loadScene(): Promise<void> {
     avatarGhost = normalizeAvatarGhost(rawGhost) ?? { ...AVATAR_GHOST_DEFAULTS };
     const rawTalkText = rawTransform?.talkText ?? (row as unknown as Record<string, unknown>).talkText;
     talkText = normalizeTalkText(rawTalkText);
+    const rawSystemPrompt =
+      rawTransform?.llmSystemPrompt ?? (row as unknown as Record<string, unknown>).llmSystemPrompt;
+    llmSystemPrompt = normalizeLlmSystemPrompt(rawSystemPrompt);
     const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
@@ -1340,6 +1351,13 @@ function bindEvents(): void {
     if (talkTextInput.value.length > MAX_TALK_TEXT_LENGTH) talkTextInput.value = normalized;
     applyTtsToPreview();
   });
+  systemPromptInput.addEventListener('input', () => {
+    const normalized = normalizeLlmSystemPrompt(systemPromptInput.value);
+    llmSystemPrompt = normalized;
+    if (systemPromptInput.value.length > LLM_SYSTEM_PROMPT_MAX_LENGTH) {
+      systemPromptInput.value = normalized;
+    }
+  });
 
   const bindTransformInput = (
     input: HTMLInputElement,
@@ -1440,6 +1458,7 @@ function exposeDebugApi(): void {
         ttsEngine,
         ttsVoice,
         talkText,
+        llmSystemPrompt,
         pocketVoices: pocketVoices.map((voice) => ({ ...voice })),
         pocketVoicesError,
         ttsTesting,

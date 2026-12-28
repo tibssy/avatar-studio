@@ -5,14 +5,15 @@
 **Gaussian Avatar Live** (topbar: **Avatar Live**) is a lightweight, orbitable **3D Gaussian head
 avatar** rendered and animated entirely in a static web page. **20,018 splats**, a **~4 MB** avatar
 ZIP, 52 ARKit blendshapes, live camera **face-position following** (Track face: eyes + slight head
-movement, with Recenter) and **facial-expression copying** (Copy face emotion), manual
-idle/smile/talk/blink controls, an optional **Live** on-device microphone speech-detection toggle (TinyASR + Silero VAD + tinylid auto language detection/correction; local-only, not wired to replies yet), head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
+movement, with a Recenter icon button) and **facial-expression copying** (Copy face), manual
+smile (auto-clears after 5 s)/talk/blink icon controls with idle motion always on, an optional **Live** hands-free on-device voice toggle (TinyASR + Silero VAD streaming speech recognition with tinylid auto language detection, a local Liquid AI LFM LLM — LFM3-1.7B with LFM2.5 fallbacks, loaded on demand from Hugging Face via WebGPU/WASM — and a chunked local TTS reply streamed into the left chat log and the avatar's voice), a compact Live/call dock with model selector and download indicator, head-turn drag + wheel zoom (camera/body stay stationary), mobile layout, and an
 always-visible "AI Generated" badge with non-commercial research disclosure. Background and lighting
 presets are configured in **Gaussian Avatar Studio** and applied automatically — the public page only
 exposes avatar interaction, not scene editing.
 
-The browser runtime is fully static: no backend, no CDN, no uploads. Avatar creation happens
-offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
+The browser runtime is fully static: no backend, no uploads and no CDN-hosted runtime. Optional
+on-device models are downloaded on demand from Hugging Face / the public `tts-models` Supabase
+bucket and cached by the browser. Avatar creation happens offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
 quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
 > **Research demo — non-commercial use only.** The demo uses LAM-20K (CC BY-NC 4.0) and a
@@ -56,27 +57,73 @@ either is turned on and stops when both are off:
   - moving left/right/up/down makes the avatar's **eyes** look toward your position (renderer
     camera-anchored gaze, up to ~±18° yaw / ±12° pitch);
   - the **head** follows with a slight turn (about ±6° yaw / ±4° pitch) across the neck/head bones;
-  - **Recenter** sets your current face position as the new neutral center;
+  - the **Recenter** icon button sets your current face position as the new neutral center;
   - if the face is lost or Track face is turned off, gaze/head ease back to center.
-- **Copy face emotion** mirrors the user's facial expressions (MediaPipe blendshapes), head
+- **Copy face** mirrors the user's facial expressions (MediaPipe blendshapes), head
   turns/tilts (facial transformation matrix), and eyeball movement (`eyeLook*` channels) onto the
   avatar. Expressions are calibrated against a neutral face captured when it is switched on; Track
-  face is not required, and manual **Smile**, **Talk**, **Blink** and **Idle motion** overlays still
-  work on top; **Talk** plays the avatar's configured TTS voice. Android Chrome uses the MediaPipe
+  face is not required, and manual **Smile** (auto-clears after 5 s), **Talk**, **Blink** and
+  always-on idle motion overlays still work on top; **Talk** plays the avatar's configured TTS
+  voice. The test controls (Copy face, Smile, Talk, Blink, then Recenter/Reset view) are compact icon
+  buttons with tooltips; Track face, Live, model selector and download indicator form the
+  bottom-center call group. Android Chrome uses the MediaPipe
   CPU delegate first (desktop tries GPU first) and both automatically fall back to CPU if GPU
   detection fails; `?mpDelegate=cpu|gpu` overrides the delegate.
 
-## Live speech detection (on-device STT)
+## Live voice conversation (on-device STT → local LLM → TTS)
 
-The lab dock includes a **Live** button that requests microphone access and starts on-device
-streaming speech recognition with automatic spoken-language detection. This iteration displays the
-detection state (**Listening…** / **Speech detected**), language badge and live transcript; it is
-not connected to the avatar mouth, TTS or any reply pipeline.
+The HUD is grouped by function and kept out of the avatar's way: the **Avatar Live** brand bubble
+(with the grouped **Ready in … s** badge) sits top left; the icon-only test controls (**Copy face**,
+**Smile** with a 5 s auto-clear, **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top
+center; **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
+group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
+(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
+icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
+download). The shortened status
+bubble (`Idle motion on · drag to turn head · scroll to zoom` when idle, with full text in its
+tooltip) sits bottom left, with the disclosure and watermark bottom right. On narrower screens the top groups
+stack compactly and the call row stays centered above the footer. Press **Live** to start a
+hands-free on-device conversation:
 
-- **Runtime:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first and
-  standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
+- **Streaming STT:** TinyASR (`public/tinyasr/tinyasr.wasm`, with a relaxed-SIMD build tried first
+  and standard WASM fallback) runs in a module Worker (`src/lib/tinyasr/tinyasrWorker.ts`);
   `src/lib/tinyasr/tinyasrClient.ts` captures the microphone through an AudioWorklet that resamples
-  to 16 kHz mono. Microphone audio stays on the device and is never uploaded.
+  to 16 kHz mono. The left **Live speech** panel shows a thin microphone-level line and the current
+  turn's transcript, which clears after each completed turn (history stays in the chat log).
+  Microphone audio stays on the device and is never uploaded.
+- **Silero VAD end-of-utterance auto-send:** the worker requires Silero VAD (`silero_vad.onnx`) and
+  emits TinyASR `partial`/`eou`/`commit`/`replace` events. The client marks a pending end-of-turn
+  when `eou` confidence is above 0.5, then sends only the newly committed words on the
+  following `commit` (partial refreshes between `eou` and `commit` do not cancel it). Replayed history after a language switch and manual Stop
+  never trigger a send.
+- **Local LLM + left chat log:** the utterance goes to the selected Liquid AI LFM model running in
+  a Transformers.js module Worker (`src/lib/llm/llmWorker.ts`, `src/lib/llm/llmClient.ts`). Models
+  are hosted on Hugging Face and downloaded/cached in the browser on demand; nothing is sent to a
+  server and no weights are committed to this repository. User and streamed assistant replies appear
+  as Markdown-rendered chat bubbles (with the current avatar's name above replies) under the
+  transcript in the left panel. Pressing Live starts downloading the selected model if needed, and
+  the download indicator reports progress, readiness or errors; changing the selector unloads the
+  current model and loads the new choice when Live is active. Turning Live off ends the
+  conversation: the model history is cleared and the left speech/chat panel is hidden until the
+  next Live session.
+- **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
+  whitespace) `tts` segments and queued to the active `MediaPipePlayer` or cloned
+  `PocketWebGpuPlayer`. Segments synthesize sequentially while audio is scheduled gaplessly; the
+  player fires `onEnd` only after every queued segment finishes playing. With TTS **Off**, the
+  avatar uses its silent procedural mouth fallback while the reply streams. Existing avatar TTS
+  engine/voice configuration and manual Talk behavior are unchanged.
+- **Full-duplex barge-in + browser echo cancellation:** Live keeps the microphone listening while
+  the model is thinking or TTS is speaking. Capture starts in processed mode with
+  `echoCancellation: true`, `noiseSuppression: true` and `autoGainControl: true`; a fast RMS speech
+  onset gate in `TinyAsrLiveClient` fires `onSpeechStart` after ~120 ms of loud input. Speaking
+  during a reply immediately cancels the local LLM generation (Transformers.js
+  `InterruptableStoppingCriteria`; the model stays loaded and partial assistant history is kept),
+  stops/cancels the TTS queue and active audio, returns to listening, and lets that utterance
+  become the next turn (the `commit`/`eou` path also interrupts as a fallback). Browser AEC is the
+  primary guard against self-triggering; headphones are still recommended for speakers. Pass
+  `?bargeIn=0` to restore the previous half-duplex mute-during-reply behavior. Pressing Live off (or
+  Talk) stops capture and cancels speech; errors show in the left panel and listening resumes
+  without breaking manual Talk.
 - **Auto language detection/correction:** the worker loads TinyASR's **tinylid** spoken-language
   detector (`tinylid.bin.gz`). While speaking, it checks the speech heard so far at 1, 2, 5, 10 and
   20 s (with decreasing confidence thresholds, matching the TinyASR web demo). When it is
@@ -86,17 +133,33 @@ not connected to the avatar mouth, TTS or any reply pipeline.
   falling back to English; an unsure verdict at Stop can still switch from 40% confidence.
   Supported model pairs currently hosted: **English/Russian/Ukrainian** (`en-ru-uk.tzf.gz`) and
   **Hungarian/Finnish/Estonian** (`hu-fi-et.tzf.gz`).
-- **Silero VAD is required:** the worker downloads and passes `silero_vad.onnx` to
-  `tinyasr_load()`; loading fails without it. The single-threaded WASM path works without
-  COOP/COEP isolation, so it also runs on GitHub Pages.
-- **Model assets:** gitignored under `my_avatars/tinyasr/` for local dev (served at
-  `/__local-models/tinyasr/`): `en-ru-uk.tzf.gz` (~32 MiB), `hu-fi-et.tzf.gz` (~36 MiB),
+- **Model assets:** TinyASR models are gitignored under `my_avatars/tinyasr/` for local dev
+  (served at `/__local-models/tinyasr/`): `en-ru-uk.tzf.gz` (~32 MiB), `hu-fi-et.tzf.gz` (~36 MiB),
   `tinylid.bin.gz` (~3.7 MiB), `silero_vad.onnx.gz` (~1.9 MiB) and optional `tinypar.tpar.gz`
   (~0.7 MiB punctuation); copy them from the TinyASR `models/` directory. Production builds read
   `VITE_TINYASR_MODEL_BASE` (GitHub repository variable, pointing at the public `tts-models`
   bucket's `tinyasr/` folder).
-- **License:** TinyASR, tinylid and the model files are **GPL-3.0-or-later**; see
-  `public/tinyasr/LICENSE`, `public/tinyasr/SOURCE.md` and [Licensing](#licensing).
+- **LFM models (Liquid AI official ONNX exports):**
+  - **LFM3-1.7B** (`LiquidAI/LFM3-1.7B-ONNX`) — primary, ~1.4 GB q4f16 on WebGPU (or q4 fallback on adapters without `shader-f16`). Recommended on a 4 GB GPU.
+  - **LFM2.5-1.2B** (`LiquidAI/LFM2.5-1.2B-Instruct-ONNX`) — medium fallback, ~855 MB q4 on WebGPU.
+  - **LFM2.5-350M** (`LiquidAI/LFM2.5-350M-ONNX`) — light fallback, ~300 MB q4 on WebGPU or ~490 MB `q4f32` on CPU/WASM. Selected automatically when hardware WebGPU is unavailable.
+- **LLM runtime and fallback:** `@huggingface/transformers` 4.3.2 runs in a module Worker;
+  ONNX Runtime Web's WASM runtime is synced into gitignored `public/llm/` by
+  `scripts/copy-llm-assets.mjs` so no CDN runtime is required. Models are cached in the browser's
+  Cache API; first load downloads the selected model from Hugging Face (`llmHost` /
+  `VITE_LLM_MODEL_HOST` can override the Hub URL). Hardware WebGPU is detected at startup;
+  LFM3-1.7B and LFM2.5-1.2B require WebGPU (their WebGPU exports are used), while LFM2.5-350M also
+  has a CPU/WASM-friendly `q4f32` export and is used automatically when WebGPU is unavailable.
+  `?llmModel=lfm3-1.7b|lfm2.5-1.2b|lfm2.5-350m`, `?llmBackend=auto|webgpu|wasm` and `?llmHost=` are
+  available for testing; `?llmBackend=webgpu` accepts software WebGPU adapters for local
+  experiments.
+- **Licenses:** TinyASR, tinylid and their models are **GPL-3.0-or-later**; LFM models are under the
+  **LFM Open License v1.0**, separate from the project's GPL-3.0-or-later (free under $10M annual
+  revenue; commercial license required above; include the LFM license/attribution when
+  redistributing weights; weights are fetched from Hugging Face at runtime and not redistributed
+  here). LFM models are not officially trained for Hungarian (English plus a limited multilingual
+  set). See `public/tinyasr/LICENSE`, `public/tinyasr/SOURCE.md`, `THIRD_PARTY_NOTICES.md` and
+  `notices.html`.
 
 ## Voice (TTS)
 
@@ -194,7 +257,10 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), optionally set the **Talk text** phrase
   spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
   **Test voice** to synthesize the current phrase on the embedded live preview before saving
-  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`);
+  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`); the
+  **Live assistant behavior** panel also has a per-avatar **System message** textarea (max 1000
+  chars, stored in `transform.llmSystemPrompt`; blank uses the default prompt) that defines how the
+  avatar acts during Live voice conversations;
 - in the Editor sidebar, upload **PocketTTS cloned voices** as `.safetensors` voice-state files
   (validated for current Kyutai `transformer.layers.*.self_attn/cache` tensors, max 25 MB) to the
   public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as
@@ -281,14 +347,17 @@ Build, stage the Pages artifact and run smoke tests:
 
 ```bash
 pnpm build          # production build into dist/ (public app + Studio pages)
-pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~73 MB)
+pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~125 MB)
 pnpm test           # public app + Pages + editor smoke tests (headless Chromium)
 ```
 
 `pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
-expressions, live on-device speech detection with a synthetic fake microphone (TinyASR + required
+expressions, hands-free on-device speech with a synthetic fake microphone (TinyASR + required
 Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
-models are absent), head-turn drag
+models are absent), VAD end-of-utterance auto-send to a deterministic mocked local-LLM worker,
+streamed assistant bubbles in the left chat log, half-duplex STT pause/resume, sentence
+segmentation into a deterministic mocked MediaPipe TTS worker, the Live row model
+selector/download indicator (mocked WebGPU primary and WASM/no-WebGPU fallback), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
 emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
@@ -311,8 +380,8 @@ The repo includes `.github/workflows/deploy-pages.yml`:
 
 The staged artifact contains no personal avatars, no source photos, no model weights, no ffmpeg,
 and no old mesh POC. It includes MediaPipe WASM/model, TinyASR WASM runtime (`tinyasr/` with its
-GPL license), fonts, one avatar ZIP, `notices.html`, `LICENSE`, `THIRD_PARTY_NOTICES.md`, and
-`.nojekyll` (~73 MB total).
+GPL license), ONNX Runtime Web for Transformers.js (`llm/`), fonts, one avatar ZIP, `notices.html`,
+`LICENSE`, `THIRD_PARTY_NOTICES.md`, and `.nojekyll` (~125 MB total).
 
 Local Pages simulation:
 
@@ -355,6 +424,7 @@ public/
   avatars/elf-me-01-refined.zip default avatar bundle
   models/                      MediaPipe face_landmarker.task + canonical mesh
   mediapipe/wasm/              synced from @mediapipe/tasks-vision (gitignored)
+  llm/                         ONNX Runtime Web WASM runtime for Transformers.js (build-generated, gitignored)
   tinyasr/                     TinyASR WASM runtime + GPL license + corresponding-source/build info (models fetched at runtime)
   notices.html                 deployed licensing/disclosure page
 src/
@@ -376,11 +446,13 @@ src/
   lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
   lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
+  lib/llm/                     local LLM client + Transformers.js worker for Live replies (LFM3-1.7B / LFM2.5 models from Hugging Face)
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
   avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM/UIKA builds)
   copy-mediapipe-assets.mjs    asset sync for dev/build
+  copy-llm-assets.mjs          syncs ONNX Runtime Web WASM for Transformers.js into gitignored public/llm/
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
   export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
@@ -427,10 +499,18 @@ THIRD_PARTY_NOTICES.md
   [aigc3d/LAM_WebRender](https://github.com/aigc3d/LAM_WebRender),
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
-  (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), Inter/JetBrains Mono fonts (OFL 1.1).
-  These are compatible with GPL-3.0-or-later and remain under their own licenses. Local TTS model
-  bundles are downloaded under their own licences (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0;
-  see the upstream model cards) and are gitignored, not committed.
+  (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), `@huggingface/transformers` (Apache-2.0),
+  Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
+  their own licenses. Local TTS model bundles are downloaded under their own licences
+  (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0; see the upstream model cards) and are gitignored,
+  not committed.
+- **Local LLM models (Live voice conversation):** Liquid AI **LFM3-1.7B**, **LFM2.5-1.2B** and **LFM2.5-350M** ONNX
+  exports are downloaded from their official Hugging Face repositories on demand and are not
+  committed or redistributed by this repository. They are licensed under the **LFM Open License
+  v1.0** (free to use for research and by organizations under $10M annual revenue; a separate
+  commercial license is required above that; include the LFM license/attribution if redistributing
+  model files). They are not covered by the project's GPL-3.0-or-later license. Transformers.js and
+  ONNX Runtime Web are Apache-2.0 / MIT.
 - **TinyASR (Live speech detection):** runtime, tinylid language detector and speech/punctuation
   models are **GPL-3.0-or-later**, matching the project license (`public/tinyasr/LICENSE`).
   Corresponding source, exact upstream commit, build steps and model checksums are documented in

@@ -94,7 +94,14 @@ if (!existsSync(join(out, 'avatars', 'manifest.json'))) {
   console.error('[pages] dist/avatars/manifest.json is missing.');
   process.exit(1);
 }
-for (const file of ['tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md']) {
+for (const file of [
+  'tinyasr/tinyasr.wasm',
+  'tinyasr/tinyasr-relaxed.wasm',
+  'tinyasr/LICENSE',
+  'tinyasr/SOURCE.md',
+  'llm/ort-wasm-simd-threaded.asyncify.wasm',
+  'llm/ort-wasm-simd-threaded.asyncify.mjs',
+]) {
   if (!existsSync(join(out, file))) {
     console.error(`[pages] dist/${file} is missing.`);
     process.exit(1);

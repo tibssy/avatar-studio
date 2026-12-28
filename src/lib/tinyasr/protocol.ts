@@ -106,6 +106,13 @@ export function tinyAsrLanguageForModel(code: string, model: TinyAsrModelInfo): 
   return model.langs.find((lang) => tinyAsrLanguageBase(lang) === base) ?? model.langs[0] ?? base;
 }
 
+export interface TinyAsrUtterance {
+  text: string;
+  language: string;
+  /** End-of-turn probability from TinyASR's Silero VAD/end-of-turn head. */
+  eouP: number;
+}
+
 export interface TinyAsrState {
   active: boolean;
   loading: boolean;
@@ -118,4 +125,10 @@ export interface TinyAsrState {
   language: string;
   languageP: number;
   detectingLanguage: boolean;
+  /** True while the microphone stream is muted during an LLM/TTS reply. */
+  paused: boolean;
+  /** Smoothed microphone input level, 0..1, for the UI meter. */
+  micLevel: number;
+  /** True while the lightweight onset gate hears active speech. */
+  speechActive: boolean;
 }
