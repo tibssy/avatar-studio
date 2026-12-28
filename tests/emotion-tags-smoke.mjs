@@ -17,6 +17,7 @@ async function loadTsModule(relativePath) {
 }
 
 const emotionTags = await loadTsModule('src/lib/llm/emotionTags.ts');
+const emotionExpression = await loadTsModule('src/lib/llm/emotionExpression.ts');
 const markdown = await loadTsModule('src/lib/markdown.ts');
 const {
   LLM_EMOTION_TAGS,
@@ -24,6 +25,7 @@ const {
   parseLlmEmotionReply,
   stripLlmEmotionTags,
 } = emotionTags;
+const { EMOTION_ARKIT_WEIGHTS, emotionArkitWeights } = emotionExpression;
 
 const TAG_LIKE = /\[[A-Za-z][^\]\n]*\](?!\()/g;
 const ALL_TAG_TOKENS = LLM_EMOTION_TAGS.map((tag) => `[${tag}]`);
@@ -210,4 +212,32 @@ function streamParse(chunks) {
   }
 }
 
-console.log('[emotion-tags-smoke] PASS — tag stripping/parsing, unknown tags, links, partial streams and TTS-safe output.');
+// 9. Every speech emotion maps to bounded ARKit blendshape weights, with
+// distinct visible presets and a no-op neutral baseline.
+{
+  assertEqual(Object.keys(EMOTION_ARKIT_WEIGHTS), [...LLM_EMOTION_TAGS], 'ARKit preset vocabulary');
+  assertEqual(EMOTION_ARKIT_WEIGHTS.neutral, {}, 'neutral ARKit preset');
+  for (const emotion of LLM_EMOTION_TAGS) {
+    const weights = EMOTION_ARKIT_WEIGHTS[emotion];
+    for (const [channel, value] of Object.entries(weights)) {
+      assert(
+        /^[a-zA-Z]+$/.test(channel) && Number.isFinite(value) && value > 0 && value <= 1,
+        `Invalid ARKit weight ${emotion}.${channel}=${value}`,
+      );
+    }
+  }
+  assert(EMOTION_ARKIT_WEIGHTS.happy.mouthSmileLeft >= 0.5, 'happy preset should visibly smile');
+  assert(EMOTION_ARKIT_WEIGHTS.sad.mouthFrownLeft >= 0.3, 'sad preset should visibly frown');
+  assert(EMOTION_ARKIT_WEIGHTS.angry.browDownLeft >= 0.5, 'angry preset should lower brows');
+  assert(EMOTION_ARKIT_WEIGHTS.surprised.eyeWideLeft >= 0.4, 'surprised preset should widen eyes');
+  assert(
+    EMOTION_ARKIT_WEIGHTS.curious.browOuterUpLeft > EMOTION_ARKIT_WEIGHTS.curious.browOuterUpRight,
+    'curious preset should raise one brow asymmetrically',
+  );
+  assert(EMOTION_ARKIT_WEIGHTS.warm.mouthSmileLeft >= 0.25, 'warm preset should smile softly');
+  const copy = emotionArkitWeights('happy');
+  copy.mouthSmileLeft = 0;
+  assert(EMOTION_ARKIT_WEIGHTS.happy.mouthSmileLeft > 0, 'emotionArkitWeights should return a copy');
+}
+
+console.log('[emotion-tags-smoke] PASS — tag stripping/parsing, unknown tags, links, partial streams, TTS-safe output and ARKit presets.');

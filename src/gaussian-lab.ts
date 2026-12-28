@@ -75,7 +75,8 @@ import {
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
 import { tinyAsrLanguageName, type TinyAsrUtterance } from './lib/tinyasr/protocol';
 import { markdownToPlainText, renderMarkdown } from './lib/markdown';
-import { stripLlmEmotionTags } from './lib/llm/emotionTags';
+import { stripLlmEmotionTags, type LlmEmotionCue, type LlmEmotionTag } from './lib/llm/emotionTags';
+import { emotionArkitWeights } from './lib/llm/emotionExpression';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
   DEFAULT_LLM_MODEL_ID,
@@ -653,6 +654,9 @@ let smileLevel = 0;
 let talkLevel = 0;
 let manualBlinkStart: number | null = null;
 let manualBlinkFrames = 0;
+let liveEmotion: LlmEmotionTag = 'neutral';
+let liveEmotionHistory: LlmEmotionTag[] = [];
+let liveTextEmotion: LlmEmotionTag | null = null;
 
 // TTS state. `proceduralTalkActive` keeps silent procedural Talk working when
 // an avatar has TTS off or local assets are unavailable.
@@ -851,8 +855,13 @@ let sttState: TinyAsrState = {
 
 type LivePhase = 'idle' | 'listening' | 'thinking' | 'speaking';
 
+interface LiveSpeechPiece {
+  text: string;
+  emotion: LlmEmotionTag;
+}
+
 interface LiveVoice {
-  push(piece: string): void;
+  push(piece: LiveSpeechPiece): void;
   finish(): Promise<void>;
   cancel(): void;
 }
@@ -1157,6 +1166,7 @@ function stopTtsSpeech(): void {
   liveTtsStream = null;
   mediaPipePlayer?.stop();
   pocketWebGpuPlayer.stop();
+  liveTextEmotion = null;
   ttsMode = 'off';
   ttsProgressText = '';
   ttsFallbackNotice = '';
@@ -1642,6 +1652,29 @@ function updateAnimation(now: number): void {
   // through (max), and only when the Copy face emotion toggle is active.
   if (cameraOn && copyEmotionEnabled && trackingFace && emotionReady) {
     for (const name of ARKIT_NAMES) target[name] = adjustTrackedEmotionWeight(name);
+  }
+
+  // 0b) Spoken-reply emotion, sampled from the TTS playback timeline so each
+  // cue starts with its sentence's audio rather than when the text arrives.
+  let activeEmotion: LlmEmotionTag = 'neutral';
+  if (liveEnabled && livePhase === 'speaking') {
+    if (activeTtsEngine === 'off' || proceduralTalkActive) {
+      activeEmotion = liveTextEmotion ?? 'neutral';
+    } else {
+      const sampled = usesClonedPocket()
+        ? pocketWebGpuPlayer.sampleEmotion()
+        : mediaPipePlayer?.sampleEmotion() ?? null;
+      activeEmotion = sampled ?? 'neutral';
+    }
+  }
+  if (activeEmotion !== liveEmotion) {
+    liveEmotion = activeEmotion;
+    if (liveEnabled && livePhase === 'speaking') liveEmotionHistory.push(activeEmotion);
+  }
+  if (liveEmotion !== 'neutral' && liveEnabled && livePhase === 'speaking') {
+    for (const [name, value] of Object.entries(emotionArkitWeights(liveEmotion))) {
+      target[name] = Math.max(target[name] ?? 0, value);
+    }
   }
 
   // 1) Idle / manual blink.
@@ -2415,44 +2448,65 @@ const MAX_LIVE_SPEECH_SEGMENT = 180;
 
 class LiveSpeechSegmenter {
   private rest = '';
+  private restStart = 0;
+  private cues: LlmEmotionCue[] = [];
 
-  push(delta: string): string[] {
+  push(delta: string, cues: LlmEmotionCue[]): LiveSpeechPiece[] {
+    this.cues = cues;
     this.rest += delta;
     return this.take(false);
   }
 
-  finish(): string[] {
+  finish(cues?: LlmEmotionCue[]): LiveSpeechPiece[] {
+    if (cues) this.cues = cues;
     return this.take(true);
   }
 
-  private take(flush: boolean): string[] {
-    const out: string[] = [];
+  private emotionAt(offset: number): LlmEmotionTag {
+    let emotion: LlmEmotionTag = 'neutral';
+    for (const cue of this.cues) {
+      if (cue.offset > offset) break;
+      emotion = cue.emotion;
+    }
+    return emotion;
+  }
+
+  private take(flush: boolean): LiveSpeechPiece[] {
+    const out: LiveSpeechPiece[] = [];
     const sentence = /[.!?。！？]+(?:\s+|$)|\n+/g;
     let consumed = 0;
     let match: RegExpExecArray | null;
-    const emit = (piece: string): void => {
+    const emit = (piece: string, absoluteStart: number): void => {
       // Defense in depth: never let an emotion tag reach local TTS even if a
       // stream path bypassed the LLM client's streaming parser.
       const spoken = markdownToPlainText(stripLlmEmotionTags(piece));
-      if (spoken) out.push(spoken);
+      if (!spoken) return;
+      const leading = piece.length - piece.trimStart().length;
+      out.push({ text: spoken, emotion: this.emotionAt(absoluteStart + leading) });
     };
     while ((match = sentence.exec(this.rest))) {
       const end = match.index + match[0].length;
-      const piece = this.rest.slice(consumed, end).trim();
-      if (piece) emit(piece);
+      const rawPiece = this.rest.slice(consumed, end);
+      if (rawPiece.trim()) emit(rawPiece, this.restStart + consumed);
       consumed = end;
     }
-    if (consumed > 0) this.rest = this.rest.slice(consumed);
+    if (consumed > 0) {
+      this.rest = this.rest.slice(consumed);
+      this.restStart += consumed;
+    }
     while (this.rest.length > MAX_LIVE_SPEECH_SEGMENT) {
       const space = this.rest.lastIndexOf(' ', MAX_LIVE_SPEECH_SEGMENT);
       const cut = space > 40 ? space : MAX_LIVE_SPEECH_SEGMENT;
-      const piece = this.rest.slice(0, cut).trim();
-      if (piece) emit(piece);
-      this.rest = this.rest.slice(cut).trimStart();
+      const rawPiece = this.rest.slice(0, cut);
+      if (rawPiece.trim()) emit(rawPiece, this.restStart);
+      const remaining = this.rest.slice(cut);
+      const trimmedStart = remaining.length - remaining.trimStart().length;
+      this.rest = remaining.trimStart();
+      this.restStart += cut + trimmedStart;
     }
     if (flush) {
-      const tail = this.rest.trim();
-      if (tail) emit(tail);
+      if (this.rest.trim()) emit(this.rest, this.restStart);
+      this.restStart += this.rest.length;
       this.rest = '';
     }
     return out;
@@ -2605,6 +2659,8 @@ function stopLiveStt(): void {
   liveEnabled = false;
   livePhase = 'idle';
   liveTurn += 1;
+  liveEmotion = 'neutral';
+  liveTextEmotion = null;
   sttVisible = false;
   const stream = liveTtsStream;
   liveTtsStream = null;
@@ -2633,6 +2689,8 @@ function handleLiveSpeechStart(): void {
 function interruptLiveReply(): void {
   liveTurn += 1;
   if (llmClient?.getState().generating) void llmClient.cancelGeneration();
+  liveEmotion = 'neutral';
+  liveTextEmotion = null;
   talking = false;
   stopTtsSpeech();
   updateToggle(talkBtn, false);
@@ -2652,6 +2710,9 @@ function handleLiveUtterance(utterance: TinyAsrUtterance): void {
   const turn = ++liveTurn;
   liveLastUtterance = prompt;
   liveLastReply = '';
+  liveEmotion = 'neutral';
+  liveEmotionHistory = [];
+  liveTextEmotion = null;
   livePhase = 'thinking';
   // Half-duplex fallback (?bargeIn=0) mutes TinyASR while the reply is active;
   // in full-duplex mode the mic stays live and user speech can barge in.
@@ -2677,10 +2738,10 @@ async function runLiveTurn(turn: number, prompt: string): Promise<void> {
     setLivePhase('speaking');
     const segmenter = new LiveSpeechSegmenter();
     const reply = await client.generate(prompt, {
-      onDelta: (delta, fullText) => {
+      onDelta: (delta, fullText, emotions = []) => {
         if (turn !== liveTurn || !liveEnabled) return;
         liveLastReply = fullText;
-        for (const piece of segmenter.push(delta)) voice?.push(piece);
+        for (const piece of segmenter.push(delta, emotions)) voice?.push(piece);
       },
     });
     if (turn !== liveTurn || !liveEnabled) return;
@@ -2722,6 +2783,7 @@ function startLiveVoice(turn: number): LiveVoice {
       if (ended) return;
       ended = true;
       if (!owns()) return;
+      liveTextEmotion = null;
       if (talking) {
         talking = false;
         ttsMode = 'off';
@@ -2731,7 +2793,10 @@ function startLiveVoice(turn: number): LiveVoice {
       }
     };
     return {
-      push: () => {},
+      push: (piece) => {
+        if (!owns() || ended) return;
+        liveTextEmotion = piece.emotion;
+      },
       finish: async () => {
         finishSilent();
       },
@@ -2779,6 +2844,7 @@ function startLiveVoice(turn: number): LiveVoice {
       if (ended) return;
       ended = true;
       if (!owns()) return;
+      liveTextEmotion = null;
       if (talking) {
         talking = false;
         ttsMode = 'off';
@@ -2789,7 +2855,10 @@ function startLiveVoice(turn: number): LiveVoice {
       }
     };
     return {
-      push: () => {},
+      push: (piece) => {
+        if (!owns() || ended) return;
+        liveTextEmotion = piece.emotion;
+      },
       finish: async () => {
         finishFallback();
       },
@@ -2825,6 +2894,7 @@ function startLiveVoice(turn: number): LiveVoice {
   );
   const finishState = (): void => {
     if (liveTtsStream === handle) liveTtsStream = null;
+    liveTextEmotion = null;
     if (!owns()) return;
     if (talking) {
       talking = false;
@@ -2837,9 +2907,9 @@ function startLiveVoice(turn: number): LiveVoice {
     }
   };
   return {
-    push: (piece: string) => {
+    push: (piece) => {
       if (!owns() || cancelled || failed) return;
-      handle.push(piece);
+      handle.push(piece.text, { emotion: piece.emotion });
     },
     finish: async () => {
       if (!owns() || cancelled) return;
@@ -3291,6 +3361,8 @@ async function loadAvatar(): Promise<void> {
         turn: liveTurn,
         lastUtterance: liveLastUtterance,
         lastReply: liveLastReply,
+        emotion: liveEmotion,
+        emotionHistory: [...liveEmotionHistory],
         ttsStreamActive: Boolean(liveTtsStream),
         bargeIn: LIVE_BARGE_IN,
       }),

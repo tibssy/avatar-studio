@@ -643,7 +643,11 @@ try {
       null,
       { timeout: 60000 },
     );
-    await ttsPage.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
+    await ttsPage.evaluate(installFakeLabWorkers, {
+      mediapipeTts: true,
+      readyDelay: 300,
+      ttsSegmentSeconds: 0.8,
+    });
     await ttsPage.click('#lab-live-btn');
     await ttsPage.waitForFunction(
       () => {
@@ -678,6 +682,72 @@ try {
         liveTtsSpeaking.fake.ttsSegments.length >= 1 &&
         liveTtsSpeaking.chatState === 'Responding',
       `Streaming TTS state mismatch: ${JSON.stringify(liveTtsSpeaking)}`,
+    );
+    // The second sentence's [curious] text is already streamed while the
+    // first sentence's audio is still playing: the expression must stay happy
+    // until the TTS audio timeline reaches the second segment.
+    await ttsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'happy' &&
+          (live?.lastReply ?? '').includes('The **starlight** is ready.') &&
+          (expression?.mouthSmileLeft ?? 0) > 0.3 &&
+          (expression?.cheekSquintLeft ?? 0) > 0.2
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const liveTtsHappy = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        expression: lab.getExpressionData(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    assert(
+      liveTtsHappy.live.emotion === 'happy' &&
+        liveTtsHappy.live.lastReply.includes('The **starlight** is ready.') &&
+        !liveTtsHappy.live.emotionHistory.includes('curious') &&
+        liveTtsHappy.expression.mouthSmileLeft > 0.3 &&
+        liveTtsHappy.expression.mouthSmileRight > 0.3 &&
+        liveTtsHappy.expression.cheekSquintLeft > 0.2,
+      `MediaPipe TTS first-segment emotion sync mismatch: ${JSON.stringify(liveTtsHappy)}`,
+    );
+    await ttsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'curious' &&
+          (expression?.browOuterUpLeft ?? 0) > 0.15 &&
+          (expression?.eyeWideRight ?? 0) > 0.1
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const liveTtsCurious = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        expression: lab.getExpressionData(),
+      };
+    });
+    assert(
+      liveTtsCurious.live.emotion === 'curious' &&
+        liveTtsCurious.live.emotionHistory.includes('happy') &&
+        liveTtsCurious.expression.browOuterUpLeft >
+          liveTtsCurious.expression.browOuterUpRight &&
+        liveTtsCurious.expression.eyeWideRight > 0.1,
+      `MediaPipe TTS second-segment emotion sync mismatch: ${JSON.stringify(liveTtsCurious)}`,
     );
     await ttsPage.waitForFunction(
       () => {
@@ -730,6 +800,8 @@ try {
           `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
         liveTtsDone.llm.messages[1].emotions.map((cue) => cue.emotion).join(',') === 'happy,curious' &&
         liveTtsDone.live.lastReply === `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
+        liveTtsDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
+          'happy,curious' &&
         (liveTtsDone.status === 'Listening…' || liveTtsDone.status === 'Speech detected'),
       `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
     );
@@ -781,7 +853,11 @@ try {
       null,
       { timeout: 60000 },
     );
-    await pocketPage.evaluate(installFakeLabWorkers, { pocketTts: true, readyDelay: 300 });
+    await pocketPage.evaluate(installFakeLabWorkers, {
+      pocketTts: true,
+      readyDelay: 300,
+      ttsSegmentSeconds: 0.8,
+    });
     await pocketPage.evaluate(() => {
       window.__gaussianLab.configurePreviewTts(
         { engine: 'pocket', voice: 'clone:remote-clone' },
@@ -820,6 +896,60 @@ try {
       () => {
         const lab = window.__gaussianLab;
         const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'happy' &&
+          (live?.lastReply ?? '').includes('The **starlight** is ready.') &&
+          (expression?.mouthSmileLeft ?? 0) > 0.3 &&
+          (expression?.cheekSquintLeft ?? 0) > 0.2
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const pocketHappy = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return { live: lab.getLiveState(), expression: lab.getExpressionData() };
+    });
+    assert(
+      pocketHappy.live.emotion === 'happy' &&
+        pocketHappy.live.lastReply.includes('The **starlight** is ready.') &&
+        !pocketHappy.live.emotionHistory.includes('curious') &&
+        pocketHappy.expression.mouthSmileLeft > 0.3 &&
+        pocketHappy.expression.mouthSmileRight > 0.3 &&
+        pocketHappy.expression.cheekSquintLeft > 0.2,
+      `PocketTTS first-segment emotion sync mismatch: ${JSON.stringify(pocketHappy)}`,
+    );
+    await pocketPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'curious' &&
+          (expression?.browOuterUpLeft ?? 0) > 0.15 &&
+          (expression?.eyeWideRight ?? 0) > 0.1
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const pocketCurious = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return { live: lab.getLiveState(), expression: lab.getExpressionData() };
+    });
+    assert(
+      pocketCurious.live.emotion === 'curious' &&
+        pocketCurious.live.emotionHistory.includes('happy') &&
+        pocketCurious.expression.browOuterUpLeft > pocketCurious.expression.browOuterUpRight,
+      `PocketTTS second-segment emotion sync mismatch: ${JSON.stringify(pocketCurious)}`,
+    );
+    await pocketPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
         const stt = lab?.getSttState?.();
         const tts = lab?.getTtsState?.();
         return (
@@ -846,7 +976,9 @@ try {
         pocketDone.fake.ttsSegments[0] === pocketExpected[0] &&
         pocketDone.fake.ttsSegments[1] === pocketExpected[1] &&
         pocketDone.tts.talking === false && pocketDone.stt.paused === false &&
-        pocketDone.live.phase === 'listening' && pocketDone.fake.ttsVoices.every((voice) => voice === 'safetensors'),
+        pocketDone.live.phase === 'listening' && pocketDone.fake.ttsVoices.every((voice) => voice === 'safetensors') &&
+        pocketDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
+          'happy,curious',
       `PocketTTS cloned stream completion mismatch: ${JSON.stringify({ pocketDone, pocketExpected })}`,
     );
     await pocketPage.click('#lab-live-btn');

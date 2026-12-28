@@ -52,7 +52,7 @@ interface GenerateWaiter {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   spec: LlmModelSpec;
-  onDelta?: (delta: string, fullText: string) => void;
+  onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void;
   parser: LlmEmotionStreamParser;
   rawText: string;
   cancelled?: boolean;
@@ -346,7 +346,7 @@ export class LocalLlmClient {
         if (update.text) {
           last.content += update.text;
           this.emit();
-          waiter.onDelta?.(update.text, last.content);
+          waiter.onDelta?.(update.text, last.content, last.emotions ?? []);
         } else if (update.emotions.length) {
           this.emit();
         }
@@ -360,10 +360,13 @@ export class LocalLlmClient {
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
         const tail = waiter.parser.finish();
+        if (tail.emotions.length) {
+          last.emotions = [...(last.emotions ?? []), ...tail.emotions];
+        }
         if (tail.text) {
           last.content += tail.text;
           this.emit();
-          waiter.onDelta?.(tail.text, last.content);
+          waiter.onDelta?.(tail.text, last.content, last.emotions ?? []);
         }
         const rawFinal = String(message.text ?? '').trim();
         const rawForHistory = rawFinal || waiter.rawText.trim();
@@ -374,7 +377,7 @@ export class LocalLlmClient {
         const streamed = last.content.trim();
         if (finalText && finalText !== streamed && finalText.startsWith(streamed)) {
           const suffix = finalText.slice(streamed.length);
-          if (suffix) waiter.onDelta?.(suffix, finalText);
+          if (suffix) waiter.onDelta?.(suffix, finalText, parsed.emotions);
         }
         if (!finalText && !last.content.trim() && waiter.cancelled) {
           this.messages.pop();
@@ -476,7 +479,7 @@ export class LocalLlmClient {
 
   generate(
     text: string,
-    options: { onDelta?: (delta: string, fullText: string) => void } = {},
+    options: { onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void } = {},
   ): Promise<string> {
     if (!this.loaded || this.loading || !this.worker || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));

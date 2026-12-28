@@ -11,7 +11,8 @@ import {
   EMPTY_MOUTH,
   mouthFromEnvelope,
 } from './mediapipeTts';
-import type { TtsMouthShape, TtsStreamHandle } from './mediapipeTts';
+import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './mediapipeTts';
+import type { LlmEmotionTag } from './llm/emotionTags';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';
 
@@ -78,6 +79,12 @@ interface PlaybackSegment {
   envelope: Float32Array;
   envelopeStep: number;
   seed: number;
+  emotion?: LlmEmotionTag;
+}
+
+interface StreamQueueItem {
+  text: string;
+  emotion?: LlmEmotionTag;
 }
 
 interface ChunkMetric {
@@ -131,7 +138,7 @@ export class PocketWebGpuPlayer {
   private streamMode = false;
   private streamEndRequested = false;
   private streamBusy = false;
-  private streamQueue: string[] = [];
+  private streamQueue: StreamQueueItem[] = [];
   private streamResolve: (() => void) | null = null;
   private streamReject: ((error: Error) => void) | null = null;
 
@@ -285,7 +292,12 @@ export class PocketWebGpuPlayer {
     this.firstChunkObservedMs = null;
   }
 
-  private handleChunk(message: PocketChunkMessage, context: AudioContext, token: number): void {
+  private handleChunk(
+    message: PocketChunkMessage,
+    context: AudioContext,
+    token: number,
+    emotion?: LlmEmotionTag,
+  ): void {
     if (token !== this.generation) return;
     const samples = message.audio;
     if (!samples || samples.length === 0) return;
@@ -311,6 +323,7 @@ export class PocketWebGpuPlayer {
       envelope,
       envelopeStep: step,
       seed: this.segments.length + 1,
+      ...(emotion ? { emotion } : {}),
     });
     this.sources.push(source);
     this.lastScheduledSource = source;
@@ -394,11 +407,12 @@ export class PocketWebGpuPlayer {
     };
     const pump = async (): Promise<void> => {
       if (token !== this.generation || !this.streamMode || this.streamBusy) return;
-      const text = this.streamQueue.shift();
-      if (!text) {
+      const item = this.streamQueue.shift();
+      if (!item) {
         this.maybeFinishStream(token);
         return;
       }
+      const text = item.text;
       this.streamBusy = true;
       try {
         const context = this.ensureContext();
@@ -416,7 +430,7 @@ export class PocketWebGpuPlayer {
           this.pendingGenerate.set(id, {
             onChunk: (message) => {
               if (token !== this.generation || !this.streamMode) return;
-              this.handleChunk(message, audioContext, token);
+              this.handleChunk(message, audioContext, token, item.emotion);
             },
             onDone: (detail) => {
               if (token !== this.generation || !this.streamMode) {
@@ -447,11 +461,11 @@ export class PocketWebGpuPlayer {
       }
     };
     return {
-      push: (text: string) => {
+      push: (text: string, pushOptions: TtsStreamPushOptions = {}) => {
         if (token !== this.generation || !this.streamMode) return;
         const trimmed = text.trim();
         if (!trimmed) return;
-        this.streamQueue.push(trimmed);
+        this.streamQueue.push({ text: trimmed, emotion: pushOptions.emotion });
         void pump();
       },
       end: () => {
@@ -608,6 +622,14 @@ export class PocketWebGpuPlayer {
     const local = time - segment.startAt;
     const frame = Math.min(segment.envelope.length - 1, Math.max(0, Math.floor(local / segment.envelopeStep)));
     return mouthFromEnvelope(segment.envelope[frame] ?? 0, local, segment.seed);
+  }
+
+  /** Emotion cue of the audio segment currently playing, synchronized to output latency. */
+  sampleEmotion(): LlmEmotionTag | null {
+    if (!this.active || !this.context) return null;
+    const latency = this.context.outputLatency || 0;
+    const time = this.context.currentTime - latency;
+    return this.segmentAt(time)?.emotion ?? null;
   }
 
   getDebugState(): Record<string, unknown> {
