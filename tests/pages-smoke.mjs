@@ -452,6 +452,7 @@ try {
       state: window.__gaussianLab.getSttState(),
       live: window.__gaussianLab.getLiveState(),
       tts: window.__gaussianLab.getTtsState(),
+      llm: window.__gaussianLab.getLlmState(),
       fake: window.__fakeLabWorkers,
       panelHidden: document.getElementById('lab-stt')?.hidden,
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
@@ -460,6 +461,8 @@ try {
       bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
       authors: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-author')).map((el) => el.textContent ?? ''),
     }));
+    const pagesSystemPrompt = pagesStt.fake.llmSystemPrompts[0] ?? '';
+    const pagesExpectsEmotionPrompt = pagesStt.llm.activeModelId !== 'lfm2.5-350m';
     assert(
       pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
       `Pages live STT state mismatch: ${JSON.stringify(pagesStt)}`,
@@ -479,9 +482,14 @@ try {
         pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
         pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
         pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0 &&
-        pagesStt.fake.llmSystemPrompts[0].startsWith('You are a helpful starlit guide.\n\nEmotion tags:') &&
-        pagesStt.fake.llmSystemPrompts[0].includes('[happy]') &&
-        pagesStt.fake.llmSystemPrompts[0].includes('[curious]'),
+        (pagesExpectsEmotionPrompt
+          ? pagesSystemPrompt.startsWith(
+              'You are a helpful starlit guide.\n\nStart every sentence with exactly one tag',
+            ) &&
+            pagesSystemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+            pagesSystemPrompt.includes('[happy]') &&
+            pagesSystemPrompt.includes('[curious]')
+          : pagesSystemPrompt === 'You are a helpful starlit guide.'),
       `Pages Live reply / streaming TTS / avatar name / system prompt mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {

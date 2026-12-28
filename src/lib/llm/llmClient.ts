@@ -411,7 +411,7 @@ export class LocalLlmClient {
     const history = this.messages.filter((message) => message.content.trim().length > 0);
     const recent = history.slice(-LLM_MAX_HISTORY_MESSAGES);
     return [
-      { role: 'system', content: composeLlmSystemPrompt(this.systemPrompt) },
+      { role: 'system', content: composeLlmSystemPrompt(this.systemPrompt, this.activeModelId) },
       ...recent.map((message) => ({ role: message.role, content: message.content }) as LlmMessage),
     ];
   }

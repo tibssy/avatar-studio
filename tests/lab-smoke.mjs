@@ -378,6 +378,8 @@ try {
     });
     const expectedReplyRaw = `Mock ${sttInfo.llm.activeModelId}. The **starlight** is ready.`;
     const expectedReplyText = `Mock ${sttInfo.llm.activeModelId}. The starlight is ready.`;
+    const liveSystemPrompt = sttInfo.fake.llmSystemPrompts[0] ?? '';
+    const liveExpectsEmotionPrompt = sttInfo.llm.activeModelId !== 'lfm2.5-350m';
     assert(
       sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error &&
         !sttInfo.state.paused,
@@ -421,11 +423,15 @@ try {
       sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
         sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance &&
         sttInfo.fake.llmSystemPrompts.length === 1 &&
-        /on-device assistant inside Gaussian Avatar Live/.test(sttInfo.fake.llmSystemPrompts[0]) &&
-        /Emotion tags: start every sentence with exactly one tag/.test(sttInfo.fake.llmSystemPrompts[0]) &&
-        ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
-          sttInfo.fake.llmSystemPrompts[0].includes(`[${tag}]`),
-        ),
+        /on-device assistant inside Gaussian Avatar Live/.test(liveSystemPrompt) &&
+        (liveExpectsEmotionPrompt
+          ? /Start every sentence with exactly one tag/.test(liveSystemPrompt) &&
+            liveSystemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+            ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+              liveSystemPrompt.includes(`[${tag}]`),
+            )
+          : !/Start every sentence with exactly one tag/.test(liveSystemPrompt) &&
+            !liveSystemPrompt.includes('[happy]')),
       `Live EOU auto-send / default system prompt mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
     );
     assert(
@@ -1339,6 +1345,32 @@ try {
       !llmLoaded.unloadDisabled && /Unload/.test(llmLoaded.unloadTitle),
     `Live LLM loaded indicator mismatch: ${JSON.stringify(llmLoaded)}`,
   );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Emotion check');
+  });
+  await llmWebGpuPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) =>
+          message.role === 'assistant' && message.content.includes('Mock lfm3-1.7b: Emotion check'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const llmLargePrompt = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    systemPrompt: window.__fakeLabWorkers.llmSystemPrompts.at(-1) ?? '',
+  }));
+  assert(
+    llmLargePrompt.state.activeModelId === 'lfm3-1.7b' &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmLargePrompt.systemPrompt) &&
+      /Start every sentence with exactly one tag/.test(llmLargePrompt.systemPrompt) &&
+      llmLargePrompt.systemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+      ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+        llmLargePrompt.systemPrompt.includes(`[${tag}]`),
+      ),
+    `LFM3-1.7B should receive the emotion-tag instruction: ${JSON.stringify(llmLargePrompt)}`,
+  );
   await llmWebGpuPage.click('#lab-llm-unload-btn');
   await llmWebGpuPage.waitForFunction(
     () => {
@@ -1382,6 +1414,41 @@ try {
       !/is-(loading|ready|error)/.test(llmSwitched.className) && llmSwitched.selectDisabled === false &&
       llmSwitched.label.includes('LFM2.5-1.2B') && llmSwitched.label.includes('855 MB'),
     `Live LLM model selector switch mismatch: ${JSON.stringify(llmSwitched)}`,
+  );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.loadLlmModel();
+  });
+  await llmWebGpuPage.waitForFunction(
+    () => window.__gaussianLab?.getLlmState?.().activeModelId === 'lfm2.5-1.2b' &&
+      window.__gaussianLab?.getLlmState?.().loaded === true,
+    null,
+    { timeout: 5000 },
+  );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Emotion check');
+  });
+  await llmWebGpuPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) =>
+          message.role === 'assistant' && message.content.includes('Mock lfm2.5-1.2b: Emotion check'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const llmMediumPrompt = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    systemPrompt: window.__fakeLabWorkers.llmSystemPrompts.at(-1) ?? '',
+  }));
+  assert(
+    llmMediumPrompt.state.activeModelId === 'lfm2.5-1.2b' &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmMediumPrompt.systemPrompt) &&
+      /Start every sentence with exactly one tag/.test(llmMediumPrompt.systemPrompt) &&
+      llmMediumPrompt.systemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+      ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+        llmMediumPrompt.systemPrompt.includes(`[${tag}]`),
+      ),
+    `LFM2.5-1.2B should receive the emotion-tag instruction: ${JSON.stringify(llmMediumPrompt)}`,
   );
   await llmWebGpuPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row.png') });
   await llmWebGpuContext.close();
@@ -1445,14 +1512,19 @@ try {
     text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
     className: document.getElementById('lab-llm-download')?.className ?? '',
     bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
+    systemPrompts: [...window.__fakeLabWorkers.llmSystemPrompts],
   }));
   assert(
     llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
       llmFallbackLoaded.state.backend === 'wasm' &&
       llmFallbackLoaded.text === 'Ready' && llmFallbackLoaded.className.includes('is-ready') &&
       llmFallbackLoaded.bubbles.length === 2 &&
-      llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback',
-    `No-WebGPU Live LLM fallback load/reply mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
+      llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback' &&
+      llmFallbackLoaded.systemPrompts.length === 1 &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmFallbackLoaded.systemPrompts[0]) &&
+      !/Start every sentence with exactly one tag/.test(llmFallbackLoaded.systemPrompts[0]) &&
+      !llmFallbackLoaded.systemPrompts[0].includes('[happy]'),
+    `No-WebGPU Live LLM fallback load/reply/system prompt mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
   );
   await llmWasmPage.evaluate(() => {
     void window.__gaussianLab.sendLlmMessage('Markdown');

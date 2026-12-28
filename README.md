@@ -143,13 +143,16 @@ hands-free on-device conversation:
   - **LFM3-1.7B** (`LiquidAI/LFM3-1.7B-ONNX`) — primary, ~1.4 GB q4f16 on WebGPU (or q4 fallback on adapters without `shader-f16`). Recommended on a 4 GB GPU.
   - **LFM2.5-1.2B** (`LiquidAI/LFM2.5-1.2B-Instruct-ONNX`) — medium fallback, ~855 MB q4 on WebGPU.
   - **LFM2.5-350M** (`LiquidAI/LFM2.5-350M-ONNX`) — light fallback, ~300 MB q4 on WebGPU or ~490 MB `q4f32` on CPU/WASM. Selected automatically when hardware WebGPU is unavailable.
-- **Emotion tags (prompt preparation):** every request appends a fixed emotion instruction to the
-  per-avatar/default system prompt asking the model to start each sentence with one tag from
-  `[neutral]`, `[happy]`, `[sad]`, `[angry]`, `[surprised]`, `[curious]`, `[warm]` (with examples
-  and a `[neutral]` fallback). Tags are metadata for the upcoming avatar-expression layer and are
-  not yet stripped from chat/TTS. Real local checks: LFM3-1.7B and LFM2.5-1.2B follow the tag
-  format at sentence starts (continuation sentences are sometimes untagged); LFM2.5-350M is much
-  less consistent because it is a tiny base export.
+- **Emotion tags (prompt preparation):** requests for **LFM3-1.7B** and **LFM2.5-1.2B** append a
+  fixed emotion instruction to the per-avatar/default system prompt asking the model to start every
+  sentence (including later sentences) with one tag from `[neutral]`, `[happy]`, `[sad]`, `[angry]`,
+  `[surprised]`, `[curious]`, `[warm]`, followed by a complete sentence (with examples, exact-tag
+  rules and a `[neutral]` fallback). **LFM2.5-350M** receives only the per-avatar/default prompt
+  because local checks showed it often emitted tags alone or plain untagged sentences. Tags are
+  metadata for the upcoming avatar-expression layer and are not yet stripped from chat/TTS. Real
+  local CPU q4 checks of the improved instruction: LFM2.5-1.2B and LFM3-1.7B mostly follow the
+  sentence-start format with no invalid tags (continuation sentences are still occasionally
+  untagged); the tiny LFM2.5-350M model remains unreliable and is excluded.
 - **LLM runtime and fallback:** `@huggingface/transformers` 4.3.2 runs in a module Worker;
   ONNX Runtime Web's WASM runtime is synced into gitignored `public/llm/` by
   `scripts/copy-llm-assets.mjs` so no CDN runtime is required. Models are cached in the browser's
