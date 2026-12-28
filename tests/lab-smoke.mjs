@@ -451,6 +451,8 @@ try {
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
       pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
       bubbles: document.querySelectorAll('#lab-llm-log .lab-llm-msg').length,
+      llmMessages: window.__gaussianLab.getLlmState().messages.length,
+      panelHidden: document.getElementById('lab-stt')?.hidden ?? false,
       levelWidth: document.getElementById('lab-stt-level-bar')?.style.width ?? '',
     }));
     assert(
@@ -460,8 +462,9 @@ try {
     );
     assert(
       stoppedInfo.status === 'Idle' && stoppedInfo.text === 'Press Live and speak…' &&
-        stoppedInfo.bubbles === 2 && stoppedInfo.levelWidth === '0%',
-      `Live STT stopped state mismatch: ${JSON.stringify(stoppedInfo)}`,
+        stoppedInfo.bubbles === 0 && stoppedInfo.llmMessages === 0 &&
+        stoppedInfo.panelHidden === true && stoppedInfo.levelWidth === '0%',
+      `Live STT stopped state/cleared history mismatch: ${JSON.stringify(stoppedInfo)}`,
     );
     console.log('[lab-smoke] live STT detected speech, auto-sent on VAD silence, streamed reply and resumed listening.');
 
@@ -918,6 +921,20 @@ try {
       logInsidePanel: Boolean(log?.closest('#lab-stt')),
       downloadText: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
       downloadClass: document.getElementById('lab-llm-download')?.className ?? '',
+      downloadBox: (() => {
+        const box = document.getElementById('lab-llm-download');
+        const text = document.getElementById('lab-llm-download-text');
+        if (!box || !text) return null;
+        const boxStyle = getComputedStyle(box);
+        const textStyle = getComputedStyle(text);
+        return {
+          justifyContent: boxStyle.justifyContent,
+          minWidth: boxStyle.minWidth,
+          textMinWidth: textStyle.minWidth,
+        };
+      })(),
+      unloadInRow: Boolean(document.getElementById('lab-llm-unload-btn')?.closest('.lab-dock-live')),
+      unloadDisabled: document.getElementById('lab-llm-unload-btn')?.disabled ?? false,
       selected: document.getElementById('lab-llm-model')?.value ?? '',
       selectDisabled: document.getElementById('lab-llm-model')?.disabled ?? false,
       options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => ({
@@ -960,7 +977,8 @@ try {
     !llmLayout.idleButtonExists && llmLayout.copyEmotionLabel === 'Copy face' &&
       llmLayout.mainButtons.join(',') === 'Copy face,Smile,Talk,Blink,Recenter face,Reset view' &&
       !llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Live') &&
-      llmLayout.liveButtons.join(',') === 'Track face,Live' && llmLayout.trackInLiveRow &&
+      llmLayout.liveButtons.join(',') === 'Track face,Live,Unload model' &&
+      llmLayout.trackInLiveRow && llmLayout.unloadInRow && llmLayout.unloadDisabled &&
       llmLayout.mainIconButtons.length === 6 &&
       llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
     `Grouped icon buttons mismatch: ${JSON.stringify(llmLayout)}`,
@@ -971,7 +989,10 @@ try {
       llmLayout.pillsText.includes('WebGL2') && llmLayout.pillsText.includes('60 FPS') &&
       !/Ready in/.test(llmLayout.pillsText) && /Ready in/.test(llmLayout.brandText) &&
       llmLayout.statusInFooter && !llmLayout.footerLeftHintExists &&
-      llmLayout.statusText === 'Idle motion on · drag to turn head · scroll to zoom',
+      llmLayout.statusText === 'Idle motion on · drag to turn head · scroll to zoom' &&
+      llmLayout.downloadBox?.justifyContent === 'center' &&
+      llmLayout.downloadBox?.minWidth === '120px' &&
+      llmLayout.downloadBox?.textMinWidth === '35px',
     `Grouped HUD layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
@@ -1024,6 +1045,8 @@ try {
     log: document.getElementById('lab-llm-log')?.textContent ?? '',
     live: window.__gaussianLab.getLiveState(),
     pressed: document.getElementById('lab-live-btn')?.getAttribute('aria-pressed') ?? '',
+    unloadDisabled: document.getElementById('lab-llm-unload-btn')?.disabled ?? true,
+    unloadTitle: document.getElementById('lab-llm-unload-btn')?.title ?? '',
   }));
   assert(
     llmLoaded.state.loaded && llmLoaded.state.backend === 'webgpu' &&
@@ -1031,8 +1054,29 @@ try {
       llmLoaded.text === 'Ready' && llmLoaded.width === '100%' &&
       llmLoaded.className.includes('is-ready') && llmLoaded.title.includes('Ready') &&
       llmLoaded.selectDisabled === false && llmLoaded.selected === 'lfm3-1.7b' &&
-      llmLoaded.log.includes('LFM3-1.7B') && !llmLoaded.live.enabled && llmLoaded.pressed === 'false',
+      llmLoaded.log.includes('LFM3-1.7B') && !llmLoaded.live.enabled && llmLoaded.pressed === 'false' &&
+      !llmLoaded.unloadDisabled && /Unload/.test(llmLoaded.unloadTitle),
     `Live LLM loaded indicator mismatch: ${JSON.stringify(llmLoaded)}`,
+  );
+  await llmWebGpuPage.click('#lab-llm-unload-btn');
+  await llmWebGpuPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return state?.loaded === false && state?.activeModelId === null;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const llmUnloaded = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    unloadDisabled: document.getElementById('lab-llm-unload-btn')?.disabled ?? false,
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
+  }));
+  assert(
+    !llmUnloaded.state.loaded && llmUnloaded.state.activeModelId === null &&
+      llmUnloaded.text === 'Idle' && llmUnloaded.unloadDisabled && llmUnloaded.selected === 'lfm3-1.7b',
+    `Live LLM unload button mismatch: ${JSON.stringify(llmUnloaded)}`,
   );
   await llmWebGpuPage.selectOption('#lab-llm-model', 'lfm2.5-1.2b');
   await llmWebGpuPage.waitForFunction(

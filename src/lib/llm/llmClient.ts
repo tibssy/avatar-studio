@@ -447,8 +447,18 @@ export class LocalLlmClient {
   }
 
   clearMessages(): void {
-    if (this.generating) return;
     this.messages = [];
+    this.emit();
+  }
+
+  /** Clear chat history at the end of a Live conversation. */
+  resetConversation(): void {
+    this.messages = [];
+    if (!this.loading && !this.generating && this.loaded) {
+      this.error = '';
+      const spec = this.activeModelId ? getLlmModel(this.activeModelId) : null;
+      this.status = spec ? this.readyStatus(spec) : this.idleStatus();
+    }
     this.emit();
   }
 

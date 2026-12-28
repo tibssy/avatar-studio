@@ -328,6 +328,7 @@ try {
     statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
     progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
     trackInRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
+    unloadInRow: Boolean(document.getElementById('lab-llm-unload-btn')?.closest('.lab-dock-live')),
     hasSplatsPill: document.getElementById('lab-splats') !== null,
     hasIdleButton: document.getElementById('lab-idle-btn') !== null,
     resetInMain: Boolean(document.getElementById('lab-reset-btn')?.closest('.lab-dock-main')),
@@ -341,7 +342,7 @@ try {
   }));
   assert(
     pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter && pagesLiveRow.progressInBrand &&
-      pagesLiveRow.trackInRow &&
+      pagesLiveRow.trackInRow && pagesLiveRow.unloadInRow &&
       !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
       pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
@@ -494,10 +495,20 @@ try {
     await page.waitForFunction(
       () => {
         const state = window.__gaussianLab?.getSttState?.();
-        return Boolean(state && !state.active && !state.loading);
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
       },
       null,
       { timeout: 10000 },
+    );
+    const pagesStopped = await page.evaluate(() => ({
+      panelHidden: document.getElementById('lab-stt')?.hidden ?? false,
+      llmMessages: window.__gaussianLab.getLlmState().messages.length,
+      bubbles: document.querySelectorAll('#lab-llm-log .lab-llm-msg').length,
+    }));
+    assert(
+      pagesStopped.panelHidden && pagesStopped.llmMessages === 0 && pagesStopped.bubbles === 0,
+      `Pages end-of-conversation UX should clear history and hide chat: ${JSON.stringify(pagesStopped)}`,
     );
     console.log('[pages-smoke] live STT loaded from the Pages subpath and detected speech.');
   } else {

@@ -638,8 +638,13 @@ button {
   padding: 6px 8px;
 }
 
+#lab-llm-unload-btn:disabled {
+  cursor: default;
+}
+
 .lab-live-model-select {
   height: 36px;
+  min-width: 0;
   max-width: 220px;
   padding: 0 9px;
   border: 1px solid var(--line);
@@ -670,9 +675,10 @@ button {
 .lab-llm-download {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 7px;
   height: 36px;
-  min-width: 134px;
+  min-width: 120px;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -701,7 +707,7 @@ button {
 }
 
 .lab-llm-download-text {
-  min-width: 54px;
+  min-width: 35px;
 }
 
 .lab-llm-download.is-loading {
@@ -1055,7 +1061,7 @@ button {
 
   .lab-llm-download {
     height: 34px;
-    min-width: 0;
+    min-width: 120px;
     padding: 0 8px;
   }
 
@@ -1064,7 +1070,7 @@ button {
   }
 
   .lab-llm-download-text {
-    min-width: 0;
+    min-width: 35px;
   }
 
   .lab-dock-wrap {
@@ -1124,7 +1130,7 @@ button {
   .lab-watermark {
     top: auto;
     right: 12px;
-    bottom: 164px;
+    bottom: 200px;
     font-size: 0.62rem;
     padding: 3px 9px;
   }

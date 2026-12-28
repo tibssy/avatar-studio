@@ -77,7 +77,9 @@ The HUD is grouped by function and kept out of the avatar's way: the **Avatar Li
 **Smile** with a 5 s auto-clear, **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top
 center; **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
 group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
-(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M) and the download/progress indicator. The shortened status
+(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
+icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
+download). The shortened status
 bubble (`Idle motion on · drag to turn head · scroll to zoom` when idle, with full text in its
 tooltip) sits bottom left, with the disclosure and watermark bottom right. On narrower screens the top groups
 stack compactly and the call row stays centered above the footer. Press **Live** to start a
@@ -100,8 +102,10 @@ hands-free on-device conversation:
   server and no weights are committed to this repository. User and streamed assistant replies appear
   as Markdown-rendered chat bubbles (with the current avatar's name above replies) under the
   transcript in the left panel. Pressing Live starts downloading the selected model if needed, and
-  the download indicator reports progress, readiness or errors. Changing the selector unloads the
-  current model and loads the new choice when Live is active.
+  the download indicator reports progress, readiness or errors; changing the selector unloads the
+  current model and loads the new choice when Live is active. Turning Live off ends the
+  conversation: the model history is cleared and the left speech/chat panel is hidden until the
+  next Live session.
 - **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
   whitespace) `tts` segments and queued to the active `MediaPipePlayer` or cloned
   `PocketWebGpuPlayer`. Segments synthesize sequentially while audio is scheduled gaplessly; the

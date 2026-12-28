@@ -458,6 +458,7 @@ const llmModelSelect = need<HTMLSelectElement>('lab-llm-model');
 const llmDownloadEl = need<HTMLDivElement>('lab-llm-download');
 const llmDownloadBar = need<HTMLElement>('lab-llm-download-bar');
 const llmDownloadText = need<HTMLSpanElement>('lab-llm-download-text');
+const llmUnloadBtn = need<HTMLButtonElement>('lab-llm-unload-btn');
 const llmLogEl = need<HTMLDivElement>('lab-llm-log');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
@@ -2453,9 +2454,7 @@ function renderSttUi(): void {
     sttVisible ||
     sttState.active ||
     sttState.loading ||
-    Boolean(sttState.error) ||
-    Boolean(llmState.error) ||
-    llmState.messages.length > 0
+    Boolean(sttState.error)
   );
   sttPanel.classList.toggle('is-active', sttState.active || sttState.loading || liveEnabled);
   sttPanel.classList.toggle('is-speech', sttState.active && !liveBusy && speechDetected);
@@ -2591,6 +2590,7 @@ function stopLiveStt(): void {
   liveEnabled = false;
   livePhase = 'idle';
   liveTurn += 1;
+  sttVisible = false;
   const stream = liveTtsStream;
   liveTtsStream = null;
   stream?.cancel();
@@ -2601,6 +2601,8 @@ function stopLiveStt(): void {
     updateToggle(talkBtn, false);
     statusDirty = true;
   }
+  // End of conversation: clear the chat history and hide the left panel.
+  llmClient?.resetConversation();
   renderLlmUi();
 }
 
@@ -2910,6 +2912,13 @@ function renderLlmUi(): void {
   llmDownloadEl.classList.toggle('is-error', stateClass === 'is-error');
   llmDownloadEl.title = title;
   llmDownloadText.textContent = text;
+  const canUnload = llmState.loaded || llmState.loading || llmState.generating;
+  llmUnloadBtn.disabled = !canUnload;
+  llmUnloadBtn.title = llmState.loading
+    ? 'Cancel local LLM download/load'
+    : canUnload
+      ? 'Unload the local LLM from memory'
+      : 'No local LLM loaded';
   renderLlmMessages();
   renderSttUi();
 }
@@ -2966,6 +2975,13 @@ function bindControls(): void {
     if (state.loaded) client.unload();
     client.setModel(next);
     if (liveEnabled) void ensureLiveLlm();
+    renderLlmUi();
+  });
+  llmUnloadBtn.addEventListener('click', () => {
+    const client = getLlmClient();
+    const state = client.getState();
+    if (!state.loaded && !state.loading && !state.generating) return;
+    client.unload();
     renderLlmUi();
   });
   smileBtn.addEventListener('click', () => {
