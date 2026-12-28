@@ -129,8 +129,9 @@ hands-free on-device conversation:
   20 s (with decreasing confidence thresholds, matching the TinyASR web demo). When it is
   confident in another language, the client loads that language's model and replays the recorded
   audio into a fresh session, so the existing transcript is re-recognized and corrected. The
-  starting language comes from the last detected language (localStorage) or the browser language,
-  falling back to English; an unsure verdict at Stop can still switch from 40% confidence.
+  starting language resets on every Live session from the browser language (or a fixed client
+  language), falling back to English; detected languages stay session-local and are not persisted,
+  while an unsure verdict at Stop can still switch from 40% confidence.
   Supported model pairs currently hosted: **English/Russian/Ukrainian** (`en-ru-uk.tzf.gz`) and
   **Hungarian/Finnish/Estonian** (`hu-fi-et.tzf.gz`).
 - **Model assets:** TinyASR models are gitignored under `my_avatars/tinyasr/` for local dev

@@ -565,11 +565,16 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      storedLanguage: localStorage.getItem('tinyasr.lang'),
       bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
     }));
     assert(
       autoResult.state.language === 'en' && autoResult.state.languageP > 0 && /English/.test(autoResult.lang),
       `Language auto-correction did not switch to English: ${JSON.stringify(autoResult)}`,
+    );
+    assert(
+      autoResult.storedLanguage === null,
+      `Detected STT language must stay session-local: ${JSON.stringify(autoResult.storedLanguage)}`,
     );
     assert(
       (autoResult.status === 'Listening…' || autoResult.status === 'Speech detected') &&
@@ -604,8 +609,42 @@ try {
       null,
       { timeout: 10000 },
     );
+    // A fresh Live session must start from the browser language again, not
+    // the language auto-detected during the previous session.
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(
+          state?.ready && state?.active && !state.loading &&
+            state.language === 'hu' && state.languageP === 0,
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const resetSession = await autoPage.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
+      storedLanguage: localStorage.getItem('tinyasr.lang'),
+    }));
+    assert(
+      resetSession.state.language === 'hu' && resetSession.state.languageP === 0 &&
+        /Magyar/.test(resetSession.lang) && resetSession.storedLanguage === null,
+      `New Live STT session did not reset the detected language: ${JSON.stringify(resetSession)}`,
+    );
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
     await autoContext.close();
-    console.log('[lab-smoke] auto language detection corrected hu -> en by replaying history.');
+    console.log('[lab-smoke] auto language detection corrected hu -> en and reset to hu for a new session.');
 
     // 1c2. Live STT -> LLM stream -> streaming TTS: fake MediaPipe TTS worker
     // records incremental sentence segments and the mic stays paused until the
