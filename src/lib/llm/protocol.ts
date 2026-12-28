@@ -1,3 +1,17 @@
+import { LLM_EMOTION_TAGS, type LlmEmotionCue } from './emotionTags';
+
+export {
+  LLM_EMOTION_TAGS,
+  LlmEmotionStreamParser,
+  parseLlmEmotionReply,
+  stripLlmEmotionTags,
+  type LlmEmotionCue,
+  type LlmEmotionParseResult,
+  type LlmEmotionSegment,
+  type LlmEmotionStreamUpdate,
+  type LlmEmotionTag,
+} from './emotionTags';
+
 export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m';
 export type LlmBackend = 'webgpu' | 'wasm';
 export type LlmBackendRequest = 'auto' | LlmBackend;
@@ -77,19 +91,6 @@ export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
 export const LLM_SYSTEM_PROMPT =
   'You are the on-device assistant inside Gaussian Avatar Live, a non-commercial research demo. Keep replies friendly, concise and to one or two sentences.';
 
-/** Emotion tags used by the avatar expression layer (kept fixed for parsing). */
-export const LLM_EMOTION_TAGS = [
-  'neutral',
-  'happy',
-  'sad',
-  'angry',
-  'surprised',
-  'curious',
-  'warm',
-] as const;
-
-export type LlmEmotionTag = (typeof LLM_EMOTION_TAGS)[number];
-
 /**
  * Fixed instruction appended to every avatar's system message so local LLMs
  * emit parseable sentence-start emotion tags. TTS/chat rendering strips tags
@@ -136,7 +137,10 @@ export interface LlmMessage {
 
 export interface LlmVisibleMessage {
   role: 'user' | 'assistant';
+  /** Visible content; assistant replies never contain emotion tags. */
   content: string;
+  /** Parsed emotion cues for assistant replies, offset into sanitized content. */
+  emotions?: LlmEmotionCue[];
 }
 
 export interface LlmState {

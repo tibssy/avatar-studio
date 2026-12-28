@@ -1,0 +1,213 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { transformWithOxc } from 'vite';
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+async function loadTsModule(relativePath) {
+  const source = readFileSync(resolve(root, relativePath), 'utf8');
+  const { code } = await transformWithOxc(source, relativePath);
+  const url = `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+  return import(url);
+}
+
+const emotionTags = await loadTsModule('src/lib/llm/emotionTags.ts');
+const markdown = await loadTsModule('src/lib/markdown.ts');
+const {
+  LLM_EMOTION_TAGS,
+  LlmEmotionStreamParser,
+  parseLlmEmotionReply,
+  stripLlmEmotionTags,
+} = emotionTags;
+
+const TAG_LIKE = /\[[A-Za-z][^\]\n]*\](?!\()/g;
+const ALL_TAG_TOKENS = LLM_EMOTION_TAGS.map((tag) => `[${tag}]`);
+
+function assertNoTagLike(text, label) {
+  const matches = text.match(TAG_LIKE) ?? [];
+  assert(matches.length === 0, `${label} leaked tag-like text: ${JSON.stringify(text)}`);
+}
+
+function assertEqual(actual, expected, label) {
+  assert(
+    JSON.stringify(actual) === JSON.stringify(expected),
+    `${label}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`,
+  );
+}
+
+function streamParse(chunks) {
+  const parser = new LlmEmotionStreamParser();
+  let text = '';
+  const emotions = [];
+  const updates = [];
+  for (const chunk of chunks) {
+    const update = parser.push(chunk);
+    text += update.text;
+    emotions.push(...update.emotions);
+    updates.push(update.text);
+  }
+  const tail = parser.finish();
+  text += tail.text;
+  emotions.push(...tail.emotions);
+  updates.push(tail.text);
+  return { text, emotions, updates, parserText: parser.text };
+}
+
+// 1. Complete valid tags are parsed canonically and stripped from visible text.
+{
+  const parsed = parseLlmEmotionReply('[happy] Hello! [curious] How are you?');
+  assertEqual(parsed.text, 'Hello! How are you?', 'basic parse text');
+  assertNoTagLike(parsed.text, 'basic parse');
+  assertEqual(
+    parsed.emotions,
+    [
+      { emotion: 'happy', offset: 0 },
+      { emotion: 'curious', offset: 7 },
+    ],
+    'basic parse cues',
+  );
+  assertEqual(
+    parsed.segments,
+    [
+      { emotion: 'happy', text: 'Hello!', start: 0, end: 6 },
+      { emotion: 'curious', text: 'How are you?', start: 7, end: 19 },
+    ],
+    'basic parse segments',
+  );
+}
+
+// 2. Case-insensitive tags, inner whitespace, multiple tags and tag-only output.
+{
+  assertEqual(
+    parseLlmEmotionReply('  [ HAPPY ]  Hi! [Curious] there.  ').text,
+    'Hi! there.',
+    'case/spacing parse text',
+  );
+  assertEqual(
+    parseLlmEmotionReply('[happy][sad]  A\nB').segments,
+    [
+      { emotion: 'sad', text: 'A', start: 0, end: 1 },
+      { emotion: 'sad', text: 'B', start: 2, end: 3 },
+    ],
+    'multiple tags and newline segment',
+  );
+  const tagOnly = parseLlmEmotionReply('[sad]');
+  assertEqual(tagOnly.text, '', 'tag-only text');
+  assertEqual(tagOnly.emotions, [{ emotion: 'sad', offset: 0 }], 'tag-only cue');
+  assertEqual(tagOnly.segments, [], 'tag-only segments');
+}
+
+// 3. Unknown/invented tag-like tokens are stripped, while Markdown links survive.
+{
+  const sample =
+    'See [the docs](https://example.com/a) and ![alt](img.png) [1]. [surprising] Wait [joy] now!';
+  const parsed = parseLlmEmotionReply(sample);
+  assertEqual(
+    parsed.text,
+    'See [the docs](https://example.com/a) and ![alt](img.png) [1]. Wait now!',
+    'invalid tags vs markdown/citation',
+  );
+  assertEqual(parsed.emotions, [], 'invalid tags produce no emotion cue');
+  assertEqual(
+    parsed.segments.map((segment) => segment.emotion),
+    ['neutral', 'neutral'],
+    'invalid tags keep neutral segments',
+  );
+}
+
+// 4. Untagged continuation sentences keep the previous emotion; leading
+// untagged text is neutral.
+{
+  assertEqual(
+    parseLlmEmotionReply('Hello! [happy] Hi! How are you? [sad] Bye.').segments.map((segment) => segment.emotion),
+    ['neutral', 'happy', 'happy', 'sad'],
+    'segment emotion mapping',
+  );
+}
+
+// 5. Truncated or newline-broken tags never leave bracket text behind.
+{
+  assertEqual(stripLlmEmotionTags('Hello [hap'), 'Hello', 'truncated tag EOF');
+  assertEqual(stripLlmEmotionTags('Hello [happy\nWorld'), 'Hello \nWorld', 'newline-broken tag');
+  assertEqual(stripLlmEmotionTags('Hello [happy!\nWorld'), 'Hello \nWorld', 'malformed newline-broken tag');
+  assertEqual(stripLlmEmotionTags('Hello [happy\n[sad] World'), 'Hello \nWorld', 'newline-broken + valid tag');
+  assertNoTagLike(stripLlmEmotionTags('[happy'), 'truncated tag only');
+}
+
+// 6. A hand-built adversarial sample never exposes a valid/invalid tag to TTS.
+{
+  const samples = [
+    '[neutral] One. [happy] Two! [sad] Three? [angry] Four. [surprised] Five! [curious] Six? [warm] Seven.',
+    '[HAPPY] upper. [ Curious ] spaces. [surprising] invented. [joy] another.\n[ sad ]\nline break.',
+    'Plain text [happy] in the middle [curious] of words [warm] and end [sad]',
+    '[happy] Markdown [link](https://example.com) and `[code]` plus [1]. [joy] Done!',
+    'No tags at all, just a normal reply.',
+    '[happy',
+    'trailing text [curious',
+    '[happy]\n[sad]\n[angry]\n',
+  ];
+  for (const sample of samples) {
+    const parsed = parseLlmEmotionReply(sample);
+    assertNoTagLike(parsed.text, `corpus parse ${JSON.stringify(sample)}`);
+    for (const tag of ALL_TAG_TOKENS) {
+      assert(!parsed.text.toLowerCase().includes(tag), `parse corpus leaked ${tag}: ${JSON.stringify(parsed.text)}`);
+    }
+    const spoken = markdown.markdownToPlainText(stripLlmEmotionTags(sample));
+    assertNoTagLike(spoken, `TTS text ${JSON.stringify(sample)}`);
+    assert(!/\[(?:neutral|happy|sad|angry|surprised|curious|warm)\]/i.test(spoken), `TTS leaked valid tag: ${spoken}`);
+  }
+}
+
+// 7. Exhaustive chunk splitting: every one-char stream and every two-part split
+// produces the same safe text/cues. Tag bytes can never leak through deltas.
+{
+  const streamSamples = [
+    '[happy] Hello! [curious] How are you?',
+    '[neutral] One. [happy] Two! [sad] Three? [angry] Four. [surprised] Five! [curious] Six? [warm] Seven.',
+    '[surprising] invented [joy] tags [HAPPY] and [ happy ] spacing.',
+    'Hi [happy] there! [sad] Bye.',
+    '[happy]',
+    '[happy',
+    'A [happy\nB',
+  ];
+  for (const sample of streamSamples) {
+    const expected = parseLlmEmotionReply(sample);
+    const chunkings = [[sample]];
+    for (let i = 0; i <= sample.length; i += 1) {
+      chunkings.push([sample.slice(0, i), sample.slice(i)]);
+    }
+    chunkings.push([...sample]);
+    for (const chunks of chunkings) {
+      const streamed = streamParse(chunks);
+      assertEqual(streamed.text.trim(), expected.text, `stream text ${JSON.stringify(chunks)}`);
+      assertEqual(streamed.parserText.trim(), expected.text, `stream parser text ${JSON.stringify(chunks)}`);
+      assertEqual(streamed.emotions, expected.emotions, `stream emotions ${JSON.stringify(chunks)}`);
+      assertNoTagLike(streamed.text, `stream ${JSON.stringify(chunks)}`);
+      if (!sample.includes('[') || sample.includes('\n')) continue;
+      // For non-link samples no delta should contain an opening bracket either.
+      for (const update of streamed.updates) {
+        assert(!update.includes('['), `delta leaked partial tag: ${JSON.stringify(update)} from ${JSON.stringify(chunks)}`);
+      }
+    }
+  }
+}
+
+// 8. Markdown links split across deltas are preserved without being mistaken for
+// tags, while adjacent real tags are still stripped.
+{
+  const sample = '[happy] See [the docs](https://example.com/a) [joy] now!';
+  const expected = parseLlmEmotionReply(sample);
+  assertEqual(expected.text, 'See [the docs](https://example.com/a) now!', 'link sample text');
+  for (let i = 0; i <= sample.length; i += 1) {
+    const streamed = streamParse([sample.slice(0, i), sample.slice(i)]);
+    assertEqual(streamed.text.trim(), expected.text, `link split at ${i}`);
+    assertEqual(streamed.emotions, expected.emotions, `link cues split at ${i}`);
+  }
+}
+
+console.log('[emotion-tags-smoke] PASS — tag stripping/parsing, unknown tags, links, partial streams and TTS-safe output.');

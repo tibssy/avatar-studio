@@ -75,6 +75,7 @@ import {
 import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClient';
 import { tinyAsrLanguageName, type TinyAsrUtterance } from './lib/tinyasr/protocol';
 import { markdownToPlainText, renderMarkdown } from './lib/markdown';
+import { stripLlmEmotionTags } from './lib/llm/emotionTags';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
   DEFAULT_LLM_MODEL_ID,
@@ -2430,7 +2431,9 @@ class LiveSpeechSegmenter {
     let consumed = 0;
     let match: RegExpExecArray | null;
     const emit = (piece: string): void => {
-      const spoken = markdownToPlainText(piece);
+      // Defense in depth: never let an emotion tag reach local TTS even if a
+      // stream path bypassed the LLM client's streaming parser.
+      const spoken = markdownToPlainText(stripLlmEmotionTags(piece));
       if (spoken) out.push(spoken);
     };
     while ((match = sentence.exec(this.rest))) {
@@ -2884,7 +2887,7 @@ function renderLlmMessages(): void {
       const body = document.createElement('div');
       body.className = 'lab-llm-body';
       const content =
-        message.content ||
+        stripLlmEmotionTags(message.content) ||
         (llmState.generating && i === messages.length - 1 ? '…' : '');
       body.innerHTML = renderMarkdown(content);
       el.append(author, body);

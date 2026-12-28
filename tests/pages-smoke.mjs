@@ -480,6 +480,7 @@ try {
     assert(
       pagesStt.live.phase === 'listening' && !pagesStt.tts.talking &&
         pagesStt.fake.ttsLoads === 1 && pagesStt.fake.ttsSegments.length === 2 &&
+        pagesStt.fake.ttsSegments.every((segment) => !/\[[A-Za-z]/.test(segment)) &&
         pagesStt.bubbles.length === 2 && /starlight is ready/i.test(pagesStt.bubbles[1]) &&
         pagesStt.authors.length === 1 && pagesStt.authors[0].length > 0 &&
         (pagesExpectsEmotionPrompt

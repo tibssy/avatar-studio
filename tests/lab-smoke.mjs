@@ -416,7 +416,9 @@ try {
         sttInfo.bubbles[1].html.includes('<strong>starlight</strong>') &&
         sttInfo.live.lastReply === expectedReplyRaw &&
         sttInfo.llm.messages.length === 2 &&
-        sttInfo.llm.messages[1].content === expectedReplyRaw,
+        sttInfo.llm.messages[1].content === expectedReplyRaw &&
+        sttInfo.llm.messages[1].emotions.map((cue) => cue.emotion).join(',') === 'happy,curious' &&
+        !/\[[A-Za-z]/.test(sttInfo.llm.messages[1].content),
       `Streamed LLM reply bubble/markdown/avatar-name mismatch: ${JSON.stringify({ sttInfo, expectedReplyRaw, expectedReplyText })}`,
     );
     assert(
@@ -715,14 +717,18 @@ try {
     assert(
       liveTtsDone.fake.ttsSegments.length === 2 &&
         liveTtsDone.fake.ttsSegments[0] === expectedSegments[0] &&
-        liveTtsDone.fake.ttsSegments[1] === expectedSegments[1],
-      `Streaming LLM output was not segmented into TTS chunks: ${JSON.stringify({ fake: liveTtsDone.fake, expectedSegments })}`,
+        liveTtsDone.fake.ttsSegments[1] === expectedSegments[1] &&
+        liveTtsDone.fake.ttsSegments.every((segment) => !/\[[A-Za-z]/.test(segment)),
+      `Streaming LLM output was not segmented into tag-free TTS chunks: ${JSON.stringify({ fake: liveTtsDone.fake, expectedSegments })}`,
     );
     assert(
       liveTtsDone.live.phase === 'listening' && liveTtsDone.stt.paused === false &&
         liveTtsDone.stt.active === true &&
         liveTtsDone.tts.talking === false &&
         liveTtsDone.bubbles.length === 2 && liveTtsDone.bubbles[1] === expectedTtsReplyText &&
+        liveTtsDone.llm.messages[1].content ===
+          `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
+        liveTtsDone.llm.messages[1].emotions.map((cue) => cue.emotion).join(',') === 'happy,curious' &&
         liveTtsDone.live.lastReply === `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
         (liveTtsDone.status === 'Listening…' || liveTtsDone.status === 'Speech detected'),
       `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
