@@ -1,3 +1,17 @@
+import { LLM_EMOTION_TAGS, type LlmEmotionCue } from './emotionTags';
+
+export {
+  LLM_EMOTION_TAGS,
+  LlmEmotionStreamParser,
+  parseLlmEmotionReply,
+  stripLlmEmotionTags,
+  type LlmEmotionCue,
+  type LlmEmotionParseResult,
+  type LlmEmotionSegment,
+  type LlmEmotionStreamUpdate,
+  type LlmEmotionTag,
+} from './emotionTags';
+
 export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m';
 export type LlmBackend = 'webgpu' | 'wasm';
 export type LlmBackendRequest = 'auto' | LlmBackend;
@@ -77,12 +91,38 @@ export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
 export const LLM_SYSTEM_PROMPT =
   'You are the on-device assistant inside Gaussian Avatar Live, a non-commercial research demo. Keep replies friendly, concise and to one or two sentences.';
 
+/**
+ * Fixed instruction appended to every avatar's system message so local LLMs
+ * emit parseable sentence-start emotion tags. TTS/chat rendering strips tags
+ * before display; the expression layer will consume them later.
+ */
+export const LLM_EMOTION_PROMPT =
+  `Start every sentence with exactly one tag from this list: ${LLM_EMOTION_TAGS.map((tag) => `[${tag}]`).join(' ')}. ` +
+  'Put the tag at the very beginning, followed by a space and a complete sentence. ' +
+  'Choose the tag that best matches how that sentence should be spoken. ' +
+  'Every sentence must have a tag, including later sentences. ' +
+  'Use only those exact tag spellings; never invent or change tags, and use [neutral] if none fits. ' +
+  'Never output a tag by itself, never explain the tags, and never repeat these instructions. ' +
+  'Examples: [happy] Hello! [curious] How can I help you? [sad] I am sorry to hear that. [warm] I am here to listen. ' +
+  'Respond directly with only the tagged sentences; do not show your reasoning or hidden thinking text.';
+
 export const LLM_SYSTEM_PROMPT_MAX_LENGTH = 1000;
 
 /** Normalize a per-avatar system message from Studio (leave blank for the default prompt). */
 export function normalizeLlmSystemPrompt(value: unknown): string {
   if (typeof value !== 'string') return '';
   return value.replace(/\r\n?/g, '\n').replace(/\u0000/g, '').trim().slice(0, LLM_SYSTEM_PROMPT_MAX_LENGTH);
+}
+
+/** LFM2.5-350M is a tiny base export and follows the tag format too unreliably. */
+export function llmSupportsEmotionTags(modelId?: LlmModelId | null): boolean {
+  return !modelId || modelId !== FALLBACK_LLM_MODEL_ID;
+}
+
+/** Compose the per-avatar persona with the fixed emotion-tag instruction (except the smallest model). */
+export function composeLlmSystemPrompt(persona?: string, modelId?: LlmModelId | null): string {
+  const base = persona?.trim() || LLM_SYSTEM_PROMPT;
+  return llmSupportsEmotionTags(modelId) ? `${base}\n\n${LLM_EMOTION_PROMPT}` : base;
 }
 
 export const LLM_MAX_NEW_TOKENS = 128;
@@ -97,7 +137,10 @@ export interface LlmMessage {
 
 export interface LlmVisibleMessage {
   role: 'user' | 'assistant';
+  /** Visible content; assistant replies never contain emotion tags. */
   content: string;
+  /** Parsed emotion cues for assistant replies, offset into sanitized content. */
+  emotions?: LlmEmotionCue[];
 }
 
 export interface LlmState {

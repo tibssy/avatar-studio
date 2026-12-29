@@ -11,7 +11,6 @@
  */
 import {
   TINYASR_DEFAULT_LANGUAGE,
-  TINYASR_LANGUAGE_STORAGE_KEY,
   TINYASR_LID_AT,
   TINYASR_LID_MOVE,
   TINYASR_MODELS,
@@ -249,29 +248,15 @@ export class TinyAsrLiveClient {
     return tinyAsrLanguageForModel(code, model);
   }
 
-  private loadSavedLanguage(): string | null {
-    try {
-      const saved = localStorage.getItem(TINYASR_LANGUAGE_STORAGE_KEY);
-      return saved ? this.supportedLanguage(saved) : null;
-    } catch {
-      return null;
-    }
-  }
-
-  private saveLanguage(code: string): void {
-    try {
-      localStorage.setItem(TINYASR_LANGUAGE_STORAGE_KEY, code);
-    } catch {
-      // localStorage may be unavailable (private mode / sandboxed iframe).
-    }
-  }
-
+  /**
+   * Each Live session starts from its fixed/client language or the browser
+   * locale. Detected languages are session-local and never persisted, so a
+   * previous session's auto-correction cannot leak into the next one.
+   */
   private resolveInitialLanguage(): string {
     if (this.fixedLanguage) {
       return this.supportedLanguage(this.fixedLanguage) ?? TINYASR_DEFAULT_LANGUAGE;
     }
-    const saved = this.loadSavedLanguage();
-    if (saved) return saved;
     const ui = (typeof navigator !== 'undefined' ? navigator.language : '') || 'en';
     return this.supportedLanguage(ui) ?? this.supportedLanguage(tinyAsrLanguageBase(ui)) ?? TINYASR_DEFAULT_LANGUAGE;
   }
@@ -723,7 +708,6 @@ export class TinyAsrLiveClient {
         if (langCode === this.language) {
           this.lidConfirmed = true;
           this.languageP = result.p;
-          this.saveLanguage(langCode);
           this.status = 'Listening';
           this.emit();
           return;
@@ -733,7 +717,6 @@ export class TinyAsrLiveClient {
           return;
         }
         this.lidConfirmed = true;
-        this.saveLanguage(langCode);
         this.startLanguageSwitch(langCode, modelInfo.file, result.p, gen);
       })
       .catch((error) => {
@@ -771,7 +754,6 @@ export class TinyAsrLiveClient {
       const modelInfo = tinyAsrModelForLanguage(result.lang);
       if (!modelInfo) return;
       const langCode = tinyAsrLanguageForModel(result.lang, modelInfo);
-      this.saveLanguage(langCode);
       if (langCode !== this.language) this.startLanguageSwitch(langCode, modelInfo.file, result.p, gen);
       return;
     }
@@ -781,7 +763,6 @@ export class TinyAsrLiveClient {
     if (!modelInfo) return;
     const langCode = tinyAsrLanguageForModel(candidate.lang, modelInfo);
     if (langCode === this.language) return;
-    this.saveLanguage(langCode);
     this.startLanguageSwitch(langCode, modelInfo.file, candidate.p, gen);
   }
 

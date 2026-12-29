@@ -77,8 +77,6 @@ export const TINYASR_LID_AT: ReadonlyArray<readonly [number, number]> = [
 /** At stop, accept an unsure tinylid verdict only from this probability. */
 export const TINYASR_LID_MOVE = 0.4;
 
-export const TINYASR_LANGUAGE_STORAGE_KEY = 'tinyasr.lang';
-
 export function tinyAsrLanguageBase(tag: string): string {
   return tag.split('-')[0].toLowerCase();
 }

@@ -129,8 +129,9 @@ hands-free on-device conversation:
   20 s (with decreasing confidence thresholds, matching the TinyASR web demo). When it is
   confident in another language, the client loads that language's model and replays the recorded
   audio into a fresh session, so the existing transcript is re-recognized and corrected. The
-  starting language comes from the last detected language (localStorage) or the browser language,
-  falling back to English; an unsure verdict at Stop can still switch from 40% confidence.
+  starting language resets on every Live session from the browser language (or a fixed client
+  language), falling back to English; detected languages stay session-local and are not persisted,
+  while an unsure verdict at Stop can still switch from 40% confidence.
   Supported model pairs currently hosted: **English/Russian/Ukrainian** (`en-ru-uk.tzf.gz`) and
   **Hungarian/Finnish/Estonian** (`hu-fi-et.tzf.gz`).
 - **Model assets:** TinyASR models are gitignored under `my_avatars/tinyasr/` for local dev
@@ -143,6 +144,24 @@ hands-free on-device conversation:
   - **LFM3-1.7B** (`LiquidAI/LFM3-1.7B-ONNX`) — primary, ~1.4 GB q4f16 on WebGPU (or q4 fallback on adapters without `shader-f16`). Recommended on a 4 GB GPU.
   - **LFM2.5-1.2B** (`LiquidAI/LFM2.5-1.2B-Instruct-ONNX`) — medium fallback, ~855 MB q4 on WebGPU.
   - **LFM2.5-350M** (`LiquidAI/LFM2.5-350M-ONNX`) — light fallback, ~300 MB q4 on WebGPU or ~490 MB `q4f32` on CPU/WASM. Selected automatically when hardware WebGPU is unavailable.
+- **Emotion tags (prompt + parser + expression sync):** requests for **LFM3-1.7B** and
+  **LFM2.5-1.2B** append a fixed emotion instruction to the per-avatar/default system prompt asking
+  the model to start every sentence (including later sentences) with one tag from `[neutral]`,
+  `[happy]`, `[sad]`, `[angry]`, `[surprised]`, `[curious]`, `[warm]`, followed by a complete
+  sentence (with examples, exact-tag rules and a `[neutral]` fallback). **LFM2.5-350M** receives
+  only the per-avatar/default prompt because local checks showed it often emitted tags alone or
+  plain untagged sentences. The streaming parser (`src/lib/llm/emotionTags.ts`) strips valid and
+  invented tag-like tokens before chat/TTS, buffers partial `[tag]` tokens across deltas, handles
+  case/whitespace variants, preserves Markdown links, and exposes per-message parsed cues in LLM
+  state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
+  blendshape presets; streaming TTS queue items carry each sentence's emotion and the players
+  sample the active segment against the Web Audio output timeline (`currentTime - outputLatency`),
+  so the avatar expression switches when that sentence's audio actually starts (MediaPipe and
+  cloned PocketTTS; TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter
+  also strip defensively so tags are never spoken. Real local CPU q4 checks of the improved
+  instruction: LFM2.5-1.2B and LFM3-1.7B mostly follow the sentence-start format with no invalid
+  tags (continuation sentences are still occasionally untagged); the tiny LFM2.5-350M model remains
+  unreliable and is excluded.
 - **LLM runtime and fallback:** `@huggingface/transformers` 4.3.2 runs in a module Worker;
   ONNX Runtime Web's WASM runtime is synced into gitignored `public/llm/` by
   `scripts/copy-llm-assets.mjs` so no CDN runtime is required. Models are cached in the browser's
@@ -348,15 +367,19 @@ Build, stage the Pages artifact and run smoke tests:
 ```bash
 pnpm build          # production build into dist/ (public app + Studio pages)
 pnpm stage:pages    # minimal Pages artifact in dist-pages/ (Avatar Live at index.html, ~125 MB)
-pnpm test           # public app + Pages + editor smoke tests (headless Chromium)
+pnpm test           # emotion-tag parser + public app + Pages + editor smoke tests (headless Chromium)
 ```
 
-`pnpm test:lab` covers avatar load, static manifest fallback, notices/watermark, manual
+`tests/emotion-tags-smoke.mjs` first verifies tag parsing/stripping directly: canonical and
+case/whitespace tags, invented and truncated tags, Markdown-link preservation, exhaustive
+chunk-split streaming, TTS-safe output and ARKit presets. `pnpm test:lab` covers avatar load,
+static manifest fallback, notices/watermark, manual
 expressions, hands-free on-device speech with a synthetic fake microphone (TinyASR + required
 Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
 models are absent), VAD end-of-utterance auto-send to a deterministic mocked local-LLM worker,
 streamed assistant bubbles in the left chat log, half-duplex STT pause/resume, sentence
-segmentation into a deterministic mocked MediaPipe TTS worker, the Live row model
+segmentation into deterministic mocked MediaPipe/PocketTTS workers, ARKit expression presets and
+TTS segment-start emotion synchronization, the Live row model
 selector/download indicator (mocked WebGPU primary and WASM/no-WebGPU fallback), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
@@ -461,6 +484,7 @@ scripts/
   lam/, omg/, uika/            local-only Python reconstruction helpers (gitignored)
   refine/                      deterministic refinement renderer + landmarks
 tests/
+  emotion-tags-smoke.mjs       emotion-tag parser/stripper, streaming chunk-split + ARKit preset tests
   lab-smoke.mjs                full lab Playwright smoke test
   pages-smoke.mjs              subpath Pages staging smoke test
   editor-smoke.mjs             mock-Supabase sculpt editor test (brushes, undo/redo, ZIP save)

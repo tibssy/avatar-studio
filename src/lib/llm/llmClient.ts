@@ -4,11 +4,16 @@
  * dedicated module Worker; WebGPU is preferred, with a WASM fallback.
  */
 import {
+  LlmEmotionStreamParser,
+  parseLlmEmotionReply,
+  type LlmEmotionCue,
+} from './emotionTags';
+import {
   DEFAULT_LLM_MODEL_ID,
   FALLBACK_LLM_MODEL_ID,
   LLM_MAX_HISTORY_MESSAGES,
   LLM_MAX_NEW_TOKENS,
-  LLM_SYSTEM_PROMPT,
+  composeLlmSystemPrompt,
   createEmptyLlmState,
   getLlmModel,
   isLlmModelId,
@@ -47,9 +52,20 @@ interface GenerateWaiter {
   resolve: (text: string) => void;
   reject: (error: Error) => void;
   spec: LlmModelSpec;
-  onDelta?: (delta: string, fullText: string) => void;
+  onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void;
+  parser: LlmEmotionStreamParser;
+  rawText: string;
   cancelled?: boolean;
   cancelSettled?: () => void;
+}
+
+interface ConversationMessage {
+  role: LlmVisibleMessage['role'];
+  /** Sanitized text emitted to chat/TTS and shown in state. */
+  content: string;
+  /** Raw assistant output kept for model history (tags are not shown). */
+  rawContent?: string;
+  emotions?: LlmEmotionCue[];
 }
 
 export class LocalLlmClient {
@@ -81,7 +97,7 @@ export class LocalLlmClient {
   private error = '';
   private hasWebGpu: boolean | null = null;
   private supportsShaderF16 = false;
-  private messages: LlmVisibleMessage[] = [];
+  private messages: ConversationMessage[] = [];
   private state: LlmState;
 
   constructor(options: LlmClientOptions) {
@@ -147,7 +163,13 @@ export class LocalLlmClient {
       totalBytes: this.totalBytes,
       error: this.error,
       hasWebGpu: this.hasWebGpu,
-      messages: this.messages.map((message) => ({ ...message })),
+      messages: this.messages.map((message) => ({
+        role: message.role,
+        content: message.content,
+        ...(message.role === 'assistant'
+          ? { emotions: (message.emotions ?? []).map((cue) => ({ ...cue })) }
+          : {}),
+      })),
     };
     this.onUpdate?.(this.getState());
   }
@@ -155,7 +177,10 @@ export class LocalLlmClient {
   getState(): LlmState {
     return {
       ...this.state,
-      messages: this.state.messages.map((message) => ({ ...message })),
+      messages: this.state.messages.map((message) => ({
+        ...message,
+        ...(message.emotions ? { emotions: message.emotions.map((cue) => ({ ...cue })) } : {}),
+      })),
     };
   }
 
@@ -308,13 +333,23 @@ export class LocalLlmClient {
       return;
     }
     if (type === 'delta') {
-      if (!this.generateWaiter || this.generateWaiter.id !== Number(message.id ?? 0)) return;
+      const waiter = this.generateWaiter;
+      if (!waiter || waiter.id !== Number(message.id ?? 0)) return;
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
         const delta = String(message.text ?? '');
-        last.content += delta;
-        this.emit();
-        this.generateWaiter?.onDelta?.(delta, last.content);
+        waiter.rawText += delta;
+        const update = waiter.parser.push(delta);
+        if (update.emotions.length) {
+          last.emotions = [...(last.emotions ?? []), ...update.emotions];
+        }
+        if (update.text) {
+          last.content += update.text;
+          this.emit();
+          waiter.onDelta?.(update.text, last.content, last.emotions ?? []);
+        } else if (update.emotions.length) {
+          this.emit();
+        }
       }
       return;
     }
@@ -324,10 +359,33 @@ export class LocalLlmClient {
       this.generateWaiter = null;
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
-        const text = String(message.text ?? '').trim();
-        if (text) last.content = text;
-        else if (waiter.cancelled) this.messages.pop();
-        else last.content = last.content.trim();
+        const tail = waiter.parser.finish();
+        if (tail.emotions.length) {
+          last.emotions = [...(last.emotions ?? []), ...tail.emotions];
+        }
+        if (tail.text) {
+          last.content += tail.text;
+          this.emit();
+          waiter.onDelta?.(tail.text, last.content, last.emotions ?? []);
+        }
+        const rawFinal = String(message.text ?? '').trim();
+        const rawForHistory = rawFinal || waiter.rawText.trim();
+        const parsed = rawForHistory
+          ? parseLlmEmotionReply(rawForHistory)
+          : { text: last.content.trim(), emotions: waiter.parser.emotions };
+        const finalText = parsed.text;
+        const streamed = last.content.trim();
+        if (finalText && finalText !== streamed && finalText.startsWith(streamed)) {
+          const suffix = finalText.slice(streamed.length);
+          if (suffix) waiter.onDelta?.(suffix, finalText, parsed.emotions);
+        }
+        if (!finalText && !last.content.trim() && waiter.cancelled) {
+          this.messages.pop();
+        } else {
+          last.content = finalText || last.content.trim();
+          if (rawForHistory) last.rawContent = rawForHistory;
+          last.emotions = parsed.emotions;
+        }
       }
       this.generating = false;
       this.status = this.readyStatus(waiter.spec);
@@ -408,17 +466,20 @@ export class LocalLlmClient {
   }
 
   private buildHistory(): LlmMessage[] {
-    const history = this.messages.filter((message) => message.content.trim().length > 0);
+    const history = this.messages.filter((message) => (message.rawContent ?? message.content).trim().length > 0);
     const recent = history.slice(-LLM_MAX_HISTORY_MESSAGES);
     return [
-      { role: 'system', content: this.systemPrompt || LLM_SYSTEM_PROMPT },
-      ...recent.map((message) => ({ role: message.role, content: message.content }) as LlmMessage),
+      { role: 'system', content: composeLlmSystemPrompt(this.systemPrompt, this.activeModelId) },
+      ...recent.map((message) => ({
+        role: message.role,
+        content: message.rawContent ?? message.content,
+      }) as LlmMessage),
     ];
   }
 
   generate(
     text: string,
-    options: { onDelta?: (delta: string, fullText: string) => void } = {},
+    options: { onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void } = {},
   ): Promise<string> {
     if (!this.loaded || this.loading || !this.worker || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));
@@ -433,14 +494,22 @@ export class LocalLlmClient {
     if (!spec) return Promise.reject(new Error('No active local LLM model.'));
     this.error = '';
     this.messages.push({ role: 'user', content: prompt });
-    this.messages.push({ role: 'assistant', content: '' });
+    this.messages.push({ role: 'assistant', content: '', rawContent: '', emotions: [] });
     const id = ++this.generateSeq;
     this.generating = true;
     this.status = `Generating with ${spec.label} (${this.backend === 'webgpu' ? 'WebGPU' : 'WASM'})…`;
     this.emit();
     const payload = this.buildHistory();
     return new Promise<string>((resolve, reject) => {
-      this.generateWaiter = { id, resolve, reject, spec, onDelta: options.onDelta };
+      this.generateWaiter = {
+        id,
+        resolve,
+        reject,
+        spec,
+        onDelta: options.onDelta,
+        parser: new LlmEmotionStreamParser(),
+        rawText: '',
+      };
       try {
         this.worker!.postMessage({
           type: 'generate',

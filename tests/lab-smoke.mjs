@@ -378,6 +378,8 @@ try {
     });
     const expectedReplyRaw = `Mock ${sttInfo.llm.activeModelId}. The **starlight** is ready.`;
     const expectedReplyText = `Mock ${sttInfo.llm.activeModelId}. The starlight is ready.`;
+    const liveSystemPrompt = sttInfo.fake.llmSystemPrompts[0] ?? '';
+    const liveExpectsEmotionPrompt = sttInfo.llm.activeModelId !== 'lfm2.5-350m';
     assert(
       sttInfo.state.active && sttInfo.state.ready && !sttInfo.state.loading && !sttInfo.state.error &&
         !sttInfo.state.paused,
@@ -414,14 +416,24 @@ try {
         sttInfo.bubbles[1].html.includes('<strong>starlight</strong>') &&
         sttInfo.live.lastReply === expectedReplyRaw &&
         sttInfo.llm.messages.length === 2 &&
-        sttInfo.llm.messages[1].content === expectedReplyRaw,
+        sttInfo.llm.messages[1].content === expectedReplyRaw &&
+        sttInfo.llm.messages[1].emotions.map((cue) => cue.emotion).join(',') === 'happy,curious' &&
+        !/\[[A-Za-z]/.test(sttInfo.llm.messages[1].content),
       `Streamed LLM reply bubble/markdown/avatar-name mismatch: ${JSON.stringify({ sttInfo, expectedReplyRaw, expectedReplyText })}`,
     );
     assert(
       sttInfo.live.phase === 'listening' && sttInfo.tts.talking === false &&
         sttInfo.fake.llmPrompts.length === 1 && sttInfo.fake.llmPrompts[0] === sttInfo.live.lastUtterance &&
         sttInfo.fake.llmSystemPrompts.length === 1 &&
-        /on-device assistant inside Gaussian Avatar Live/.test(sttInfo.fake.llmSystemPrompts[0]),
+        /on-device assistant inside Gaussian Avatar Live/.test(liveSystemPrompt) &&
+        (liveExpectsEmotionPrompt
+          ? /Start every sentence with exactly one tag/.test(liveSystemPrompt) &&
+            liveSystemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+            ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+              liveSystemPrompt.includes(`[${tag}]`),
+            )
+          : !/Start every sentence with exactly one tag/.test(liveSystemPrompt) &&
+            !liveSystemPrompt.includes('[happy]')),
       `Live EOU auto-send / default system prompt mismatch: ${JSON.stringify({ live: sttInfo.live, fake: sttInfo.fake, tts: sttInfo.tts })}`,
     );
     assert(
@@ -553,11 +565,16 @@ try {
       status: document.getElementById('lab-stt-state')?.textContent?.trim() ?? '',
       lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
       text: document.getElementById('lab-stt-text')?.textContent?.trim() ?? '',
+      storedLanguage: localStorage.getItem('tinyasr.lang'),
       bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
     }));
     assert(
       autoResult.state.language === 'en' && autoResult.state.languageP > 0 && /English/.test(autoResult.lang),
       `Language auto-correction did not switch to English: ${JSON.stringify(autoResult)}`,
+    );
+    assert(
+      autoResult.storedLanguage === null,
+      `Detected STT language must stay session-local: ${JSON.stringify(autoResult.storedLanguage)}`,
     );
     assert(
       (autoResult.status === 'Listening…' || autoResult.status === 'Speech detected') &&
@@ -592,8 +609,42 @@ try {
       null,
       { timeout: 10000 },
     );
+    // A fresh Live session must start from the browser language again, not
+    // the language auto-detected during the previous session.
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        return Boolean(
+          state?.ready && state?.active && !state.loading &&
+            state.language === 'hu' && state.languageP === 0,
+        );
+      },
+      null,
+      { timeout: 30000 },
+    );
+    const resetSession = await autoPage.evaluate(() => ({
+      state: window.__gaussianLab.getSttState(),
+      lang: document.getElementById('lab-stt-lang')?.textContent?.trim() ?? '',
+      storedLanguage: localStorage.getItem('tinyasr.lang'),
+    }));
+    assert(
+      resetSession.state.language === 'hu' && resetSession.state.languageP === 0 &&
+        /Magyar/.test(resetSession.lang) && resetSession.storedLanguage === null,
+      `New Live STT session did not reset the detected language: ${JSON.stringify(resetSession)}`,
+    );
+    await autoPage.click('#lab-live-btn');
+    await autoPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
     await autoContext.close();
-    console.log('[lab-smoke] auto language detection corrected hu -> en by replaying history.');
+    console.log('[lab-smoke] auto language detection corrected hu -> en and reset to hu for a new session.');
 
     // 1c2. Live STT -> LLM stream -> streaming TTS: fake MediaPipe TTS worker
     // records incremental sentence segments and the mic stays paused until the
@@ -631,7 +682,11 @@ try {
       null,
       { timeout: 60000 },
     );
-    await ttsPage.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
+    await ttsPage.evaluate(installFakeLabWorkers, {
+      mediapipeTts: true,
+      readyDelay: 300,
+      ttsSegmentSeconds: 0.8,
+    });
     await ttsPage.click('#lab-live-btn');
     await ttsPage.waitForFunction(
       () => {
@@ -666,6 +721,72 @@ try {
         liveTtsSpeaking.fake.ttsSegments.length >= 1 &&
         liveTtsSpeaking.chatState === 'Responding',
       `Streaming TTS state mismatch: ${JSON.stringify(liveTtsSpeaking)}`,
+    );
+    // The second sentence's [curious] text is already streamed while the
+    // first sentence's audio is still playing: the expression must stay happy
+    // until the TTS audio timeline reaches the second segment.
+    await ttsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'happy' &&
+          (live?.lastReply ?? '').includes('The **starlight** is ready.') &&
+          (expression?.mouthSmileLeft ?? 0) > 0.3 &&
+          (expression?.cheekSquintLeft ?? 0) > 0.2
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const liveTtsHappy = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        expression: lab.getExpressionData(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    assert(
+      liveTtsHappy.live.emotion === 'happy' &&
+        liveTtsHappy.live.lastReply.includes('The **starlight** is ready.') &&
+        !liveTtsHappy.live.emotionHistory.includes('curious') &&
+        liveTtsHappy.expression.mouthSmileLeft > 0.3 &&
+        liveTtsHappy.expression.mouthSmileRight > 0.3 &&
+        liveTtsHappy.expression.cheekSquintLeft > 0.2,
+      `MediaPipe TTS first-segment emotion sync mismatch: ${JSON.stringify(liveTtsHappy)}`,
+    );
+    await ttsPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'curious' &&
+          (expression?.browOuterUpLeft ?? 0) > 0.15 &&
+          (expression?.eyeWideRight ?? 0) > 0.1
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const liveTtsCurious = await ttsPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        expression: lab.getExpressionData(),
+      };
+    });
+    assert(
+      liveTtsCurious.live.emotion === 'curious' &&
+        liveTtsCurious.live.emotionHistory.includes('happy') &&
+        liveTtsCurious.expression.browOuterUpLeft >
+          liveTtsCurious.expression.browOuterUpRight &&
+        liveTtsCurious.expression.eyeWideRight > 0.1,
+      `MediaPipe TTS second-segment emotion sync mismatch: ${JSON.stringify(liveTtsCurious)}`,
     );
     await ttsPage.waitForFunction(
       () => {
@@ -705,15 +826,21 @@ try {
     assert(
       liveTtsDone.fake.ttsSegments.length === 2 &&
         liveTtsDone.fake.ttsSegments[0] === expectedSegments[0] &&
-        liveTtsDone.fake.ttsSegments[1] === expectedSegments[1],
-      `Streaming LLM output was not segmented into TTS chunks: ${JSON.stringify({ fake: liveTtsDone.fake, expectedSegments })}`,
+        liveTtsDone.fake.ttsSegments[1] === expectedSegments[1] &&
+        liveTtsDone.fake.ttsSegments.every((segment) => !/\[[A-Za-z]/.test(segment)),
+      `Streaming LLM output was not segmented into tag-free TTS chunks: ${JSON.stringify({ fake: liveTtsDone.fake, expectedSegments })}`,
     );
     assert(
       liveTtsDone.live.phase === 'listening' && liveTtsDone.stt.paused === false &&
         liveTtsDone.stt.active === true &&
         liveTtsDone.tts.talking === false &&
         liveTtsDone.bubbles.length === 2 && liveTtsDone.bubbles[1] === expectedTtsReplyText &&
+        liveTtsDone.llm.messages[1].content ===
+          `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
+        liveTtsDone.llm.messages[1].emotions.map((cue) => cue.emotion).join(',') === 'happy,curious' &&
         liveTtsDone.live.lastReply === `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
+        liveTtsDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
+          'happy,curious' &&
         (liveTtsDone.status === 'Listening…' || liveTtsDone.status === 'Speech detected'),
       `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
     );
@@ -765,7 +892,11 @@ try {
       null,
       { timeout: 60000 },
     );
-    await pocketPage.evaluate(installFakeLabWorkers, { pocketTts: true, readyDelay: 300 });
+    await pocketPage.evaluate(installFakeLabWorkers, {
+      pocketTts: true,
+      readyDelay: 300,
+      ttsSegmentSeconds: 0.8,
+    });
     await pocketPage.evaluate(() => {
       window.__gaussianLab.configurePreviewTts(
         { engine: 'pocket', voice: 'clone:remote-clone' },
@@ -804,6 +935,60 @@ try {
       () => {
         const lab = window.__gaussianLab;
         const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'happy' &&
+          (live?.lastReply ?? '').includes('The **starlight** is ready.') &&
+          (expression?.mouthSmileLeft ?? 0) > 0.3 &&
+          (expression?.cheekSquintLeft ?? 0) > 0.2
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const pocketHappy = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return { live: lab.getLiveState(), expression: lab.getExpressionData() };
+    });
+    assert(
+      pocketHappy.live.emotion === 'happy' &&
+        pocketHappy.live.lastReply.includes('The **starlight** is ready.') &&
+        !pocketHappy.live.emotionHistory.includes('curious') &&
+        pocketHappy.expression.mouthSmileLeft > 0.3 &&
+        pocketHappy.expression.mouthSmileRight > 0.3 &&
+        pocketHappy.expression.cheekSquintLeft > 0.2,
+      `PocketTTS first-segment emotion sync mismatch: ${JSON.stringify(pocketHappy)}`,
+    );
+    await pocketPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'curious' &&
+          (expression?.browOuterUpLeft ?? 0) > 0.15 &&
+          (expression?.eyeWideRight ?? 0) > 0.1
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    const pocketCurious = await pocketPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return { live: lab.getLiveState(), expression: lab.getExpressionData() };
+    });
+    assert(
+      pocketCurious.live.emotion === 'curious' &&
+        pocketCurious.live.emotionHistory.includes('happy') &&
+        pocketCurious.expression.browOuterUpLeft > pocketCurious.expression.browOuterUpRight,
+      `PocketTTS second-segment emotion sync mismatch: ${JSON.stringify(pocketCurious)}`,
+    );
+    await pocketPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
         const stt = lab?.getSttState?.();
         const tts = lab?.getTtsState?.();
         return (
@@ -830,7 +1015,9 @@ try {
         pocketDone.fake.ttsSegments[0] === pocketExpected[0] &&
         pocketDone.fake.ttsSegments[1] === pocketExpected[1] &&
         pocketDone.tts.talking === false && pocketDone.stt.paused === false &&
-        pocketDone.live.phase === 'listening' && pocketDone.fake.ttsVoices.every((voice) => voice === 'safetensors'),
+        pocketDone.live.phase === 'listening' && pocketDone.fake.ttsVoices.every((voice) => voice === 'safetensors') &&
+        pocketDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
+          'happy,curious',
       `PocketTTS cloned stream completion mismatch: ${JSON.stringify({ pocketDone, pocketExpected })}`,
     );
     await pocketPage.click('#lab-live-btn');
@@ -1335,6 +1522,32 @@ try {
       !llmLoaded.unloadDisabled && /Unload/.test(llmLoaded.unloadTitle),
     `Live LLM loaded indicator mismatch: ${JSON.stringify(llmLoaded)}`,
   );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Emotion check');
+  });
+  await llmWebGpuPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) =>
+          message.role === 'assistant' && message.content.includes('Mock lfm3-1.7b: Emotion check'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const llmLargePrompt = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    systemPrompt: window.__fakeLabWorkers.llmSystemPrompts.at(-1) ?? '',
+  }));
+  assert(
+    llmLargePrompt.state.activeModelId === 'lfm3-1.7b' &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmLargePrompt.systemPrompt) &&
+      /Start every sentence with exactly one tag/.test(llmLargePrompt.systemPrompt) &&
+      llmLargePrompt.systemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+      ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+        llmLargePrompt.systemPrompt.includes(`[${tag}]`),
+      ),
+    `LFM3-1.7B should receive the emotion-tag instruction: ${JSON.stringify(llmLargePrompt)}`,
+  );
   await llmWebGpuPage.click('#lab-llm-unload-btn');
   await llmWebGpuPage.waitForFunction(
     () => {
@@ -1378,6 +1591,41 @@ try {
       !/is-(loading|ready|error)/.test(llmSwitched.className) && llmSwitched.selectDisabled === false &&
       llmSwitched.label.includes('LFM2.5-1.2B') && llmSwitched.label.includes('855 MB'),
     `Live LLM model selector switch mismatch: ${JSON.stringify(llmSwitched)}`,
+  );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.loadLlmModel();
+  });
+  await llmWebGpuPage.waitForFunction(
+    () => window.__gaussianLab?.getLlmState?.().activeModelId === 'lfm2.5-1.2b' &&
+      window.__gaussianLab?.getLlmState?.().loaded === true,
+    null,
+    { timeout: 5000 },
+  );
+  await llmWebGpuPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Emotion check');
+  });
+  await llmWebGpuPage.waitForFunction(
+    () =>
+      window.__gaussianLab?.getLlmState?.().messages.some(
+        (message) =>
+          message.role === 'assistant' && message.content.includes('Mock lfm2.5-1.2b: Emotion check'),
+      ),
+    null,
+    { timeout: 5000 },
+  );
+  const llmMediumPrompt = await llmWebGpuPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    systemPrompt: window.__fakeLabWorkers.llmSystemPrompts.at(-1) ?? '',
+  }));
+  assert(
+    llmMediumPrompt.state.activeModelId === 'lfm2.5-1.2b' &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmMediumPrompt.systemPrompt) &&
+      /Start every sentence with exactly one tag/.test(llmMediumPrompt.systemPrompt) &&
+      llmMediumPrompt.systemPrompt.includes('Every sentence must have a tag, including later sentences') &&
+      ['neutral', 'happy', 'sad', 'angry', 'surprised', 'curious', 'warm'].every((tag) =>
+        llmMediumPrompt.systemPrompt.includes(`[${tag}]`),
+      ),
+    `LFM2.5-1.2B should receive the emotion-tag instruction: ${JSON.stringify(llmMediumPrompt)}`,
   );
   await llmWebGpuPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row.png') });
   await llmWebGpuContext.close();
@@ -1441,14 +1689,19 @@ try {
     text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
     className: document.getElementById('lab-llm-download')?.className ?? '',
     bubbles: Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg')).map((el) => (el.querySelector('.lab-llm-body') ?? el).textContent ?? ''),
+    systemPrompts: [...window.__fakeLabWorkers.llmSystemPrompts],
   }));
   assert(
     llmFallbackLoaded.state.activeModelId === 'lfm2.5-350m' &&
       llmFallbackLoaded.state.backend === 'wasm' &&
       llmFallbackLoaded.text === 'Ready' && llmFallbackLoaded.className.includes('is-ready') &&
       llmFallbackLoaded.bubbles.length === 2 &&
-      llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback',
-    `No-WebGPU Live LLM fallback load/reply mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
+      llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback' &&
+      llmFallbackLoaded.systemPrompts.length === 1 &&
+      /on-device assistant inside Gaussian Avatar Live/.test(llmFallbackLoaded.systemPrompts[0]) &&
+      !/Start every sentence with exactly one tag/.test(llmFallbackLoaded.systemPrompts[0]) &&
+      !llmFallbackLoaded.systemPrompts[0].includes('[happy]'),
+    `No-WebGPU Live LLM fallback load/reply/system prompt mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
   );
   await llmWasmPage.evaluate(() => {
     void window.__gaussianLab.sendLlmMessage('Markdown');

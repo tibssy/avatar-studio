@@ -1,3 +1,5 @@
+import type { LlmEmotionTag } from './llm/emotionTags';
+
 /**
  * Browser client for the official MediaPipe Tasks Text-to-Speech task.
  *
@@ -37,12 +39,22 @@ export interface MediaPipeSpeakOptions {
   onProgress?: (progress: MediaPipeProgress) => void;
 }
 
+export interface TtsStreamPushOptions {
+  /** Emotion cue synchronized to the start of this text segment's audio. */
+  emotion?: LlmEmotionTag;
+}
+
 /** Incremental text input for a single spoken response (streamed LLM output). */
 export interface TtsStreamHandle {
-  push(text: string): void;
+  push(text: string, options?: TtsStreamPushOptions): void;
   end(): void;
   cancel(): void;
   readonly done: Promise<void>;
+}
+
+interface StreamQueueItem {
+  text: string;
+  emotion?: LlmEmotionTag;
 }
 
 const MODEL_LABELS: Record<MediaPipeModel, string> = {
@@ -81,6 +93,7 @@ interface PlaybackSegment {
   envelope: Float32Array;
   envelopeStep: number;
   seed: number;
+  emotion?: LlmEmotionTag;
 }
 
 interface ChunkMetric {
@@ -199,7 +212,7 @@ export class MediaPipePlayer {
   private streamMode = false;
   private streamEndRequested = false;
   private streamBusy = false;
-  private streamQueue: string[] = [];
+  private streamQueue: StreamQueueItem[] = [];
   private streamResolve: (() => void) | null = null;
   private streamReject: ((error: Error) => void) | null = null;
 
@@ -368,7 +381,13 @@ export class MediaPipePlayer {
     this.speakMetrics = {};
   }
 
-  private handleChunk(chunk: MediaPipeTtsChunk, context: AudioContext, token: number, synthStart: number): void {
+  private handleChunk(
+    chunk: MediaPipeTtsChunk,
+    context: AudioContext,
+    token: number,
+    synthStart: number,
+    emotion?: LlmEmotionTag,
+  ): void {
     const samples = chunk?.samples;
     if (!samples || samples.length === 0) return;
     const sampleRate = chunk.sampleRateHz || 24000;
@@ -397,6 +416,7 @@ export class MediaPipePlayer {
       envelope,
       envelopeStep: step,
       seed: this.segments.length + 1,
+      ...(emotion ? { emotion } : {}),
     };
     this.segments.push(segment);
     this.sources.push(source);
@@ -531,11 +551,12 @@ export class MediaPipePlayer {
     };
     const pump = async (): Promise<void> => {
       if (token !== this.generation || !this.streamMode || this.streamBusy) return;
-      const text = this.streamQueue.shift();
-      if (!text) {
+      const item = this.streamQueue.shift();
+      if (!item) {
         this.maybeFinishStream(token);
         return;
       }
+      const text = item.text;
       this.streamBusy = true;
       try {
         const context = this.ensureContext();
@@ -555,7 +576,7 @@ export class MediaPipePlayer {
           this.pendingGenerate.set(id, {
             onChunk: (chunk) => {
               if (token !== this.generation || !this.streamMode) return;
-              this.handleChunk(chunk, audioContext, token, synthStart);
+              this.handleChunk(chunk, audioContext, token, synthStart, item.emotion);
             },
             resolve,
             reject,
@@ -572,11 +593,11 @@ export class MediaPipePlayer {
       }
     };
     return {
-      push: (text: string) => {
+      push: (text: string, pushOptions: TtsStreamPushOptions = {}) => {
         if (token !== this.generation || !this.streamMode) return;
         const trimmed = text.trim();
         if (!trimmed) return;
-        this.streamQueue.push(trimmed);
+        this.streamQueue.push({ text: trimmed, emotion: pushOptions.emotion });
         void pump();
       },
       end: () => {
@@ -672,6 +693,14 @@ export class MediaPipePlayer {
     const local = time - segment.startAt;
     const frame = Math.min(segment.envelope.length - 1, Math.max(0, Math.floor(local / segment.envelopeStep)));
     return mouthFromEnvelope(segment.envelope[frame] ?? 0, local, segment.seed);
+  }
+
+  /** Emotion cue of the audio segment currently playing, synchronized to output latency. */
+  sampleEmotion(): LlmEmotionTag | null {
+    if (!this.active || !this.context) return null;
+    const latency = this.context.outputLatency || 0;
+    const time = this.context.currentTime - latency;
+    return this.segmentAt(time)?.emotion ?? null;
   }
 
   getDebugState(): Record<string, unknown> {

@@ -132,11 +132,14 @@ export function installFakeLabWorkers(options = {}) {
       this.llmRuns.set(id, run);
 
       if (/starlight|magic/i.test(lastUser)) {
-        run.finalText = `Mock ${this.modelId}. The **starlight** is ready.`;
-        emitDelta('Mock ');
-        schedule(() => emitDelta(`${this.modelId}. `), 20);
+        // Include valid + invented tags split across streamed deltas so the
+        // Live chat/TTS path is tested against tag leakage as well.
+        run.finalText = `[happy] Mock ${this.modelId}. [curious] The **starlight** is ready. [surprising]`;
+        emitDelta('[ha');
+        schedule(() => emitDelta('ppy] Mock '), 20);
+        schedule(() => emitDelta(`${this.modelId}. [cur`), 40);
         schedule(() => {
-          emitDelta('The **starlight** is ready.');
+          emitDelta('ious] The **starlight** is ready. [surprising]');
           run.finish();
         }, liveReplyDelay);
         return;
