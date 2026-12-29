@@ -44,9 +44,6 @@ jobs:
           PAGES_BASE: ${{ steps.pages.outputs.base_path }}/
           VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
           VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
-          VITE_POCKET_WEBGPU_MODEL_BASE: ${{ vars.VITE_POCKET_WEBGPU_MODEL_BASE }}
-          VITE_POCKET_CPU_MODEL_BASE: ${{ vars.VITE_POCKET_CPU_MODEL_BASE }}
-          VITE_TINYASR_MODEL_BASE: ${{ vars.VITE_TINYASR_MODEL_BASE }}
         run: pnpm build
 
       - name: Stage Pages artifact

@@ -35,6 +35,7 @@ import {
   type PocketWebGpuVoice,
 } from './lib/pocketWebgpuTts';
 import type { TtsMouthShape, TtsStreamHandle } from './lib/ttsPlayback';
+import { resolvePocketBase, tinyAsrModelBase } from './lib/pocket/modelConfig';
 import {
   CLONED_VOICE_PREFIX,
   defaultVoiceFor,
@@ -555,12 +556,7 @@ const MEDIAPIPE_DELEGATE_RAW = (
 const MEDIAPIPE_DELEGATE: FaceDelegatePreference =
   MEDIAPIPE_DELEGATE_RAW === 'gpu' ? 'GPU' : MEDIAPIPE_DELEGATE_RAW === 'cpu' ? 'CPU' : 'auto';
 const TINYASR_WASM_BASE = new URL(`${import.meta.env.BASE_URL}tinyasr/`, window.location.href).href;
-const TINYASR_MODEL_BASE_RAW =
-  (import.meta.env.VITE_TINYASR_MODEL_BASE as string | undefined)?.trim() ||
-  '/__local-models/tinyasr/';
-const TINYASR_MODEL_BASE = /^https?:\/\//i.test(TINYASR_MODEL_BASE_RAW)
-  ? TINYASR_MODEL_BASE_RAW
-  : new URL(TINYASR_MODEL_BASE_RAW, window.location.href).href;
+const TINYASR_MODEL_BASE = resolvePocketBase(tinyAsrModelBase(), window.location.href);
 const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest => {
   const normalized = (value ?? '').trim().toLowerCase();
   return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';

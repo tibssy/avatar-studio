@@ -1,6 +1,6 @@
--- Public TTS model/storage bucket for deployed Pages builds.
--- Model files larger than the 50 MB bucket/object limit are stored as
--- `<file>.partNNN` chunks plus a `<file>.parts.json` manifest.
+-- Public TTS storage bucket for hosted PocketTTS voice states.
+-- STT/TTS model weights are now downloaded from Hugging Face; legacy model
+-- files can still be chunked as `<file>.partNNN` + `<file>.parts.json`.
 -- Run after 0010_avatar_job_morph_modes.sql.
 
 insert into storage.buckets (id, name, public, file_size_limit, allowed_mime_types)

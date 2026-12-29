@@ -15,6 +15,7 @@ import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import { PocketTokenizer, preparePocketChunks, type PocketTokenizerData } from './tokenizer';
 import { parseSafetensorsHeader } from './safetensors';
 import { pocketVoiceUrl, pocketWebGpuModelBase, resolvePocketBase } from './modelConfig';
+import { bytesToArrayBuffer, fetchModelBytes, ModelFetchError } from '../modelCache';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 const MODEL_BASE = resolvePocketBase(pocketWebGpuModelBase(), scope.location.href);
@@ -98,50 +99,19 @@ let loading: Promise<void> | null = null;
 let backend: 'webgpu' | 'wasm' = 'wasm';
 let loadMetrics: Record<string, number> = {};
 
-async function readStreamBytes(
-  res: Response,
-  total: number,
-  onProgress: (loaded: number, total: number) => void,
-): Promise<Uint8Array> {
-  if (!res.body) {
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    onProgress(bytes.byteLength, total);
-    return bytes;
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  let lastAt = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    received += value.length;
-    const now = performance.now();
-    if (now - lastAt > 80) {
-      lastAt = now;
-      onProgress(received, total);
-    }
-  }
-  onProgress(received, total);
-  const out = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 async function fetchChunkedModel(
   path: string,
   fallbackBytes: number,
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array | null> {
-  const manifestUrl = new URL(`${MODEL_BASE}${path}.parts.json?v=1`, scope.location.href).href;
-  const manifestRes = await fetch(manifestUrl);
-  if (!manifestRes.ok) return null;
-  const manifest = (await manifestRes.json()) as { bytes?: number; parts?: string[] };
+  const manifestUrl = new URL(`${path}.parts.json?v=1`, MODEL_BASE).href;
+  let manifest: { bytes?: number; parts?: string[] };
+  try {
+    const bytes = await fetchModelBytes(manifestUrl, { cache: false });
+    manifest = JSON.parse(new TextDecoder().decode(bytes)) as { bytes?: number; parts?: string[] };
+  } catch {
+    return null;
+  }
   const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
   if (parts.length === 0) throw new Error(`Empty model parts manifest: ${path}`);
   const total = Number(manifest.bytes) || fallbackBytes;
@@ -149,13 +119,14 @@ async function fetchChunkedModel(
   const chunks: Uint8Array[] = [];
   let received = 0;
   for (const part of parts) {
-    const partRes = await fetch(new URL(MODEL_BASE + part, scope.location.href).href);
-    if (!partRes.ok) throw new Error(`Failed to fetch ${part}: HTTP ${partRes.status}`);
-    const bytes = new Uint8Array(await partRes.arrayBuffer());
+    const partUrl = new URL(part, MODEL_BASE).href;
+    const bytes = await fetchModelBytes(partUrl, {
+      onProgress: (loadedPart) => onProgress(received + loadedPart, total),
+    });
     chunks.push(bytes);
     received += bytes.length;
-    onProgress(received, total);
   }
+  onProgress(received, total);
   const out = new Uint8Array(received);
   let offset = 0;
   for (const chunk of chunks) {
@@ -169,21 +140,22 @@ async function fetchWithProgress(
   file: (typeof SERVER_FILES)[number],
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array> {
-  const url = new URL(MODEL_BASE + file.path, scope.location.href).href;
-  const res = await fetch(url);
-  if (!res.ok) {
-    try {
-      const chunked = await fetchChunkedModel(file.path, file.bytes, onProgress);
-      if (chunked) return chunked;
-    } catch (error) {
-      throw new Error(
-        `Failed to fetch ${file.path}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+  const url = new URL(file.path, MODEL_BASE).href;
+  try {
+    return await fetchModelBytes(url, { fallbackBytes: file.bytes, onProgress });
+  } catch (error) {
+    if (error instanceof ModelFetchError) {
+      try {
+        const chunked = await fetchChunkedModel(file.path, file.bytes, onProgress);
+        if (chunked) return chunked;
+      } catch (fallbackError) {
+        throw new Error(
+          `Failed to fetch ${file.path}: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+        );
+      }
     }
-    throw new Error(`Failed to fetch ${file.path}: HTTP ${res.status}`);
+    throw new Error(`Failed to fetch ${file.path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const total = Number(res.headers.get('content-length') || file.bytes);
-  return readStreamBytes(res, total, onProgress);
 }
 
 async function hardwareWebGpuAvailable(): Promise<boolean> {
@@ -458,9 +430,7 @@ async function loadSafetensorsVoiceCaches(
   url: string,
   cfg: PocketConfig,
 ): Promise<Record<string, ort.Tensor>> {
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`Failed to fetch cloned voice: HTTP ${res.status}`);
-  const buffer = await res.arrayBuffer();
+  const buffer = bytesToArrayBuffer(await fetchModelBytes(url));
   const { dataOffset, entries } = parseSafetensorsHeader(buffer);
   const heads = cfg.num_heads;
   const dim = cfg.head_dim;

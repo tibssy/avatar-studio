@@ -448,6 +448,19 @@ try {
       sttModelServer.requests.includes('en-ru-uk.tzf.gz'),
       `TinyASR model asset was not fetched: ${JSON.stringify(sttModelServer.requests)}`,
     );
+    const cachedStt = await page.evaluate(async () => {
+      if (typeof caches === 'undefined') return { available: false, urls: [] };
+      const cache = await caches.open('avatar-studio-models-v1');
+      const urls = (await cache.keys()).map((request) => request.url);
+      return { available: true, urls };
+    });
+    assert(
+      cachedStt.available &&
+        ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz'].every((name) =>
+          cachedStt.urls.some((url) => url.endsWith(`/${name}`)),
+        ),
+      `TinyASR model assets were not cached in Cache Storage: ${JSON.stringify(cachedStt.urls)}`,
+    );
     await page.screenshot({ path: join(artifactsDir, 'lab-live-stt.png') });
     await page.click('#lab-live-btn');
     await page.waitForFunction(

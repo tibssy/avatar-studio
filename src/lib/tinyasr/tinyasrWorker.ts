@@ -12,6 +12,7 @@
  * when the detected language/model changes.
  */
 import type { TinyAsrEvent, TinyAsrProgressMessage, TinyAsrTopLanguage } from './protocol';
+import { fetchModelBytes, ModelFetchError } from '../modelCache';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
 
@@ -98,39 +99,6 @@ function dealloc(ptr: number, length: number): void {
   x?.tinyasr_dealloc(ptr, length);
 }
 
-async function readResponse(response: Response, phase: TinyAsrProgressMessage['phase']): Promise<Uint8Array> {
-  if (!response.ok) throw new Error(`${phase} download failed: HTTP ${response.status}`);
-  const total = Number(response.headers.get('content-length') || 0);
-  if (!response.body) {
-    const raw = new Uint8Array(await response.arrayBuffer());
-    progress(phase, raw.length, total || raw.length);
-    return decompress(raw);
-  }
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  let lastProgress = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    received += value.length;
-    const now = performance.now();
-    if (now - lastProgress > 100) {
-      lastProgress = now;
-      progress(phase, received, total || undefined);
-    }
-  }
-  progress(phase, received, total || received);
-  const raw = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    raw.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return decompress(raw);
-}
-
 async function decompress(bytes: Uint8Array): Promise<Uint8Array> {
   if (bytes.length < 2 || bytes[0] !== 0x1f || bytes[1] !== 0x8b) return bytes;
   if (typeof DecompressionStream === 'undefined') {
@@ -141,21 +109,24 @@ async function decompress(bytes: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
-async function fetchResponse(url: string, phase: TinyAsrProgressMessage['phase']): Promise<Response> {
-  try {
-    return await fetch(url);
-  } catch (error) {
-    throw new Error(`${phase} download failed: ${error instanceof Error ? error.message : String(error)}`);
-  }
-}
-
-/** Fetches `<name>.gz`, falling back to `<name>` when the plain file exists. */
 async function fetchAsset(name: string, phase: TinyAsrProgressMessage['phase']): Promise<Uint8Array> {
-  const gz = await fetchResponse(new URL(`${name}.gz`, modelBase).href, phase);
-  if (gz.ok) return readResponse(gz, phase);
-  const plain = await fetchResponse(new URL(name, modelBase).href, phase);
-  if (!plain.ok) throw new Error(`${phase} download failed: HTTP ${plain.status}`);
-  return readResponse(plain, phase);
+  const urls = [new URL(`${name}.gz`, modelBase).href, new URL(name, modelBase).href];
+  let lastError: unknown = null;
+  for (const url of urls) {
+    try {
+      const bytes = await fetchModelBytes(url, {
+        onProgress: (loaded, total) => progress(phase, loaded, total),
+      });
+      return decompress(bytes);
+    } catch (error) {
+      lastError = error;
+      if (error instanceof ModelFetchError) continue;
+      throw new Error(`${phase} download failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  throw new Error(
+    `${phase} download failed: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+  );
 }
 
 async function loadWasm(wasmBase: string): Promise<Uint8Array> {

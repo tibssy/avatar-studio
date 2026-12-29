@@ -13,6 +13,8 @@ source, build steps, model checksums and written source offer.
 
 The speech/LID/VAD assets (`en-ru-uk.tzf.gz`, `hu-fi-et.tzf.gz`,
 `tinylid.bin.gz`, `silero_vad.onnx.gz`, `tinypar.tpar.gz`) are not committed
-here. They are hosted in the public `tts-models` Supabase bucket under
-`tinyasr/` and loaded on demand through `VITE_TINYASR_MODEL_BASE` (or
-`/__local-models/tinyasr/` during local dev).
+here. Production builds fetch them on demand from the pinned Hugging Face
+revision of `TelegramMessenger/TinyASR` (`models/`) and cache them in the
+browser Cache API (`avatar-studio-models-v1`). Local dev serves
+`/__local-models/tinyasr/`, and `VITE_TINYASR_MODEL_BASE` remains an optional
+self-hosted override.

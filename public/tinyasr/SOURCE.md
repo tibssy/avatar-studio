@@ -31,10 +31,15 @@ cd web
 Only the two single-threaded builds are shipped by this project. The upstream
 `tinyasr-mt*.wasm` multi-threaded builds are not used.
 
-## Runtime model files (Supabase `tts-models/tinyasr/`)
+## Runtime model files (Hugging Face `TelegramMessenger/TinyASR`)
 
 The Live feature fetches these unmodified upstream model files at runtime from
-the public bucket (`https://bipibmfdrwivyoghoknd.supabase.co/storage/v1/object/public/tts-models/tinyasr/`):
+Hugging Face `TelegramMessenger/TinyASR` at revision
+`0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239` under `models/`
+(`https://huggingface.co/TelegramMessenger/TinyASR/resolve/0b8ad96c026b90e3d47e20fa2b3d7b0c87a68239/models/`),
+caching them in the browser Cache API (`avatar-studio-models-v1`).
+The Hugging Face model-card metadata declares Apache-2.0 for the repository;
+the upstream TinyASR source/WASM license is GPL-3.0-or-later (see above).
 
 | File | Upstream path in the same commit | SHA-256 | License |
 | --- | --- | --- | --- |
