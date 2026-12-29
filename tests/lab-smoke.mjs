@@ -687,7 +687,20 @@ try {
       readyDelay: 300,
       ttsSegmentSeconds: 0.8,
     });
+    await ttsPage.selectOption('#lab-llm-model', 'lfm2.5-1.2b');
     await ttsPage.click('#lab-live-btn');
+    await ttsPage.waitForFunction(
+      () => {
+        const fake = window.__fakeLabWorkers;
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(
+          fake && fake.ttsLoads >= 1 && fake.llmPrompts.length === 0 &&
+            live?.phase === 'listening',
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
     await ttsPage.waitForFunction(
       () => {
         const tts = window.__gaussianLab?.getTtsState?.();
@@ -841,6 +854,8 @@ try {
         liveTtsDone.live.lastReply === `Mock ${liveTtsDone.llm.activeModelId}. The **starlight** is ready.` &&
         liveTtsDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
           'happy,curious' &&
+        liveTtsDone.llm.activeModelId === 'lfm2.5-1.2b' &&
+        liveTtsDone.fake.llmInits[0] === 'lfm2.5-1.2b' &&
         (liveTtsDone.status === 'Listening…' || liveTtsDone.status === 'Speech detected'),
       `Streaming TTS completion/resume mismatch: ${JSON.stringify(liveTtsDone)}`,
     );
@@ -904,6 +919,18 @@ try {
       );
     });
     await pocketPage.click('#lab-live-btn');
+    await pocketPage.waitForFunction(
+      () => {
+        const fake = window.__fakeLabWorkers;
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(
+          fake && fake.ttsLoads >= 1 && fake.llmPrompts.length === 0 &&
+            live?.phase === 'listening',
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
     await pocketPage.waitForFunction(
       () => {
         const tts = window.__gaussianLab?.getTtsState?.();
@@ -1439,11 +1466,12 @@ try {
   );
   assert(
     !llmLayout.idleButtonExists && llmLayout.copyEmotionLabel === 'Copy face' &&
-      llmLayout.mainButtons.join(',') === 'Copy face,Smile,Talk,Blink,Recenter face,Reset view' &&
+      llmLayout.mainButtons.join(',') ===
+        'Copy face,Smile,Sad,Angry,Surprised,Curious,Warm,Talk,Blink,Recenter face,Reset view' &&
       !llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Live') &&
       llmLayout.liveButtons.join(',') === 'Track face,Live,Unload model' &&
       llmLayout.trackInLiveRow && llmLayout.unloadInRow && llmLayout.unloadDisabled &&
-      llmLayout.mainIconButtons.length === 6 &&
+      llmLayout.mainIconButtons.length === 11 &&
       llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
     `Grouped icon buttons mismatch: ${JSON.stringify(llmLayout)}`,
   );
@@ -1677,10 +1705,15 @@ try {
     void window.__gaussianLab.sendLlmMessage('Fallback');
   });
   await llmWasmPage.waitForFunction(
-    () =>
-      window.__gaussianLab?.getLlmState?.().messages.some(
-        (message) => message.role === 'assistant' && message.content.includes('Mock lfm2.5-350m: Fallback'),
-      ),
+    () => {
+      const bubbles = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-assistant'));
+      const lastText = (bubbles[bubbles.length - 1]?.querySelector('.lab-llm-body') ?? bubbles[bubbles.length - 1])?.textContent ?? '';
+      return (
+        window.__gaussianLab?.getLlmState?.().messages.some(
+          (message) => message.role === 'assistant' && message.content.includes('Mock lfm2.5-350m: Fallback'),
+        ) && lastText.includes('Mock lfm2.5-350m: Fallback')
+      );
+    },
     null,
     { timeout: 5000 },
   );
@@ -1707,10 +1740,15 @@ try {
     void window.__gaussianLab.sendLlmMessage('Markdown');
   });
   await llmWasmPage.waitForFunction(
-    () =>
-      window.__gaussianLab?.getLlmState?.().messages.some(
-        (message) => message.role === 'assistant' && message.content.includes('## Formatting'),
-      ),
+    () => {
+      const bubbles = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-assistant'));
+      const last = bubbles[bubbles.length - 1];
+      return (
+        window.__gaussianLab?.getLlmState?.().messages.some(
+          (message) => message.role === 'assistant' && message.content.includes('## Formatting'),
+        ) && last?.querySelector('.lab-llm-body h2')?.textContent === 'Formatting'
+      );
+    },
     null,
     { timeout: 5000 },
   );
@@ -1742,10 +1780,10 @@ try {
   await llmWasmContext.close();
   console.log('[lab-smoke] local LLM Live row selector/download indicator/left chat log work with mocked WebGPU and WASM fallback workers.');
 
-  // 2. Smile button drives real ARKit smile blendshapes.
+  // 2. Smile button drives the happy ARKit preset and auto-clears.
   await page.click('#lab-smile-btn');
   await page.waitForFunction(
-    () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 0) > 0.95,
+    () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 0) > 0.6,
     null,
     { timeout: 10000 },
   );
@@ -1759,6 +1797,57 @@ try {
     null,
     { timeout: 9000 },
   );
+
+  // 2b. Additional manual emotion test buttons drive their ARKit presets.
+  const manualEmotionTests = [
+    { id: 'lab-sad-btn', channel: 'mouthFrownLeft', min: 0.28 },
+    { id: 'lab-angry-btn', channel: 'browDownLeft', min: 0.4 },
+    { id: 'lab-surprised-btn', channel: 'eyeWideLeft', min: 0.35 },
+    { id: 'lab-curious-btn', channel: 'browOuterUpLeft', min: 0.22 },
+    { id: 'lab-warm-btn', channel: 'mouthSmileLeft', min: 0.25 },
+  ];
+  for (const test of manualEmotionTests) {
+    await page.click(`#${test.id}`);
+    await page.waitForFunction(
+      ({ id, channel, min }) => {
+        const lab = window.__gaussianLab;
+        const data = lab?.getExpressionData?.() ?? {};
+        return (
+          document.getElementById(id)?.getAttribute('aria-pressed') === 'true' &&
+          (data[channel] ?? 0) > min
+        );
+      },
+      test,
+      { timeout: 6000 },
+    );
+    await page.click(`#${test.id}`);
+    await page.waitForFunction(
+      ({ id, channel }) => {
+        const lab = window.__gaussianLab;
+        const data = lab?.getExpressionData?.() ?? {};
+        return (
+          document.getElementById(id)?.getAttribute('aria-pressed') === 'false' &&
+          (data[channel] ?? 1) < 0.12
+        );
+      },
+      test,
+      { timeout: 6000 },
+    );
+  }
+  await page.click('#lab-curious-btn');
+  await page.waitForFunction(
+    () => {
+      const weights = window.__gaussianLab?.getExpressionData?.() ?? {};
+      return (
+        document.getElementById('lab-curious-btn')?.getAttribute('aria-pressed') === 'true' &&
+        (weights.browOuterUpLeft ?? 0) > 0.2 &&
+        (weights.browOuterUpLeft ?? 0) > (weights.browOuterUpRight ?? 0) + 0.05
+      );
+    },
+    null,
+    { timeout: 6000 },
+  );
+  await page.click('#lab-curious-btn');
 
   // 3. Talk button drives jaw/mouth blendshapes and switches the rig to Responding.
   await page.click('#lab-talk-btn');
@@ -2041,7 +2130,7 @@ try {
     // Manual expressions still work while the camera follows the face.
     await page.click('#lab-smile-btn');
     await page.waitForFunction(
-      () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 0) > 0.9,
+      () => (window.__gaussianLab?.getExpressionData().mouthSmileLeft ?? 0) > 0.6,
       null,
       { timeout: 10000 },
     );

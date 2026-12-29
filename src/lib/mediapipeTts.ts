@@ -373,6 +373,11 @@ export class MediaPipePlayer {
     }
   }
 
+  /** Start downloading/loading the TTS model without starting playback. */
+  preload(options: MediaPipeSpeakOptions = {}): Promise<void> {
+    return this.ensureLoaded(options.delegate ?? this.requestedDelegate, options.onProgress);
+  }
+
   private resetDebug(voice: string): void {
     this.lastAudioParts = [];
     this.lastAudioCombined = null;
