@@ -1,14 +1,14 @@
 /**
  * Shared TTS catalog for Avatar Live and Avatar Studio.
  *
- * Engines are the MediaPipe TTS task models. PocketTTS also supports external
- * cloned voice-state `.safetensors` files; those voices are addressed as
- * `clone:<pocket-voice-id>` and played through the ONNX WebGPU Pocket runner.
+ * PocketTTS runs through the ONNX WebGPU Pocket runner with the built-in Alba
+ * voice plus external cloned voice-state `.safetensors` files addressed as
+ * `clone:<pocket-voice-id>`.
  */
 
-export type TtsEngineId = 'off' | 'pocket' | 'phonon' | 'kokoro';
+export type TtsEngineId = 'off' | 'pocket';
 
-export type MediaPipeTtsModelId = Exclude<TtsEngineId, 'off'>;
+export type PocketTtsModelId = Exclude<TtsEngineId, 'off'>;
 
 export interface AvatarTtsConfig {
   engine: TtsEngineId;
@@ -33,30 +33,16 @@ export const TTS_ENGINES: Array<{
   label: string;
   description: string;
 }> = [
-  { id: 'pocket', label: 'PocketTTS-100M', description: 'MediaPipe CPU · English · built-in + cloned voices' },
-  { id: 'phonon', label: 'Phonon-31M', description: 'MediaPipe CPU · English · 5 voices' },
-  { id: 'kokoro', label: 'Kokoro-82M', description: 'MediaPipe · 9 languages · 54 voices' },
+  { id: 'pocket', label: 'PocketTTS-100M', description: 'WebGPU · English · Alba + cloned voices' },
   { id: 'off', label: 'Off (procedural Talk)', description: 'Silent procedural mouth motion' },
 ];
 
-export const BUILTIN_VOICES: Record<MediaPipeTtsModelId, string[]> = {
-  pocket: ['alba', 'marius', 'javert', 'jean', 'fantine', 'cosette', 'eponine', 'azelma'],
-  phonon: ['freya', 'claire', 'lukas', 'sofia', 'lucas'],
-  kokoro: [
-    'af_alloy', 'af_aoede', 'af_bella', 'af_heart', 'af_jessica', 'af_kore', 'af_nicole', 'af_nova',
-    'af_river', 'af_sarah', 'af_sky', 'am_adam', 'am_echo', 'am_eric', 'am_fenrir', 'am_liam',
-    'am_michael', 'am_onyx', 'am_puck', 'am_santa', 'bf_alice', 'bf_emma', 'bf_isabella', 'bf_lily',
-    'bm_daniel', 'bm_fable', 'bm_george', 'bm_lewis', 'ef_dora', 'em_alex', 'em_santa', 'ff_siwis',
-    'hf_alpha', 'hf_beta', 'hm_omega', 'hm_psi', 'if_sara', 'im_nicola', 'jf_alpha', 'jf_gongitsune',
-    'jf_nezumi', 'jf_tebukuro', 'jm_kumo', 'pf_dora', 'pm_alex', 'pm_santa', 'zf_xiaobei',
-    'zf_xiaoni', 'zf_xiaoxiao', 'zf_xiaoyi', 'zm_yunjian', 'zm_yunxi', 'zm_yunxia', 'zm_yunyang',
-  ],
+export const BUILTIN_VOICES: Record<PocketTtsModelId, string[]> = {
+  pocket: ['alba'],
 };
 
-export const DEFAULT_VOICES: Record<MediaPipeTtsModelId, string> = {
+export const DEFAULT_VOICES: Record<PocketTtsModelId, string> = {
   pocket: 'alba',
-  phonon: 'freya',
-  kokoro: 'am_michael',
 };
 
 const MODEL_ALIASES: Record<string, TtsEngineId> = {
@@ -66,11 +52,12 @@ const MODEL_ALIASES: Record<string, TtsEngineId> = {
   pockettts: 'pocket',
   'pocket-tts': 'pocket',
   'pocket-tts-100m': 'pocket',
-  phonon: 'phonon',
-  'phonon-31m': 'phonon',
-  kokoro: 'kokoro',
-  'kokoro-82m': 'kokoro',
-  '1': 'kokoro',
+  // Legacy MediaPipe TTS avatar rows/URLs fall back to the Pocket WebGPU path.
+  phonon: 'pocket',
+  'phonon-31m': 'pocket',
+  kokoro: 'pocket',
+  'kokoro-82m': 'pocket',
+  '1': 'pocket',
 };
 
 export function parseTtsEngine(value: string | null | undefined): TtsEngineId | null {

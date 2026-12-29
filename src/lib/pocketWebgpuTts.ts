@@ -10,8 +10,8 @@ import {
   buildEnvelope,
   EMPTY_MOUTH,
   mouthFromEnvelope,
-} from './mediapipeTts';
-import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './mediapipeTts';
+} from './ttsPlayback';
+import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './ttsPlayback';
 import type { LlmEmotionTag } from './llm/emotionTags';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';

@@ -29,6 +29,7 @@ research terms, or third-party components, which remain under the licenses below
 | `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
 | `@huggingface/transformers` 4.3.2 | Browser inference runtime for Live's local LLM replies (loaded in a module Worker) | Apache-2.0 | https://github.com/huggingface/transformers.js |
 | `onnxruntime-web` 1.31.0-dev (via Transformers.js; 1.30.0 direct) + `public/llm/ort-wasm-simd-threaded.asyncify.{wasm,mjs}` (build-generated, gitignored) | ONNX inference runtime for local LLMs and PocketTTS | MIT | https://github.com/microsoft/onnxruntime |
+| `tts-models/pocket-tts-webgpu/*` (`danyalmalik/Pocket-TTS-ONNX-WebGPU`: 4-bit ONNX export, tokenizer/config, built-in `voice_alba.bin`) | PocketTTS-100M local voice for Talk/Live (built-in **Alba** + user-uploaded cloned `.safetensors` voices), fetched on demand from the public Supabase `tts-models` bucket (not committed or redistributed by this repo) | **CC-BY-4.0** (Kyutai PocketTTS / `danyalmalik/Pocket-TTS-ONNX-WebGPU`; attribution required) | https://huggingface.co/danyalmalik/Pocket-TTS-ONNX-WebGPU · https://huggingface.co/kyutai/pocket-tts |
 | Hugging Face `LiquidAI/LFM3-1.7B-ONNX`, `LiquidAI/LFM2.5-1.2B-Instruct-ONNX`, `LiquidAI/LFM2.5-350M-ONNX` | Local LLM models for Live voice replies (LFM3-1.7B primary; LFM2.5-1.2B / LFM2.5-350M fallbacks), fetched on demand from Hugging Face and cached in the browser; not committed or proxied by this site | **LFM Open License v1.0** (free under $10M annual revenue; commercial licence required above; weights not covered by project GPL) | https://huggingface.co/LiquidAI/LFM3-1.7B-ONNX · https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX · https://huggingface.co/LiquidAI/LFM2.5-350M-ONNX |
 
 ## Development-only tools (not part of the deployed site)
@@ -57,6 +58,14 @@ fixtures are not loaded by the deployed application.
   commercial license. If you redistribute the weights, include the LFM license and attribution.
   These models are downloaded from Hugging Face at runtime and are not bundled in this repository;
   they are not covered by the project's GPL-3.0-or-later license.
+
+- **PocketTTS (Talk/Live TTS).** Local speech synthesis uses the 4-bit ONNX WebGPU export
+  `danyalmalik/Pocket-TTS-ONNX-WebGPU` derived from Kyutai's PocketTTS-100M. The model files
+  (including the built-in Alba voice embedding) are fetched on demand from the public
+  `tts-models` bucket and are not committed to this repository; they are licensed under
+  **CC-BY-4.0** and require attribution to Kyutai and the ONNX export author. Cloned voices are
+  user-uploaded `.safetensors` files and are not distributed with this project. The legacy
+  MediaPipe TTS runtimes/models (Pocket/Phonon/Kokoro) are no longer included.
 
 - **Non-commercial research demo.** LAM-20K weights are CC BY-NC 4.0 per the repository's
   `LICENSE_WEIGHT` (the Hugging Face model-card metadata lists CC BY 4.0; treat as non-commercial

@@ -486,29 +486,22 @@ function renderTtsVoiceOptions(): void {
     return;
   }
   ttsVoiceSelect.disabled = false;
-  const builtin = BUILTIN_VOICES[ttsEngine].map(
+  const builtin = BUILTIN_VOICES.pocket.map(
     (voice) => `<option value="${voice}" ${voice === ttsVoice ? 'selected' : ''}>${voice}</option>`,
   );
-  let html = '';
-  if (ttsEngine === 'pocket') {
-    html += `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
-    if (pocketVoices.length > 0) {
-      html += `<optgroup label="Cloned voices">${pocketVoices
-        .map((voice) => {
-          const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
-          return `<option value="${value}" ${value === ttsVoice ? 'selected' : ''}>${voice.label} (cloned)</option>`;
-        })
-        .join('')}</optgroup>`;
-    }
-  } else {
-    html = builtin.join('');
+  let html = `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
+  if (pocketVoices.length > 0) {
+    html += `<optgroup label="Cloned voices">${pocketVoices
+      .map((voice) => {
+        const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
+        return `<option value="${value}" ${value === ttsVoice ? 'selected' : ''}>${voice.label} (cloned)</option>`;
+      })
+      .join('')}</optgroup>`;
   }
   const known =
-    ttsEngine === 'pocket'
-      ? BUILTIN_VOICES.pocket.includes(ttsVoice) ||
-        (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
-          pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice))
-      : BUILTIN_VOICES[ttsEngine].includes(ttsVoice);
+    BUILTIN_VOICES.pocket.includes(ttsVoice) ||
+    (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
+      pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice));
   if (!known && ttsVoice) {
     html += `<option value="${ttsVoice}" selected>${ttsVoice} (missing)</option>`;
   }
@@ -755,9 +748,7 @@ async function testSelectedVoice(): Promise<void> {
     if (!result.ok) {
       setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
     } else {
-      const backend = result.backend
-        ? String(result.backend).replace(/^mediapipe-/, '').replace(/^pocket-tts-webgpu$/, 'webgpu').toUpperCase()
-        : '';
+      const backend = result.backend ? String(result.backend).toUpperCase() : '';
       setMessage(
         `Playing test voice · ${result.model || engineLabel(ttsEngine)} · ${result.voiceLabel || selectedVoiceLabel()}${backend ? ` · ${backend}` : ''}`,
       );

@@ -210,7 +210,7 @@ try {
               talkText: 'Remote hello from the avatar.',
               llmSystemPrompt: 'You are a helpful starlit guide.',
             },
-            tts: { engine: 'phonon', voice: 'claire' },
+            tts: { engine: 'pocket', voice: 'alba' },
           },
         ],
         pocketVoices: [
@@ -315,7 +315,7 @@ try {
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
   assert(
-    info.tts?.configuredEngine === 'phonon' && info.tts?.voice === 'claire' && info.tts?.ttsSource === 'avatar',
+    info.tts?.configuredEngine === 'pocket' && info.tts?.voice === 'alba' && info.tts?.ttsSource === 'avatar',
     `Per-avatar TTS config from manifest was not applied: ${JSON.stringify(info.tts)}`,
   );
   assert(
@@ -407,7 +407,7 @@ try {
     'Pages Live icon button label mismatch.',
   );
   if (sttModelServer) {
-    await page.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
+    await page.evaluate(installFakeLabWorkers, { pocketTts: true, readyDelay: 300 });
     await page.click('#lab-live-btn');
     await page.waitForFunction(
       () => {
@@ -1097,6 +1097,7 @@ try {
     const test = document.getElementById('sc-tts-test');
     return {
       engine: engine?.value ?? '',
+      engineOptions: Array.from(engine?.options ?? []).map((option) => option.value),
       voice: voice?.value ?? '',
       options: Array.from(voice?.options ?? []).map((option) => option.value),
       testDisabled: test?.disabled ?? true,
@@ -1105,6 +1106,7 @@ try {
   });
   assert(
     sceneTtsState.engine === 'pocket' &&
+      sceneTtsState.engineOptions.join(',') === 'pocket,off' &&
       sceneTtsState.voice === 'alba' &&
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.testDisabled === false &&
@@ -1124,13 +1126,27 @@ try {
     `Editor default RPC missing: ${JSON.stringify(defaultCalls)}`,
   );
   assert(await scenePage.locator('#sc-set-default').isDisabled(), 'Default button should disable after the avatar becomes default.');
-  await scenePage.selectOption('#sc-tts-engine', 'phonon');
-  const phononOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
+  await scenePage.selectOption('#sc-tts-engine', 'off');
+  const offTtsState = await scenePage.evaluate(() => ({
+    engine: document.getElementById('sc-tts-engine')?.value ?? '',
+    voice: document.getElementById('sc-tts-voice')?.value ?? '',
+    voiceDisabled: document.getElementById('sc-tts-voice')?.disabled ?? false,
+    voiceOptions: Array.from(document.getElementById('sc-tts-voice')?.options ?? []).map((option) => option.value),
+    testDisabled: document.getElementById('sc-tts-test')?.disabled ?? false,
+  }));
+  assert(
+    offTtsState.engine === 'off' && offTtsState.voice === '' &&
+      offTtsState.voiceDisabled && offTtsState.voiceOptions.join(',') === '' &&
+      offTtsState.testDisabled,
+    `Disabling TTS in the scene editor did not clear the voice controls: ${JSON.stringify(offTtsState)}`,
+  );
+  await scenePage.selectOption('#sc-tts-engine', 'pocket');
+  const pocketOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
     (options) => options.map((option) => option.value),
   );
   assert(
-    phononOptions.includes('lukas') && !phononOptions.includes('clone:cloned-test'),
-    `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
+    pocketOptions.includes('alba') && pocketOptions.includes('clone:cloned-test'),
+    `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(pocketOptions)}`,
   );
   await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
   await scenePage.fill('#sc-system-prompt', '  Act like a cheerful pirate captain.  ');
