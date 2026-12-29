@@ -14,12 +14,10 @@ import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url
 import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import { PocketTokenizer, preparePocketChunks, type PocketTokenizerData } from './tokenizer';
 import { parseSafetensorsHeader } from './safetensors';
+import { pocketVoiceUrl, pocketWebGpuModelBase, resolvePocketBase } from './modelConfig';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
-const MODEL_BASE = (
-  (import.meta.env.VITE_POCKET_WEBGPU_MODEL_BASE as string | undefined) ??
-  '/__local-models/pocket-tts-webgpu/'
-).replace(/\/?$/, '/');
+const MODEL_BASE = resolvePocketBase(pocketWebGpuModelBase(), scope.location.href);
 
 const SERVER_FILES = [
   { key: 'config', path: 'pocket_tts.json', bytes: 2_362 },
@@ -57,7 +55,8 @@ interface LoadMessage {
 }
 
 interface GenerateVoice {
-  kind: 'alba' | 'safetensors';
+  kind: 'alba' | 'builtin' | 'safetensors';
+  name?: string;
   url?: string;
   label?: string;
 }
@@ -524,22 +523,48 @@ async function generate(message: GenerateMessage): Promise<void> {
   const seed = Number.isFinite(message.seed) ? Number(message.seed) : 7;
   const rng = mulberry32(seed);
   const voice = message.voice ?? { kind: 'alba' as const };
-  const voiceLabel = voice.label || (voice.kind === 'safetensors' ? 'cloned' : cfg.default_voice);
+  const builtinName = voice.kind === 'builtin' ? voice.name || 'alba' : 'alba';
+  const isBakedAlba = voice.kind === 'alba' || (voice.kind === 'builtin' && builtinName === 'alba');
+  const voiceLabel = voice.kind === 'safetensors' ? voice.label || 'cloned' : builtinName;
   let activeVoiceCaches: Record<string, ort.Tensor> = voiceCaches;
   let customVoiceCaches: Record<string, ort.Tensor> | null = null;
-  if (voice.kind === 'safetensors') {
-    if (!voice.url) throw new Error('Cloned voice URL is missing.');
-    send({ type: 'status', id: message.id, phase: 'loading', text: 'loading cloned voice…' });
-    customVoiceCaches = await loadSafetensorsVoiceCaches(voice.url, cfg);
-    activeVoiceCaches = customVoiceCaches;
-  }
-  const chunks = preparePocketChunks(tokenizer, message.text, cfg.max_tokens_per_chunk);
-  if (!chunks.length) {
+  try {
+    if (!isBakedAlba) {
+      const url = voice.kind === 'safetensors'
+        ? voice.url
+        : pocketVoiceUrl(builtinName, scope.location.href);
+      if (!url) throw new Error(voice.kind === 'safetensors' ? 'Cloned voice URL is missing.' : 'Built-in voice name is missing.');
+      send({
+        type: 'status',
+        id: message.id,
+        phase: 'loading',
+        text: voice.kind === 'safetensors' ? 'loading cloned voice…' : `loading ${builtinName} voice…`,
+      });
+      customVoiceCaches = await loadSafetensorsVoiceCaches(url, cfg);
+      activeVoiceCaches = customVoiceCaches;
+    }
+    const chunks = preparePocketChunks(tokenizer, message.text, cfg.max_tokens_per_chunk);
+    if (!chunks.length) throw new Error('No speakable text was produced.');
+    await generateChunks(message, cfg, chunks, activeVoiceCaches, voiceLabel, rng, startedAt);
+  } finally {
     if (customVoiceCaches) disposeTensors(customVoiceCaches);
-    throw new Error('No speakable text was produced.');
   }
-  const noiseStd = Math.sqrt(cfg.temperature);
+}
+
+async function generateChunks(
+  message: GenerateMessage,
+  cfg: PocketConfig,
+  chunks: ReturnType<typeof preparePocketChunks>,
+  activeVoiceCaches: Record<string, ort.Tensor>,
+  voiceLabel: string,
+  rng: () => number,
+  startedAt: number,
+): Promise<void> {
+  if (!flowSession || !mimiSession || !textEmbedSession || !bosTensor || !zeroNoise) {
+    throw new Error('PocketTTS WebGPU model is not ready yet.');
+  }
   const frameCountBudget = chunks.reduce((sum, chunk) => sum + chunk.budget, 0);
+  const noiseStd = Math.sqrt(cfg.temperature);
   send({
     type: 'status',
     id: message.id,
@@ -672,7 +697,6 @@ async function generate(message: GenerateMessage): Promise<void> {
     if (totalFrames === 0) throw new Error('PocketTTS generated no audio frames.');
   }
 
-  if (customVoiceCaches) disposeTensors(customVoiceCaches);
   const elapsedMs = Math.round(performance.now() - startedAt);
   const audioSeconds = (totalFrames * cfg.samples_per_frame) / cfg.sample_rate;
   send({

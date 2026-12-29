@@ -12,6 +12,7 @@ const base = rawBase === '/' ? '/' : `${rawBase.replace(/\/+$/, '')}/`;
 // gitignored my_avatars folder without copying hundreds of MB into public/ or dist/.
 const LOCAL_MODEL_ROOTS: Array<{ prefix: string; root: string }> = [
   { prefix: '/__local-models/pocket-tts-webgpu', root: resolve(page('./my_avatars/pocket-tts-webgpu')) },
+  { prefix: '/__local-models/pocket-tts-cpu', root: resolve(page('./my_avatars/pocket-tts-cpu')) },
   { prefix: '/__local-models/tinyasr', root: resolve(page('./my_avatars/tinyasr')) },
 ];
 const MIME_BY_EXT: Record<string, string> = {

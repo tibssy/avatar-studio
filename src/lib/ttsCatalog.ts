@@ -1,12 +1,13 @@
 /**
  * Shared TTS catalog for Avatar Live and Avatar Studio.
  *
- * PocketTTS runs through the ONNX WebGPU Pocket runner with the built-in Alba
- * voice plus external cloned voice-state `.safetensors` files addressed as
- * `clone:<pocket-voice-id>`.
+ * PocketTTS is available as the ONNX WebGPU runner (`pocket`) and the split
+ * int8 CPU/WASM runner (`pocket-cpu`). Both support the 8 hosted built-in
+ * voice states (Alba default) plus external cloned `.safetensors` voice-state
+ * files addressed as `clone:<pocket-voice-id>`.
  */
 
-export type TtsEngineId = 'off' | 'pocket';
+export type TtsEngineId = 'off' | 'pocket' | 'pocket-cpu';
 
 export type PocketTtsModelId = Exclude<TtsEngineId, 'off'>;
 
@@ -28,21 +29,35 @@ export interface PocketVoiceAsset {
 
 export const CLONED_VOICE_PREFIX = 'clone:';
 
+export const POCKET_BUILTIN_VOICES = [
+  'alba',
+  'azelma',
+  'cosette',
+  'eponine',
+  'fantine',
+  'javert',
+  'jean',
+  'marius',
+] as const;
+
 export const TTS_ENGINES: Array<{
   id: TtsEngineId;
   label: string;
   description: string;
 }> = [
-  { id: 'pocket', label: 'PocketTTS-100M', description: 'WebGPU · English · Alba + cloned voices' },
+  { id: 'pocket', label: 'PocketTTS-100M (WebGPU)', description: 'WebGPU · English · 8 built-in + cloned voices' },
+  { id: 'pocket-cpu', label: 'PocketTTS-100M (CPU)', description: 'CPU/WASM · English · 8 built-in + cloned voices' },
   { id: 'off', label: 'Off (procedural Talk)', description: 'Silent procedural mouth motion' },
 ];
 
 export const BUILTIN_VOICES: Record<PocketTtsModelId, string[]> = {
-  pocket: ['alba'],
+  pocket: [...POCKET_BUILTIN_VOICES],
+  'pocket-cpu': [...POCKET_BUILTIN_VOICES],
 };
 
 export const DEFAULT_VOICES: Record<PocketTtsModelId, string> = {
   pocket: 'alba',
+  'pocket-cpu': 'alba',
 };
 
 const MODEL_ALIASES: Record<string, TtsEngineId> = {
@@ -52,6 +67,11 @@ const MODEL_ALIASES: Record<string, TtsEngineId> = {
   pockettts: 'pocket',
   'pocket-tts': 'pocket',
   'pocket-tts-100m': 'pocket',
+  'pocket-cpu': 'pocket-cpu',
+  'pocket-cpu-100m': 'pocket-cpu',
+  'pocket-tts-cpu': 'pocket-cpu',
+  'pocket-wasm': 'pocket-cpu',
+  cpu: 'pocket-cpu',
   // Legacy MediaPipe TTS avatar rows/URLs fall back to the Pocket WebGPU path.
   phonon: 'pocket',
   'phonon-31m': 'pocket',
@@ -70,14 +90,18 @@ export function defaultVoiceFor(engine: TtsEngineId): string {
   return engine === 'off' ? '' : DEFAULT_VOICES[engine];
 }
 
+export function isPocketEngine(engine: TtsEngineId): engine is PocketTtsModelId {
+  return engine === 'pocket' || engine === 'pocket-cpu';
+}
+
 export function isClonedVoice(engine: TtsEngineId, voice: string): boolean {
-  return engine === 'pocket' && voice.startsWith(CLONED_VOICE_PREFIX);
+  return isPocketEngine(engine) && voice.startsWith(CLONED_VOICE_PREFIX);
 }
 
 export function normalizeBuiltinVoice(engine: TtsEngineId, voice: string): string {
   if (engine === 'off') return '';
   const trimmed = voice.trim();
-  if (engine === 'pocket' && trimmed.startsWith(CLONED_VOICE_PREFIX)) return trimmed;
+  if (isClonedVoice(engine, trimmed)) return trimmed;
   return BUILTIN_VOICES[engine].includes(trimmed) ? trimmed : DEFAULT_VOICES[engine];
 }
 

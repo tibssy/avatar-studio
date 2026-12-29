@@ -28,6 +28,7 @@ import {
   CLONED_VOICE_PREFIX,
   TTS_ENGINES,
   defaultVoiceFor,
+  isClonedVoice,
   normalizeAvatarTts,
   normalizeBuiltinVoice,
   normalizePocketVoiceAssets,
@@ -453,7 +454,7 @@ function engineLabel(engine: TtsEngineId): string {
 
 function selectedVoiceLabel(): string {
   if (ttsEngine === 'off') return '';
-  if (ttsEngine === 'pocket' && ttsVoice.startsWith(CLONED_VOICE_PREFIX)) {
+  if (isClonedVoice(ttsEngine, ttsVoice)) {
     const id = ttsVoice.slice(CLONED_VOICE_PREFIX.length);
     return pocketVoices.find((voice) => voice.id === id)?.label ?? `${id} (missing cloned voice)`;
   }
@@ -463,7 +464,7 @@ function selectedVoiceLabel(): string {
 function normalizeSceneVoice(engine: TtsEngineId, voice: string): string {
   if (engine === 'off') return '';
   const trimmed = voice.trim();
-  if (engine === 'pocket' && trimmed.startsWith(CLONED_VOICE_PREFIX)) {
+  if (isClonedVoice(engine, trimmed)) {
     const id = trimmed.slice(CLONED_VOICE_PREFIX.length);
     if (pocketVoices.some((item) => item.id === id)) return trimmed;
     return defaultVoiceFor(engine);
@@ -486,7 +487,7 @@ function renderTtsVoiceOptions(): void {
     return;
   }
   ttsVoiceSelect.disabled = false;
-  const builtin = BUILTIN_VOICES.pocket.map(
+  const builtin = BUILTIN_VOICES[ttsEngine].map(
     (voice) => `<option value="${voice}" ${voice === ttsVoice ? 'selected' : ''}>${voice}</option>`,
   );
   let html = `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
@@ -499,7 +500,7 @@ function renderTtsVoiceOptions(): void {
       .join('')}</optgroup>`;
   }
   const known =
-    BUILTIN_VOICES.pocket.includes(ttsVoice) ||
+    BUILTIN_VOICES[ttsEngine].includes(ttsVoice) ||
     (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
       pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice));
   if (!known && ttsVoice) {
@@ -515,7 +516,7 @@ function updateTtsNote(): void {
   if (pocketVoicesError) {
     text = `Could not load cloned PocketTTS voices: ${pocketVoicesError}`;
     error = true;
-  } else if (ttsEngine === 'pocket') {
+  } else if (ttsEngine !== 'off') {
     const count = pocketVoices.length;
     text =
       count > 0
@@ -1056,7 +1057,7 @@ async function loadScene(): Promise<void> {
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
     ttsVoice =
-      pocketVoicesError && ttsEngine === 'pocket' && savedTtsVoice.startsWith(CLONED_VOICE_PREFIX)
+      pocketVoicesError && isClonedVoice(ttsEngine, savedTtsVoice)
         ? savedTtsVoice
         : normalizeSceneVoice(ttsEngine, savedTtsVoice);
     clearPendingBackground();

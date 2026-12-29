@@ -111,9 +111,9 @@ hands-free on-device conversation:
   Turning Live off ends the conversation: the model history is cleared and the left speech/chat
   panel is hidden until the next Live session.
 - **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
-  whitespace) `tts` segments and queued to the active `PocketWebGpuPlayer` (built-in Alba or a
-  cloned `.safetensors` voice). Pressing Live starts preloading the PocketTTS WebGPU model in
-  parallel with the LLM, so the first reply does not wait for TTS download/init; preload failure
+  whitespace) `tts` segments and queued to the active PocketTTS player (WebGPU or CPU; one of the
+  8 built-in voices or a cloned `.safetensors` voice). Pressing Live starts preloading the active
+  PocketTTS model in parallel with the LLM, so the first reply does not wait for TTS download/init; preload failure
   retries on speak with the existing procedural fallback. Segments synthesize sequentially while
   audio is scheduled gaplessly; the player fires `onEnd` only after every queued segment finishes
   playing. With TTS **Off**, the avatar uses its silent procedural mouth fallback while the reply
@@ -162,8 +162,8 @@ hands-free on-device conversation:
   state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
   blendshape presets; streaming TTS queue items carry each sentence's emotion and the players
   sample the active segment against the Web Audio output timeline (`currentTime - outputLatency`),
-  so the avatar expression switches when that sentence's audio actually starts (PocketTTS WebGPU;
-  TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter
+  so the avatar expression switches when that sentence's audio actually starts (PocketTTS
+  WebGPU/CPU; TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter
   also strip defensively so tags are never spoken. Real local CPU q4 checks of the improved
   instruction: LFM2.5-1.2B and LFM3-1.7B mostly follow the sentence-start format with no invalid
   tags (continuation sentences are still occasionally untagged); the tiny LFM2.5-350M model remains
@@ -194,35 +194,51 @@ preview:
 
 | Engine | Runtime | Voices |
 |---|---|---|
-| **PocketTTS-100M** | ONNX Runtime Web WebGPU Worker | built-in **Alba** (`alba` default) + uploaded cloned `.safetensors` voices |
+| **PocketTTS-100M (WebGPU)** | ONNX Runtime Web WebGPU Worker | 8 hosted built-in voices (`alba` default) + uploaded cloned `.safetensors` voices |
+| **PocketTTS-100M (CPU)** | ONNX Runtime Web WASM Worker (split int8 graph) | 8 hosted built-in voices (`alba` default) + uploaded cloned `.safetensors` voices |
 | **Off** | — | procedural silent mouth motion |
 
-PocketTTS runs entirely through `src/lib/pocketWebgpuTts.ts` and the module Worker
-`src/lib/pocket/pocketWebgpuWorker.ts` using the 4-bit ONNX export from
-`danyalmalik/Pocket-TTS-ONNX-WebGPU`. Model loading and streaming synthesis stay off the main
-thread; the lab schedules the returned 24 kHz / 80 ms PCM frames gaplessly on Web Audio and drives
-the avatar's non-native (audio-envelope) mouth animation. The WebGPU repo ships only the built-in
-Alba voice embedding (`voice_alba.bin`); other Kyutai built-in voices are not bundled. Per-avatar
-`tts: { engine, voice }` settings come from the Supabase manifest; local dev without a Studio
-setting falls back to `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|off` and `?voice=` override
-for testing. Legacy `phonon` / `kokoro` engine values and non-Alba built-in Pocket voices normalize
-to `pocket` + `alba` client-side.
+Both engines share the streaming player in `src/lib/pocketWebgpuTts.ts`; model loading and
+synthesis run in dedicated module Workers (`src/lib/pocket/pocketWebgpuWorker.ts` for WebGPU and
+`src/lib/pocket/pocketCpuWorker.ts` for CPU/WASM). The WebGPU worker runs the 4-bit
+`danyalmalik/Pocket-TTS-ONNX-WebGPU` export; the CPU worker runs the split int8
+`KevinAHM/pocket-tts-onnx` English bundle (`flow_lm_main_int8`, `flow_lm_flow_int8`,
+`mimi_decoder_int8`, `text_conditioner`) on ONNX Runtime Web's WASM provider. Both stream 24 kHz /
+80 ms PCM frames gaplessly through Web Audio and drive the avatar's non-native (audio-envelope)
+mouth animation. Built-in voices are Kyutai `pocket-tts-without-voice-cloning`
+`languages/english_2026-04/embeddings/*.safetensors` voice states: `alba`, `azelma`, `cosette`,
+`eponine`, `fantine`, `javert`, `jean` and `marius`.
+
+Per-avatar `tts: { engine, voice }` settings come from the Supabase manifest; local dev without a
+Studio setting falls back to `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|pocket-cpu|off`
+and `?voice=` override for testing. Legacy `phonon` / `kokoro` engine values and non-Alba Pocket
+built-in voices from old manifests normalize to `pocket` + `alba` client-side. The CPU engine can
+be selected explicitly as `pocket-cpu`; it needs no WebGPU adapter.
 
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
 format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in the Editor's
 **PocketTTS cloned voices** sidebar (`/editor.html?avatar=<id>`; stored in the public
 `pocket-voices` bucket, max 25 MB); they appear as `clone:<id>` voices in the **Avatar voice**
-selector and are synthesized locally by the same 65 MB 4-bit ONNX WebGPU Pocket runner in a Worker.
-Use **Refresh cloned voices** if the Editor was already open while uploading.
+selector and are synthesized locally by either PocketTTS Worker. Use **Refresh cloned voices** if
+the Editor was already open while uploading.
 
 Local model assets stay gitignored under `my_avatars/` and are served in dev via
-`/__local-models/...` (`pocket-tts-webgpu/`). Production builds point
-`VITE_POCKET_WEBGPU_MODEL_BASE` at a self-hosted/CDN location; the GitHub Pages workflow reads that
-repository variable (plus `VITE_TINYASR_MODEL_BASE`) and the deployed models live in the public
-`tts-models` Supabase bucket. Files over the 50 MB bucket limit are stored as `<file>.part000…`
-chunks plus a `<file>.parts.json` manifest, which `pocketWebgpuWorker.ts` fetches and reassembles
-transparently. MediaPipe TTS is not used; only the face-tracking vision WASM is synced into
-`public/mediapipe/wasm/` (gitignored, generated by `scripts/copy-mediapipe-assets.mjs`).
+`/__local-models/...` (`pocket-tts-webgpu/`, `pocket-tts-cpu/`). Production builds point
+`VITE_POCKET_WEBGPU_MODEL_BASE` at a self-hosted/CDN location (and optionally
+`VITE_POCKET_CPU_MODEL_BASE`; otherwise the CPU bundle is read from a sibling `pocket-tts-cpu/`
+directory next to the WebGPU base). The shared built-in voices live under
+`pocket-tts-cpu/voices/<name>.safetensors` and are used by both engines. The GitHub Pages workflow
+reads those repository variables (plus `VITE_TINYASR_MODEL_BASE`) and the deployed models live in
+the public `tts-models` Supabase bucket. Files over the 50 MB bucket limit are stored as
+`<file>.part000…` chunks plus a `<file>.parts.json` manifest, which the model Workers fetch and
+reassemble transparently. The hosted CPU bundle and all 8 voice states are fetched on demand (not
+committed to git; see `THIRD_PARTY_NOTICES.md` for CC-BY-4.0 / CC0 / CC-BY-NC-4.0 voice attribution).
+MediaPipe TTS is not used; only the face-tracking vision WASM is synced into
+`public/mediapipe/wasm/` (gitignored, generated by `scripts/copy-mediapipe-assets.mjs`). For local
+dev without the hosted bucket, place the English split int8 ONNX files + `tokenizer.json`
+(equivalent to the bundle's `tokenizer.model`) in `my_avatars/pocket-tts-cpu/` and the 8
+`languages/english_2026-04/embeddings/*.safetensors` files in
+`my_avatars/pocket-tts-cpu/voices/`.
 
 ### Adding more avatars
 
@@ -241,8 +257,9 @@ or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius
 `lighting` is `{ color, intensity, brightness, x, y, z }`, optional `transform` is
 `{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll } }` (positions in scene metres,
 orientation in degrees, applied around the head centre), and optional `tts` is
-`{ engine: "pocket", voice: "alba" }` (or `off`; Pocket cloned voices use
-`voice: "clone:<pocket-voice-id>"`; legacy `phonon`/`kokoro` values and non-Alba Pocket voices
+`{ engine: "pocket" | "pocket-cpu" | "off", voice: "alba" }` (the 8 built-in voices are
+`alba`, `azelma`, `cosette`, `eponine`, `fantine`, `javert`, `jean`, `marius`; Pocket cloned voices
+use `voice: "clone:<pocket-voice-id>"`; legacy `phonon`/`kokoro` values and non-Alba Pocket voices
 normalize to `pocket` + `alba`). `pocketVoices` lists uploaded cloned voices
 `[{ id, label, url }]`. It first asks Supabase for the published manifest (`get_avatar_manifest` RPC)
 and falls back to the static `public/avatars/manifest.json` when Supabase is not configured, empty,
@@ -278,8 +295,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   shelf); plus open-in-Avatar-Live, publish/unpublish, reorder and delete actions;
 - upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
   `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M` or `Off`) and
-  **Voice** (built-in Alba or cloned), optionally set the **Talk text** phrase
+- in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M (WebGPU)`,
+  `PocketTTS-100M (CPU)` or `Off`) and **Voice** (one of the 8 built-in voices or cloned),
+  optionally set the **Talk text** phrase
   spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
   **Test voice** to synthesize the current phrase on the embedded live preview before saving
   `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`); the
@@ -384,8 +402,9 @@ expressions, hands-free on-device speech with a synthetic fake microphone (TinyA
 Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
 models are absent), VAD end-of-utterance auto-send to a deterministic mocked local-LLM worker,
 streamed assistant bubbles in the left chat log, half-duplex STT pause/resume, sentence
-segmentation into a deterministic mocked PocketTTS worker (Alba and cloned voices), ARKit
-expression presets and TTS segment-start emotion synchronization, the Live row model
+segmentation into deterministic mocked PocketTTS WebGPU/CPU workers (8 built-in voices including
+Marius and cloned voices), ARKit expression presets and TTS segment-start emotion synchronization,
+the Live row model
 selector/download indicator (mocked WebGPU primary and WASM/no-WebGPU fallback), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
@@ -470,8 +489,8 @@ src/
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)
-  lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS player (built-in Alba + cloned `.safetensors` voices), chunk scheduler + envelope mouth
-  lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
+  lib/pocketWebgpuTts.ts       PocketTTS streaming player for WebGPU/CPU workers (built-in + cloned voices), chunk scheduler + envelope mouth
+  lib/pocket/                  PocketTTS WebGPU/CPU workers, model base resolver, pure-JS Unigram tokenizer, safetensors parser
   lib/ttsPlayback.ts           shared TTS stream types + audio-envelope mouth animation helpers
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
   lib/llm/                     local LLM client + Transformers.js worker for Live replies (LFM3-1.7B / LFM2.5 models from Hugging Face)
@@ -530,10 +549,12 @@ THIRD_PARTY_NOTICES.md
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
   (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), `@huggingface/transformers` (Apache-2.0),
   Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
-  their own licenses. The local PocketTTS-100M WebGPU model bundle (built-in Alba) is downloaded
-  under its own CC-BY-4.0 licence (`danyalmalik/Pocket-TTS-ONNX-WebGPU`, derived from Kyutai
-  PocketTTS; attribution required) and is gitignored, not committed. User-uploaded cloned voice
-  `.safetensors` files are not part of the repository.
+  their own licenses. The local PocketTTS-100M model bundles are downloaded under their own
+  CC-BY-4.0 licences (`danyalmalik/Pocket-TTS-ONNX-WebGPU` and `KevinAHM/pocket-tts-onnx`, both
+  derived from Kyutai PocketTTS; attribution required) and are gitignored, not committed. Built-in
+  voice states come from `kyutai/pocket-tts-without-voice-cloning` (CC-BY-4.0 with per-voice
+  CC0 / CC-BY-4.0 / CC-BY-NC-4.0 source recordings; see `THIRD_PARTY_NOTICES.md`). User-uploaded
+  cloned voice `.safetensors` files are not part of the repository.
 - **Local LLM models (Live voice conversation):** Liquid AI **LFM3-1.7B**, **LFM2.5-1.2B** and **LFM2.5-350M** ONNX
   exports are downloaded from their official Hugging Face repositories on demand and are not
   committed or redistributed by this repository. They are licensed under the **LFM Open License

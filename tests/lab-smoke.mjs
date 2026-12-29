@@ -1060,7 +1060,160 @@ try {
       { timeout: 10000 },
     );
     await pocketContext.close();
-    console.log('[lab-smoke] live STT -> streamed LLM -> segmented TTS worked with PocketTTS WebGPU (Alba and cloned voices).');
+
+    // 1c3b. Same Live streaming path through the CPU/WASM PocketTTS engine
+    // with one of the hosted built-in voices (Marius).
+    const cpuContext = await browser.newContext({
+      viewport: { width: 1280, height: 800 },
+      permissions: ['microphone'],
+      locale: 'en-US',
+    });
+    const cpuPage = await cpuContext.newPage();
+    cpuPage.on('pageerror', (error) => pageErrors.push(`[live-cpu] ${error.message}`));
+    cpuPage.on('console', (message) => {
+      if (message.type() !== 'error') return;
+      const text = message.text();
+      if (text.includes('Created TensorFlow Lite XNNPACK delegate for CPU')) return;
+      consoleErrors.push(`[live-cpu] ${text}`);
+    });
+    cpuPage.on('requestfailed', (request) =>
+      failedRequests.push(`[live-cpu] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+    );
+    await cpuPage.goto(`${baseUrl}/gaussian-lab.html?tts=pocket-cpu&voice=marius&bargeIn=0`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await cpuPage.waitForFunction(
+      () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+      null,
+      { timeout: 60000 },
+    );
+    await cpuPage.evaluate(installFakeLabWorkers, {
+      pocketTts: true,
+      readyDelay: 300,
+      ttsSegmentSeconds: 0.8,
+    });
+    await cpuPage.click('#lab-live-btn');
+    await cpuPage.waitForFunction(
+      () => {
+        const fake = window.__fakeLabWorkers;
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(
+          fake && fake.ttsLoads >= 1 && fake.llmPrompts.length === 0 && live?.phase === 'listening',
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await cpuPage.waitForFunction(
+      () => {
+        const tts = window.__gaussianLab?.getTtsState?.();
+        return tts?.mode === 'playing' && tts?.pocketCpu?.active === true;
+      },
+      null,
+      { timeout: 60000 },
+    );
+    const cpuSpeaking = await cpuPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    assert(
+      cpuSpeaking.live.phase === 'speaking' && cpuSpeaking.stt.paused === true &&
+        cpuSpeaking.tts.talking === true && cpuSpeaking.tts.configuredEngine === 'pocket-cpu' &&
+        cpuSpeaking.tts.voice === 'marius' && cpuSpeaking.tts.pocketCpu.backend === 'cpu' &&
+        cpuSpeaking.tts.pocketCpu.active === true && cpuSpeaking.tts.pocketWebGpu.active === false &&
+        cpuSpeaking.fake.ttsWorkers.includes('pocket-cpu') &&
+        cpuSpeaking.fake.ttsLoads === 1 &&
+        cpuSpeaking.fake.ttsSegments.length >= 1 &&
+        cpuSpeaking.fake.ttsVoices.every((voice) => voice === 'marius'),
+      `PocketTTS CPU stream state mismatch: ${JSON.stringify(cpuSpeaking)}`,
+    );
+    await cpuPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'happy' &&
+          (live?.lastReply ?? '').includes('The **starlight** is ready.') &&
+          (expression?.mouthSmileLeft ?? 0) > 0.3 &&
+          (expression?.cheekSquintLeft ?? 0) > 0.2
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await cpuPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const expression = lab?.getExpressionData?.();
+        return (
+          live?.phase === 'speaking' &&
+          live?.emotion === 'curious' &&
+          (expression?.browOuterUpLeft ?? 0) > 0.15 &&
+          (expression?.eyeWideRight ?? 0) > 0.1
+        );
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await cpuPage.waitForFunction(
+      () => {
+        const lab = window.__gaussianLab;
+        const live = lab?.getLiveState?.();
+        const stt = lab?.getSttState?.();
+        const tts = lab?.getTtsState?.();
+        return (
+          live?.phase === 'listening' && stt?.paused === false &&
+          tts?.talking === false && tts?.mode === 'off' &&
+          window.__fakeLabWorkers?.ttsSegments?.length >= 2
+        );
+      },
+      null,
+      { timeout: 20000 },
+    );
+    const cpuDone = await cpuPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      return {
+        live: lab.getLiveState(),
+        stt: lab.getSttState(),
+        tts: lab.getTtsState(),
+        llm: lab.getLlmState(),
+        fake: window.__fakeLabWorkers,
+      };
+    });
+    const cpuExpected = [`Mock ${cpuDone.llm.activeModelId}.`, 'The starlight is ready.'];
+    assert(
+      cpuDone.fake.ttsSegments.length === 2 &&
+        cpuDone.fake.ttsSegments[0] === cpuExpected[0] &&
+        cpuDone.fake.ttsSegments[1] === cpuExpected[1] &&
+        cpuDone.fake.ttsSegments.every((segment) => !/\[[A-Za-z]/.test(segment)) &&
+        cpuDone.fake.ttsVoices.every((voice) => voice === 'marius') &&
+        cpuDone.tts.voice === 'marius' &&
+        cpuDone.tts.talking === false && cpuDone.stt.paused === false &&
+        cpuDone.live.phase === 'listening' &&
+        cpuDone.live.emotionHistory.filter((emotion) => emotion !== 'neutral').join(',') ===
+          'happy,curious',
+      `PocketTTS CPU stream completion mismatch: ${JSON.stringify({ cpuDone, cpuExpected })}`,
+    );
+    await cpuPage.click('#lab-live-btn');
+    await cpuPage.waitForFunction(
+      () => {
+        const state = window.__gaussianLab?.getSttState?.();
+        const live = window.__gaussianLab?.getLiveState?.();
+        return Boolean(state && !state.active && !state.loading && live && !live.enabled);
+      },
+      null,
+      { timeout: 10000 },
+    );
+    await cpuContext.close();
+    console.log('[lab-smoke] live STT -> streamed LLM -> segmented TTS worked with PocketTTS WebGPU/CPU and cloned voices.');
 
     // 1c4. Full-duplex barge-in during TTS using browser echo-cancellation
     // constraints and a controlled microphone stream. A second spoken turn

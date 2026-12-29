@@ -210,7 +210,7 @@ try {
               talkText: 'Remote hello from the avatar.',
               llmSystemPrompt: 'You are a helpful starlit guide.',
             },
-            tts: { engine: 'pocket', voice: 'alba' },
+            tts: { engine: 'pocket-cpu', voice: 'marius' },
           },
         ],
         pocketVoices: [
@@ -315,7 +315,7 @@ try {
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
   assert(
-    info.tts?.configuredEngine === 'pocket' && info.tts?.voice === 'alba' && info.tts?.ttsSource === 'avatar',
+    info.tts?.configuredEngine === 'pocket-cpu' && info.tts?.voice === 'marius' && info.tts?.ttsSource === 'avatar',
     `Per-avatar TTS config from manifest was not applied: ${JSON.stringify(info.tts)}`,
   );
   assert(
@@ -1104,10 +1104,12 @@ try {
       testText: test?.textContent ?? '',
     };
   });
+  const builtInVoices = ['alba', 'azelma', 'cosette', 'eponine', 'fantine', 'javert', 'jean', 'marius'];
   assert(
     sceneTtsState.engine === 'pocket' &&
-      sceneTtsState.engineOptions.join(',') === 'pocket,off' &&
+      sceneTtsState.engineOptions.join(',') === 'pocket,pocket-cpu,off' &&
       sceneTtsState.voice === 'alba' &&
+      builtInVoices.every((voice) => sceneTtsState.options.includes(voice)) &&
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
@@ -1140,13 +1142,17 @@ try {
       offTtsState.testDisabled,
     `Disabling TTS in the scene editor did not clear the voice controls: ${JSON.stringify(offTtsState)}`,
   );
-  await scenePage.selectOption('#sc-tts-engine', 'pocket');
-  const pocketOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
-    (options) => options.map((option) => option.value),
-  );
+  await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
+  const pocketCpuState = await scenePage.evaluate(() => ({
+    engine: document.getElementById('sc-tts-engine')?.value ?? '',
+    voice: document.getElementById('sc-tts-voice')?.value ?? '',
+    options: Array.from(document.getElementById('sc-tts-voice')?.options ?? []).map((option) => option.value),
+  }));
   assert(
-    pocketOptions.includes('alba') && pocketOptions.includes('clone:cloned-test'),
-    `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(pocketOptions)}`,
+    pocketCpuState.engine === 'pocket-cpu' && pocketCpuState.voice === 'alba' &&
+      builtInVoices.every((voice) => pocketCpuState.options.includes(voice)) &&
+      pocketCpuState.options.includes('clone:cloned-test'),
+    `Changing scene editor TTS engine to CPU did not refresh voices: ${JSON.stringify(pocketCpuState)}`,
   );
   await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
   await scenePage.fill('#sc-system-prompt', '  Act like a cheerful pirate captain.  ');
@@ -1163,7 +1169,7 @@ try {
     null,
     { timeout: 10000 },
   );
-  await scenePage.selectOption('#sc-tts-engine', 'pocket');
+  await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
   await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
   await scenePage.evaluate(() => document.getElementById('sc-tts-refresh-voices')?.click());
   await scenePage.waitForFunction(
@@ -1312,7 +1318,7 @@ try {
     `Scene editor should only update appearance fields: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(
-    scenePatch.body.tts_engine === 'pocket' && scenePatch.body.tts_voice === 'clone:cloned-test',
+    scenePatch.body.tts_engine === 'pocket-cpu' && scenePatch.body.tts_voice === 'clone:cloned-test',
     `Scene editor did not save the selected TTS engine/voice: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(
