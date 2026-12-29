@@ -451,7 +451,9 @@ const statusEl = need<HTMLDivElement>('lab-status');
 const trackFaceBtn = need<HTMLButtonElement>('lab-track-face-btn');
 const copyEmotionBtn = need<HTMLButtonElement>('lab-copy-emotion-btn');
 const recenterBtn = need<HTMLButtonElement>('lab-recenter-btn');
-const smileBtn = need<HTMLButtonElement>('lab-smile-btn');
+const manualEmotionButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-lab-emotion]'),
+);
 const talkBtn = need<HTMLButtonElement>('lab-talk-btn');
 const blinkBtn = need<HTMLButtonElement>('lab-blink-btn');
 const resetBtn = need<HTMLButtonElement>('lab-reset-btn');
@@ -646,11 +648,10 @@ const currentWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
 
 const idleMotion = true;
-const SMILE_AUTO_OFF_MS = 5000;
-let smiling = false;
-let smileTimeout = 0;
+const MANUAL_EMOTION_AUTO_OFF_MS = 5000;
+let manualEmotion: LlmEmotionTag | null = null;
+let manualEmotionTimeout = 0;
 let talking = false;
-let smileLevel = 0;
 let talkLevel = 0;
 let manualBlinkStart: number | null = null;
 let manualBlinkFrames = 0;
@@ -872,6 +873,8 @@ let liveEnabled = false;
 let livePhase: LivePhase = 'idle';
 let liveTurn = 0;
 let liveLlmLoadPromise: Promise<boolean> | null = null;
+let liveLlmLoadModel: LlmModelId | null = null;
+let liveTtsLoadPromise: Promise<boolean> | null = null;
 let liveTtsStream: TtsStreamHandle | null = null;
 let liveLastUtterance = '';
 let liveLastReply = '';
@@ -1642,7 +1645,6 @@ function updateAnimation(now: number): void {
   lastFrameAt = now;
   const t = (now - animStart) / 1000;
 
-  smileLevel += ((smiling ? 1 : 0) - smileLevel) * (1 - Math.exp(-dt * 8));
   talkLevel += ((talking ? 1 : 0) - talkLevel) * (1 - Math.exp(-dt * 8));
 
   const target = zeroWeights();
@@ -1676,6 +1678,11 @@ function updateAnimation(now: number): void {
       target[name] = Math.max(target[name] ?? 0, value);
     }
   }
+  if (manualEmotion) {
+    for (const [name, value] of Object.entries(emotionArkitWeights(manualEmotion))) {
+      target[name] = Math.max(target[name] ?? 0, value);
+    }
+  }
 
   // 1) Idle / manual blink.
   let blink = 0;
@@ -1700,23 +1707,7 @@ function updateAnimation(now: number): void {
     target.eyeSquintRight = Math.max(target.eyeSquintRight, blink * 0.18);
   }
 
-  // 2) Smile overlay.
-  if (smileLevel > 0.001) {
-    target.mouthSmileLeft = Math.max(target.mouthSmileLeft, 1.0 * smileLevel);
-    target.mouthSmileRight = Math.max(target.mouthSmileRight, 1.0 * smileLevel);
-    target.cheekSquintLeft = Math.max(target.cheekSquintLeft, 0.75 * smileLevel);
-    target.cheekSquintRight = Math.max(target.cheekSquintRight, 0.75 * smileLevel);
-    target.eyeSquintLeft = Math.max(target.eyeSquintLeft, 0.45 * smileLevel);
-    target.eyeSquintRight = Math.max(target.eyeSquintRight, 0.45 * smileLevel);
-    target.mouthDimpleLeft = Math.max(target.mouthDimpleLeft, 0.4 * smileLevel);
-    target.mouthDimpleRight = Math.max(target.mouthDimpleRight, 0.4 * smileLevel);
-    target.mouthUpperUpLeft = Math.max(target.mouthUpperUpLeft, 0.3 * smileLevel);
-    target.mouthUpperUpRight = Math.max(target.mouthUpperUpRight, 0.3 * smileLevel);
-    target.mouthStretchLeft = Math.max(target.mouthStretchLeft, 0.2 * smileLevel);
-    target.mouthStretchRight = Math.max(target.mouthStretchRight, 0.2 * smileLevel);
-  }
-
-  // 3) Procedural talking overlay, or a phoneme/audio-driven mouth shape while
+  // 2) Procedural talking overlay, or a phoneme/audio-driven mouth shape while
   // a local TTS clip is actually speaking.
   if (proceduralTalkActive && talkLevel > 0.001) applyProceduralTalk(t, target, talkLevel);
   if (ttsMode === 'playing') {
@@ -1841,18 +1832,21 @@ function updateAnimation(now: number): void {
         const delegate = faceEngine?.delegate ?? 'GPU';
         const recentered = now < recenterNoticeUntil ? ' · recentered' : '';
         const talkText = talking ? ` · ${talkStatusSuffix()}` : '';
+        const manualLabel = manualEmotion
+          ? ` · ${manualEmotion === 'happy' ? 'smiling' : manualEmotion}`
+          : '';
         const features: string[] = [];
         if (trackFaceEnabled) features.push('eyes + slight head follow');
         if (copyEmotionEnabled) features.push('expressions + head turns + eye gaze');
         if (trackFaceEnabled) {
-          text = `Camera following your face · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${smiling ? ' · smiling' : ''}`;
+          text = `Camera following your face · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${manualLabel}`;
         } else {
-          text = `Camera copying your expressions · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${smiling ? ' · smiling' : ''}`;
+          text = `Camera copying your expressions · ${delegate} tracker · ${features.join(' + ')}${recentered}${talkText}${manualLabel}`;
         }
       }
     } else {
       const bits: string[] = ['Idle motion on'];
-      if (smiling) bits.push('smiling');
+      if (manualEmotion) bits.push(manualEmotion === 'happy' ? 'smiling' : manualEmotion);
       if (talking) bits.push(talkStatusSuffix());
       bits.push(EMBEDDED ? 'drag to orbit' : 'drag to turn head · scroll to zoom');
       text = bits.join(' · ');
@@ -2601,19 +2595,81 @@ function getSttClient(): TinyAsrLiveClient {
   return sttClient;
 }
 
+function selectedLlmModelId(): LlmModelId | null {
+  const value = llmModelSelect.value;
+  return isLlmModelId(value) ? value : null;
+}
+
 function ensureLiveLlm(): Promise<boolean> {
   const client = getLlmClient();
+  const target = selectedLlmModelId() ?? client.getState().modelId;
+  let current = client.getState();
+  if (current.modelId !== target) {
+    if (current.loading) {
+      // Cancel a stale load if the selected model changed before start.
+      client.unload();
+      liveLlmLoadPromise = null;
+      liveLlmLoadModel = null;
+      current = client.getState();
+    }
+    if (current.generating) return Promise.resolve(false);
+    if (current.loaded) client.unload();
+    client.setModel(target);
+  }
   if (client.getState().loaded) return Promise.resolve(true);
-  if (liveLlmLoadPromise) return liveLlmLoadPromise;
+  if (liveLlmLoadPromise && liveLlmLoadModel === target) return liveLlmLoadPromise;
   let promise: Promise<boolean>;
   promise = client
-    .load()
+    .load(target)
     .then(() => true)
     .catch(() => false)
     .finally(() => {
-      if (liveLlmLoadPromise === promise) liveLlmLoadPromise = null;
+      if (liveLlmLoadPromise === promise) {
+        liveLlmLoadPromise = null;
+        liveLlmLoadModel = null;
+      }
     });
   liveLlmLoadPromise = promise;
+  liveLlmLoadModel = target;
+  return promise;
+}
+
+function ensureLiveTts(): Promise<boolean> {
+  if (activeTtsEngine === 'off') return Promise.resolve(false);
+  if (liveTtsLoadPromise) return liveTtsLoadPromise;
+  let load: Promise<void>;
+  try {
+    if (usesClonedPocket() && clonedVoiceAsset) {
+      load = pocketWebGpuPlayer.preload({
+        backend: POCKET_WEBGPU_BACKEND,
+        seed: TTS_SEED,
+        voice: { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label },
+        onProgress: updatePocketWebGpuProgress,
+      });
+    } else {
+      const player = mediaPipePlayer ?? ensureMediaPipePlayer();
+      if (!player) return Promise.resolve(false);
+      load = player.preload({
+        voice: activeTtsVoice,
+        delegate: MEDIAPIPE_DELEGATE,
+        onProgress: updateMediaPipeProgress,
+      });
+    }
+  } catch (error) {
+    console.warn('[lab] TTS preload could not start.', error);
+    return Promise.resolve(false);
+  }
+  let promise: Promise<boolean>;
+  promise = load
+    .then(() => true)
+    .catch((error) => {
+      console.warn('[lab] TTS preload failed; it will retry on speak.', error);
+      return false;
+    })
+    .finally(() => {
+      if (liveTtsLoadPromise === promise) liveTtsLoadPromise = null;
+    });
+  liveTtsLoadPromise = promise;
   return promise;
 }
 
@@ -2636,6 +2692,7 @@ function startLiveStt(): void {
   livePhase = 'listening';
   liveLastUtterance = '';
   liveLastReply = '';
+  setManualEmotion(null);
   sttVisible = true;
   renderSttUi();
   const client = getSttClient();
@@ -2648,9 +2705,10 @@ function startLiveStt(): void {
       renderLlmUi();
     }
   });
-  // Download/load the selected local LLM in parallel with microphone startup;
-  // the first utterance waits for the same idempotent load promise.
+  // Load the selected local LLM and TTS model in parallel with microphone
+  // startup; the first utterance waits for the same idempotent promises.
   void ensureLiveLlm();
+  void ensureLiveTts();
   statusDirty = true;
 }
 
@@ -2942,51 +3000,160 @@ function avatarChatName(): string {
   return avatar.label?.trim() || avatar.id || 'Avatar';
 }
 
-function renderLlmMessages(): void {
+interface RenderedLlmMessage {
+  role: 'user' | 'assistant';
+  content: string;
+  author: string;
+  node: HTMLDivElement;
+  body: HTMLDivElement | null;
+  authorEl: HTMLSpanElement | null;
+}
+
+let renderedLlmMessages: RenderedLlmMessage[] = [];
+let renderedLlmErrorText = '';
+let renderedLlmEmptyText = '';
+let llmUiFrame = 0;
+let llmUiTimer = 0;
+const LLM_STREAM_UI_INTERVAL_MS = 50;
+
+function assistantDisplayContent(index: number): string {
   const messages = llmState.messages;
-  const nodes: HTMLElement[] = [];
+  const message = messages[index];
+  return (
+    stripLlmEmotionTags(message.content) ||
+    (llmState.generating && index === messages.length - 1 ? '…' : '')
+  );
+}
+
+function emptyLlmMessageText(): string {
+  const modelLabel = getLlmModel(llmState.modelId)?.label ?? 'local LLM';
+  return llmState.loaded
+    ? `Press Live and speak — ${modelLabel} answers here and through the local voice.`
+    : `Press Live and speak. ${modelLabel} downloads from Hugging Face on first use and stays cached in this browser.`;
+}
+
+function rebuildLlmMessages(errorText: string): void {
+  const messages = llmState.messages;
   const avatarName = avatarChatName();
+  const nodes: HTMLElement[] = [];
+  renderedLlmMessages = [];
   for (let i = 0; i < messages.length; i += 1) {
     const message = messages[i];
     const el = document.createElement('div');
     el.className = `lab-llm-msg is-${message.role}`;
+    let body: HTMLDivElement | null = null;
+    let authorEl: HTMLSpanElement | null = null;
+    let content = message.content;
     if (message.role === 'assistant') {
-      const author = document.createElement('span');
-      author.className = 'lab-llm-author';
-      author.textContent = avatarName;
-      const body = document.createElement('div');
+      authorEl = document.createElement('span');
+      authorEl.className = 'lab-llm-author';
+      authorEl.textContent = avatarName;
+      body = document.createElement('div');
       body.className = 'lab-llm-body';
-      const content =
-        stripLlmEmotionTags(message.content) ||
-        (llmState.generating && i === messages.length - 1 ? '…' : '');
+      content = assistantDisplayContent(i);
       body.innerHTML = renderMarkdown(content);
-      el.append(author, body);
+      el.append(authorEl, body);
     } else {
       el.textContent = message.content;
     }
     nodes.push(el);
+    renderedLlmMessages.push({
+      role: message.role,
+      content,
+      author: message.role === 'assistant' ? avatarName : '',
+      node: el,
+      body,
+      authorEl,
+    });
   }
-  if (llmState.error && !llmState.loading) {
+  if (errorText) {
     const errorEl = document.createElement('div');
     errorEl.className = 'lab-llm-msg is-error';
-    errorEl.textContent = llmState.error;
+    errorEl.textContent = errorText;
     nodes.push(errorEl);
   }
-  if (!nodes.length) {
-    const empty = document.createElement('div');
-    empty.className = 'lab-llm-empty';
-    const modelLabel = getLlmModel(llmState.modelId)?.label ?? 'local LLM';
-    empty.textContent = llmState.loaded
-      ? `Press Live and speak — ${modelLabel} answers here and through the local voice.`
-      : `Press Live and speak. ${modelLabel} downloads from Hugging Face on first use and stays cached in this browser.`;
-    llmLogEl.replaceChildren(empty);
-    return;
-  }
+  renderedLlmErrorText = errorText;
+  renderedLlmEmptyText = '';
   llmLogEl.replaceChildren(...nodes);
   llmLogEl.scrollTop = llmLogEl.scrollHeight;
 }
 
+function renderLlmMessages(): void {
+  const messages = llmState.messages;
+  const errorText = llmState.error && !llmState.loading ? llmState.error : '';
+  const avatarName = avatarChatName();
+  if (!messages.length && !errorText) {
+    const emptyText = emptyLlmMessageText();
+    if (
+      renderedLlmMessages.length === 0 && renderedLlmErrorText === '' &&
+      renderedLlmEmptyText === emptyText && llmLogEl.querySelector('.lab-llm-empty')
+    ) {
+      return;
+    }
+    renderedLlmMessages = [];
+    renderedLlmErrorText = '';
+    renderedLlmEmptyText = emptyText;
+    const empty = document.createElement('div');
+    empty.className = 'lab-llm-empty';
+    empty.textContent = emptyText;
+    llmLogEl.replaceChildren(empty);
+    return;
+  }
+  const canUpdateInPlace =
+    renderedLlmErrorText === errorText &&
+    renderedLlmMessages.length === messages.length &&
+    renderedLlmMessages.every((entry, index) => entry.role === messages[index].role);
+  if (!canUpdateInPlace) {
+    rebuildLlmMessages(errorText);
+    return;
+  }
+  let changed = false;
+  for (let i = 0; i < messages.length; i += 1) {
+    const message = messages[i];
+    const view = renderedLlmMessages[i];
+    if (message.role === 'user') {
+      if (view.content !== message.content) {
+        view.content = message.content;
+        view.node.textContent = message.content;
+        changed = true;
+      }
+      continue;
+    }
+    const content = assistantDisplayContent(i);
+    if (view.author !== avatarName && view.authorEl) {
+      view.author = avatarName;
+      view.authorEl.textContent = avatarName;
+      changed = true;
+    }
+    if (view.content !== content) {
+      view.content = content;
+      if (view.body) view.body.innerHTML = renderMarkdown(content);
+      changed = true;
+    }
+  }
+  if (changed) llmLogEl.scrollTop = llmLogEl.scrollHeight;
+}
+
+function scheduleLlmUiRender(): void {
+  if (llmUiFrame || llmUiTimer) return;
+  llmUiTimer = window.setTimeout(() => {
+    llmUiTimer = 0;
+    llmUiFrame = requestAnimationFrame(() => {
+      llmUiFrame = 0;
+      renderLlmUi();
+    });
+  }, LLM_STREAM_UI_INTERVAL_MS);
+}
+
 function renderLlmUi(): void {
+  if (llmUiTimer) {
+    window.clearTimeout(llmUiTimer);
+    llmUiTimer = 0;
+  }
+  if (llmUiFrame) {
+    cancelAnimationFrame(llmUiFrame);
+    llmUiFrame = 0;
+  }
   if (llmModelSelect.value !== llmState.modelId) llmModelSelect.value = llmState.modelId;
   const backend = llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
   for (const option of Array.from(llmModelSelect.options)) {
@@ -3042,8 +3209,12 @@ function getLlmClient(): LocalLlmClient {
       backend: LLM_BACKEND,
       systemPrompt: avatar.llmSystemPrompt,
       onUpdate: (state) => {
+        const wasGenerating = llmState.generating;
         llmState = state;
-        renderLlmUi();
+        // Coalesce token-by-token streaming repaints to one animation frame so
+        // the avatar render loop stays responsive during local LLM generation.
+        if (state.loaded && state.generating && wasGenerating) scheduleLlmUiRender();
+        else renderLlmUi();
       },
     });
     llmState = llmClient.getState();
@@ -3051,22 +3222,25 @@ function getLlmClient(): LocalLlmClient {
   return llmClient;
 }
 
-function setSmiling(value: boolean): void {
-  smiling = value;
-  updateToggle(smileBtn, smiling);
-  statusDirty = true;
-  if (smileTimeout) {
-    window.clearTimeout(smileTimeout);
-    smileTimeout = 0;
+function setManualEmotion(emotion: LlmEmotionTag | null): void {
+  manualEmotion = emotion;
+  for (const button of manualEmotionButtons) {
+    updateToggle(button, button.dataset.labEmotion === manualEmotion);
   }
-  if (value) {
-    smileTimeout = window.setTimeout(() => {
-      smileTimeout = 0;
-      if (!smiling) return;
-      smiling = false;
-      updateToggle(smileBtn, false);
+  statusDirty = true;
+  if (manualEmotionTimeout) {
+    window.clearTimeout(manualEmotionTimeout);
+    manualEmotionTimeout = 0;
+  }
+  if (emotion) {
+    const active = emotion;
+    manualEmotionTimeout = window.setTimeout(() => {
+      manualEmotionTimeout = 0;
+      if (manualEmotion !== active) return;
+      manualEmotion = null;
+      for (const button of manualEmotionButtons) updateToggle(button, false);
       statusDirty = true;
-    }, SMILE_AUTO_OFF_MS);
+    }, MANUAL_EMOTION_AUTO_OFF_MS);
   }
 }
 
@@ -3095,9 +3269,13 @@ function bindControls(): void {
     client.unload();
     renderLlmUi();
   });
-  smileBtn.addEventListener('click', () => {
-    setSmiling(!smiling);
-  });
+  for (const button of manualEmotionButtons) {
+    button.addEventListener('click', () => {
+      const emotion = button.dataset.labEmotion as LlmEmotionTag | undefined;
+      if (!emotion) return;
+      setManualEmotion(manualEmotion === emotion ? null : emotion);
+    });
+  }
   pocketWebGpuPlayer.onStart = () => {
     if (!talking || ttsMode !== 'loading' || !usesClonedPocket()) return;
     ttsProgressText = '';
@@ -3153,9 +3331,17 @@ function bindControls(): void {
 }
 
 async function cleanup(): Promise<void> {
-  if (smileTimeout) {
-    window.clearTimeout(smileTimeout);
-    smileTimeout = 0;
+  if (manualEmotionTimeout) {
+    window.clearTimeout(manualEmotionTimeout);
+    manualEmotionTimeout = 0;
+  }
+  if (llmUiTimer) {
+    window.clearTimeout(llmUiTimer);
+    llmUiTimer = 0;
+  }
+  if (llmUiFrame) {
+    cancelAnimationFrame(llmUiFrame);
+    llmUiFrame = 0;
   }
   liveEnabled = false;
   livePhase = 'idle';

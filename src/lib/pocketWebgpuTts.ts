@@ -284,6 +284,11 @@ export class PocketWebGpuPlayer {
     }
   }
 
+  /** Start downloading/loading the TTS model without starting playback. */
+  preload(options: PocketWebGpuSpeakOptions = {}): Promise<void> {
+    return this.ensureLoaded(options.backend ?? this.requestedBackend, options.onProgress);
+  }
+
   private resetDebug(): void {
     this.lastAudioParts = [];
     this.lastAudioCombined = null;

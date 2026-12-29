@@ -62,11 +62,12 @@ either is turned on and stops when both are off:
 - **Copy face** mirrors the user's facial expressions (MediaPipe blendshapes), head
   turns/tilts (facial transformation matrix), and eyeball movement (`eyeLook*` channels) onto the
   avatar. Expressions are calibrated against a neutral face captured when it is switched on; Track
-  face is not required, and manual **Smile** (auto-clears after 5 s), **Talk**, **Blink** and
-  always-on idle motion overlays still work on top; **Talk** plays the avatar's configured TTS
-  voice. The test controls (Copy face, Smile, Talk, Blink, then Recenter/Reset view) are compact icon
-  buttons with tooltips; Track face, Live, model selector and download indicator form the
-  bottom-center call group. Android Chrome uses the MediaPipe
+  face is not required, and manual **Smile/Happy**, **Sad**, **Angry**, **Surprised**, **Curious**,
+  **Warm** (each auto-clears after 5 s), **Talk**, **Blink** and always-on idle motion overlays
+  still work on top; **Talk** plays the avatar's configured TTS voice. The test controls (Copy
+  face, Smile, Sad, Angry, Surprised, Curious, Warm, Talk, Blink, then Recenter/Reset view) are
+  compact icon buttons with tooltips; Track face, Live, model selector and download indicator form
+  the bottom-center call group. Android Chrome uses the MediaPipe
   CPU delegate first (desktop tries GPU first) and both automatically fall back to CPU if GPU
   detection fails; `?mpDelegate=cpu|gpu` overrides the delegate.
 
@@ -74,8 +75,9 @@ either is turned on and stops when both are off:
 
 The HUD is grouped by function and kept out of the avatar's way: the **Avatar Live** brand bubble
 (with the grouped **Ready in … s** badge) sits top left; the icon-only test controls (**Copy face**,
-**Smile** with a 5 s auto-clear, **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top
-center; **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
+**Smile/Happy**, **Sad**, **Angry**, **Surprised**, **Curious**, **Warm** — each with a 5 s
+auto-clear — **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top center;
+**WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
 group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
 (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
 icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
@@ -102,16 +104,20 @@ hands-free on-device conversation:
   server and no weights are committed to this repository. User and streamed assistant replies appear
   as Markdown-rendered chat bubbles (with the current avatar's name above replies) under the
   transcript in the left panel. Pressing Live starts downloading the selected model if needed, and
-  the download indicator reports progress, readiness or errors; changing the selector unloads the
-  current model and loads the new choice when Live is active. Turning Live off ends the
-  conversation: the model history is cleared and the left speech/chat panel is hidden until the
-  next Live session.
+  the download indicator reports progress, readiness or errors; the selected model is always
+  re-synced before loading; changing the selector unloads the current model and loads the new
+  choice when Live is active. Streaming chat repaints are coalesced to animation frames and update
+  only the changed message bubble so avatar animation stays responsive during WebGPU generation.
+  Turning Live off ends the conversation: the model history is cleared and the left speech/chat
+  panel is hidden until the next Live session.
 - **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
   whitespace) `tts` segments and queued to the active `MediaPipePlayer` or cloned
-  `PocketWebGpuPlayer`. Segments synthesize sequentially while audio is scheduled gaplessly; the
-  player fires `onEnd` only after every queued segment finishes playing. With TTS **Off**, the
-  avatar uses its silent procedural mouth fallback while the reply streams. Existing avatar TTS
-  engine/voice configuration and manual Talk behavior are unchanged.
+  `PocketWebGpuPlayer`. Pressing Live starts preloading the active TTS model in parallel with the
+  LLM, so the first reply does not wait for TTS download/init; preload failure retries on speak
+  with the existing procedural fallback. Segments synthesize sequentially while audio is scheduled
+  gaplessly; the player fires `onEnd` only after every queued segment finishes playing. With TTS
+  **Off**, the avatar uses its silent procedural mouth fallback while the reply streams. Existing
+  avatar TTS engine/voice configuration and manual Talk behavior are unchanged.
 - **Full-duplex barge-in + browser echo cancellation:** Live keeps the microphone listening while
   the model is thinking or TTS is speaking. Capture starts in processed mode with
   `echoCancellation: true`, `noiseSuppression: true` and `autoGainControl: true`; a fast RMS speech
