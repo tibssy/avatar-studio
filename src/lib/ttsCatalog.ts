@@ -72,12 +72,6 @@ const MODEL_ALIASES: Record<string, TtsEngineId> = {
   'pocket-tts-cpu': 'pocket-cpu',
   'pocket-wasm': 'pocket-cpu',
   cpu: 'pocket-cpu',
-  // Legacy MediaPipe TTS avatar rows/URLs fall back to the Pocket WebGPU path.
-  phonon: 'pocket',
-  'phonon-31m': 'pocket',
-  kokoro: 'pocket',
-  'kokoro-82m': 'pocket',
-  '1': 'pocket',
 };
 
 export function parseTtsEngine(value: string | null | undefined): TtsEngineId | null {

@@ -80,8 +80,7 @@ fixtures are not loaded by the deployed application.
   `pocket-tts-cpu/voices/`. Because cosette and jean are **CC-BY-NC-4.0** (non-commercial), this
   hosting is appropriate only for this non-commercial research demo; replace those voice files
   with commercial-compatible voices before commercial use. Cloned voices are user-uploaded
-  `.safetensors` files and are not distributed with this project. The legacy MediaPipe TTS
-  runtimes/models (Pocket/Phonon/Kokoro) are no longer included.
+  `.safetensors` files and are not distributed with this project.
 
 - **Non-commercial research demo.** LAM-20K weights are CC BY-NC 4.0 per the repository's
   `LICENSE_WEIGHT` (the Hugging Face model-card metadata lists CC BY 4.0; treat as non-commercial

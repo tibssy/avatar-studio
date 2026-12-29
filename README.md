@@ -211,9 +211,8 @@ mouth animation. Built-in voices are Kyutai `pocket-tts-without-voice-cloning`
 
 Per-avatar `tts: { engine, voice }` settings come from the Supabase manifest; local dev without a
 Studio setting falls back to `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|pocket-cpu|off`
-and `?voice=` override for testing. Legacy `phonon` / `kokoro` engine values and non-Alba Pocket
-built-in voices from old manifests normalize to `pocket` + `alba` client-side. The CPU engine can
-be selected explicitly as `pocket-cpu`; it needs no WebGPU adapter.
+and `?voice=` override for testing. The CPU engine can be selected explicitly as `pocket-cpu`; it
+needs no WebGPU adapter.
 
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
 format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in the Editor's
@@ -259,8 +258,7 @@ or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius
 orientation in degrees, applied around the head centre), and optional `tts` is
 `{ engine: "pocket" | "pocket-cpu" | "off", voice: "alba" }` (the 8 built-in voices are
 `alba`, `azelma`, `cosette`, `eponine`, `fantine`, `javert`, `jean`, `marius`; Pocket cloned voices
-use `voice: "clone:<pocket-voice-id>"`; legacy `phonon`/`kokoro` values and non-Alba Pocket voices
-normalize to `pocket` + `alba`). `pocketVoices` lists uploaded cloned voices
+use `voice: "clone:<pocket-voice-id>"`). `pocketVoices` lists uploaded cloned voices
 `[{ id, label, url }]`. It first asks Supabase for the published manifest (`get_avatar_manifest` RPC)
 and falls back to the static `public/avatars/manifest.json` when Supabase is not configured, empty,
 or unreachable. Absolute `https://` URLs are accepted for `url` and `pocketVoices[].url`, so assets
