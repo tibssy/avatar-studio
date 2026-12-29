@@ -4,8 +4,9 @@
  *
  * Polls Supabase `public.avatar_jobs` for queued portrait jobs, downloads the
  * private source portrait, runs the local OMG/LAM Python pipeline, uploads the
- * result ZIP to the public `avatars` bucket, upserts the avatar row and marks
- * the job done.
+ * result ZIP to the public `avatars` bucket (or the private `avatar-private`
+ * bucket with a share token when the job is unpublished), upserts the avatar
+ * row and marks the job done.
  *
  * Requires the local OMG/LAM research checkouts and a service-role key:
  *
@@ -23,6 +24,7 @@
  *   --keep-work              keep downloaded portraits + payloads after a job
  */
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { accessSync, constants } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -258,7 +260,7 @@ function defaultSubtitle(mode, splats, zipSize) {
   return `LAM-20K · ${count} Gaussians · ${mb} MB ZIP`;
 }
 
-async function upsertAvatarRow(job, resultUrl, storagePath, subtitle) {
+async function upsertAvatarRow(job, resultUrl, storagePath, subtitle, shareToken = null) {
   const { data: existing, error: existingError } = await supabase
     .from('avatars')
     .select('id, is_default, sort_order, tts_engine, tts_voice')
@@ -289,8 +291,9 @@ async function upsertAvatarRow(job, resultUrl, storagePath, subtitle) {
       subtitle,
       url: resultUrl,
       storage_path: storagePath,
+      share_token: shareToken,
       published: Boolean(job.published),
-      is_default: isDefault,
+      is_default: isDefault && Boolean(job.published),
       sort_order: sortOrder,
       tts_engine: existing?.tts_engine ?? 'pocket',
       tts_voice: existing?.tts_voice ?? 'alba',
@@ -337,19 +340,25 @@ async function processJob(job, options, python) {
     const zipSize = statSync(zipPath).size;
     const splats = await readPlyVertexCount(zipPath);
     const zipBuffer = readFileSync(zipPath);
-    const storagePath = `${job.avatar_id}.zip`;
+    const published = Boolean(job.published);
+    const shareToken = published ? null : randomBytes(32).toString('base64url');
+    const storagePath = published ? `${job.avatar_id}.zip` : `${shareToken}/${job.avatar_id}.zip`;
+    const bucket = published ? 'avatars' : 'avatar-private';
     const { error: uploadError } = await supabase.storage
-      .from('avatars')
+      .from(bucket)
       .upload(storagePath, zipBuffer, { upsert: true, contentType: 'application/zip' });
     if (uploadError) throw new Error(`Avatar ZIP upload failed: ${uploadError.message}`);
 
-    const { data: publicUrlData } = supabase.storage.from('avatars').getPublicUrl(storagePath);
-    const resultUrl = `${publicUrlData.publicUrl}?v=${Date.now()}`;
+    let resultUrl = '';
+    if (published) {
+      const { data: publicUrlData } = supabase.storage.from('avatars').getPublicUrl(storagePath);
+      resultUrl = `${publicUrlData.publicUrl}?v=${Date.now()}`;
+    }
     const subtitle = (job.subtitle || '').trim() || defaultSubtitle(job.mode, splats, zipSize);
-    await upsertAvatarRow(job, resultUrl, storagePath, subtitle);
+    await upsertAvatarRow(job, resultUrl, storagePath, subtitle, shareToken);
     await updateJob(job.id, {
       status: 'done',
-      result_url: resultUrl,
+      result_url: resultUrl || null,
       error: null,
       completed_at: new Date().toISOString(),
     });

@@ -37,6 +37,11 @@ import {
 import type { TtsMouthShape, TtsStreamHandle } from './lib/ttsPlayback';
 import { resolvePocketBase, tinyAsrModelBase } from './lib/pocket/modelConfig';
 import {
+  PRIVATE_AVATAR_BUCKET,
+  isShareToken,
+  signAvatarAssetWithAnonKey,
+} from './lib/avatarStorage';
+import {
   CLONED_VOICE_PREFIX,
   defaultVoiceFor,
   isClonedVoice,
@@ -114,6 +119,8 @@ interface AvatarManifestEntry {
   label?: string;
   url: string;
   subtitle: string;
+  assetPath?: string;
+  backgroundPath?: string;
   background?: AvatarBackgroundPreset;
   lighting?: AvatarLightingPreset;
   transform?: AvatarTransform;
@@ -148,7 +155,7 @@ const resolvePublicUrl = (path: string): string =>
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
-let manifestSource: 'static' | 'supabase' = 'static';
+let manifestSource: 'static' | 'supabase' | 'share' = 'static';
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -217,11 +224,16 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     undefined;
   const tts = normalizeAvatarTts(raw.tts);
   if (tts && talkText) tts.text = talkText;
+  const assetPath = typeof raw.assetPath === 'string' && raw.assetPath.trim() ? raw.assetPath.trim() : undefined;
+  const backgroundPath =
+    typeof raw.backgroundPath === 'string' && raw.backgroundPath.trim() ? raw.backgroundPath.trim() : undefined;
   return {
     id: raw.id,
     label: typeof raw.label === 'string' ? raw.label : undefined,
     url: raw.url,
     subtitle: raw.subtitle,
+    ...(assetPath ? { assetPath } : {}),
+    ...(backgroundPath ? { backgroundPath } : {}),
     ...(background ? { background } : {}),
     ...(lighting ? { lighting } : {}),
     ...(transform ? { transform } : {}),
@@ -293,6 +305,33 @@ async function loadAvatarManifest(): Promise<AvatarManifest> {
   } catch (error) {
     console.warn('[lab] Could not load avatars/manifest.json; using the built-in default.', error);
     return FALLBACK_MANIFEST;
+  }
+}
+
+async function loadSharedAvatarManifest(token: string): Promise<AvatarManifest | null> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !isShareToken(token)) return null;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_shared_avatar`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ share_token_input: token }),
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = normalizeManifest(await response.json());
+    return manifest && manifest.avatars.length === 1 ? manifest : null;
+  } catch (error) {
+    console.warn('[lab] Private avatar link could not be resolved.', error);
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -437,6 +476,8 @@ function need<T extends HTMLElement>(id: string): T {
 const stage = need<HTMLDivElement>('avatar-stage');
 const subtitle = need<HTMLSpanElement>('lab-subtitle');
 const progressPill = need<HTMLSpanElement>('lab-progress');
+const avatarPicker = need<HTMLLabelElement>('lab-avatar-picker');
+const avatarSelect = need<HTMLSelectElement>('lab-avatar-select');
 const loader = need<HTMLDivElement>('lab-loader');
 const loaderText = need<HTMLSpanElement>('lab-loader-text');
 const errorBox = need<HTMLDivElement>('lab-error');
@@ -583,7 +624,103 @@ let avatar: AvatarManifestEntry = {
 };
 watermark.hidden = false;
 
+class SharedAvatarLinkError extends Error {
+  constructor() {
+    super('This private avatar link is invalid or has been revoked.');
+    this.name = 'SharedAvatarLinkError';
+  }
+}
+
+function ensureSharePageMeta(): void {
+  let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+  if (!robots) {
+    robots = document.createElement('meta');
+    robots.name = 'robots';
+    document.head.appendChild(robots);
+  }
+  robots.content = 'noindex,nofollow';
+  let referrer = document.querySelector<HTMLMetaElement>('meta[name="referrer"]');
+  if (!referrer) {
+    referrer = document.createElement('meta');
+    referrer.name = 'referrer';
+    document.head.appendChild(referrer);
+  }
+  referrer.content = 'no-referrer';
+}
+
+function renderAvatarPicker(manifest: AvatarManifest, selectedId: string): void {
+  if (EMBEDDED || manifestSource === 'share' || manifest.avatars.length <= 1) {
+    avatarPicker.hidden = true;
+    return;
+  }
+  avatarSelect.innerHTML = '';
+  for (const entry of manifest.avatars) {
+    const option = document.createElement('option');
+    option.value = entry.id;
+    option.textContent = entry.label || entry.id;
+    avatarSelect.appendChild(option);
+  }
+  avatarSelect.value = selectedId;
+  avatarSelect.onchange = () => {
+    const next = new URL(window.location.href);
+    next.searchParams.set('avatar', avatarSelect.value);
+    next.searchParams.delete('share');
+    window.location.assign(next.href);
+  };
+  avatarPicker.hidden = false;
+}
+
+async function resolveSharedAvatar(token: string): Promise<void> {
+  const manifest = await loadSharedAvatarManifest(token);
+  if (!manifest) throw new SharedAvatarLinkError();
+  const entry = manifest.avatars[0];
+  if (!entry.assetPath) throw new SharedAvatarLinkError();
+  let signedZipUrl: string;
+  try {
+    signedZipUrl = await signAvatarAssetWithAnonKey(
+      SUPABASE_URL,
+      SUPABASE_ANON_KEY,
+      PRIVATE_AVATAR_BUCKET,
+      entry.assetPath,
+    );
+  } catch {
+    throw new SharedAvatarLinkError();
+  }
+  let signedBackgroundUrl: string | undefined;
+  if (entry.backgroundPath) {
+    try {
+      signedBackgroundUrl = await signAvatarAssetWithAnonKey(
+        SUPABASE_URL,
+        SUPABASE_ANON_KEY,
+        PRIVATE_AVATAR_BUCKET,
+        entry.backgroundPath,
+      );
+    } catch (error) {
+      console.warn('[lab] Shared avatar background could not be signed.', error);
+    }
+  }
+  avatarManifest = manifest;
+  manifestSource = 'share';
+  avatarId = entry.id;
+  avatar = {
+    ...entry,
+    url: signedZipUrl,
+    ...(signedBackgroundUrl
+      ? { background: { ...(entry.background ?? { mode: 'image' }), url: signedBackgroundUrl } }
+      : {}),
+  };
+  ensureSharePageMeta();
+  avatarPicker.hidden = true;
+  subtitle.textContent = avatar.subtitle;
+  document.title = avatar.label ? `Gaussian Avatar Live — ${avatar.label}` : 'Gaussian Avatar Live — 3DGS';
+}
+
 async function resolveAvatar(): Promise<void> {
+  const shareToken = (params.get('share') ?? '').trim();
+  if (shareToken) {
+    await resolveSharedAvatar(shareToken);
+    return;
+  }
   const manifest = await loadAvatarManifest();
   avatarManifest = manifest;
   const requestedId = params.get('avatar');
@@ -611,6 +748,7 @@ async function resolveAvatar(): Promise<void> {
     avatarId = entry.id;
     avatar = { ...entry, url: resolvePublicUrl(entry.url) };
   }
+  renderAvatarPicker(manifest, avatarId);
   subtitle.textContent = avatar.subtitle;
   document.title = avatar.label ? `Gaussian Avatar Live — ${avatar.label}` : 'Gaussian Avatar Live — 3DGS';
 }
@@ -3433,11 +3571,12 @@ async function loadAvatar(): Promise<void> {
       readyMs,
       avatar: avatarId,
       manifestSource,
+      shared: manifestSource === 'share',
       avatars: avatarManifest.avatars.map((item) => ({
         id: item.id,
         label: item.label ?? item.id,
         subtitle: item.subtitle,
-        url: resolvePublicUrl(item.url),
+        url: manifestSource === 'share' && item.id === avatarId ? avatar.url : resolvePublicUrl(item.url),
         background: item.background ?? null,
         lighting: item.lighting ?? null,
         transform: item.transform ?? null,
@@ -3681,6 +3820,15 @@ async function loadAvatar(): Promise<void> {
     };
     requestAnimationFrame(frame);
   } catch (error) {
+    if (error instanceof SharedAvatarLinkError) {
+      loader.hidden = true;
+      progressPill.textContent = 'Link unavailable';
+      progressPill.classList.add('lab-pill-error');
+      subtitle.textContent = 'Private avatar unavailable';
+      setStatus('This private avatar link is invalid or has been revoked.', true);
+      setError('This private avatar link is invalid or has been revoked. Ask the owner for a new link.');
+      return;
+    }
     console.error('[lab] Failed to initialize the Gaussian renderer.', error);
     loader.hidden = true;
     progressPill.textContent = 'Renderer failed';

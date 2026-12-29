@@ -22,12 +22,14 @@ quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
 ## Current avatar
 
-The deployed app serves one default avatar: **Elf me 01** (`public/avatars/elf-me-01-refined.zip`),
-built offline with LAM-20K from the project author's own transformed portrait, then jaw/likeness
-refined (`scripts/refine_avatar.py`) and given blink/eyeball occlusion metadata
-(`scripts/iris_occlusion.py`). Source photos are not distributed.
+The deployed app serves published avatars from Supabase Studio and lets visitors switch between
+them with the **Avatar** selector on the public page. The default static fallback is **Elf me 01**
+(`public/avatars/elf-me-01-refined.zip`), built offline with LAM-20K from the project author's own
+transformed portrait, then jaw/likeness refined (`scripts/refine_avatar.py`) and given blink/eyeball
+occlusion metadata (`scripts/iris_occlusion.py`). Source photos are not distributed.
 
-Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
+When Supabase is unavailable, avatars are resolved from the static manifest,
+`public/avatars/manifest.json`:
 
 ```json
 {
@@ -43,9 +45,13 @@ Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
 }
 ```
 
-`?avatar=<id>` selects a manifest entry; unknown ids fall back to `default`. Only avatars declared
-in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared ZIPs in
-`public/avatars/`.
+`?avatar=<id>` selects a published manifest entry; unknown ids fall back to `default`. Only avatars
+declared in the manifest are shipped in the static Pages artifact — `scripts/stage-pages.mjs`
+refuses undeclared ZIPs in `public/avatars/`.
+
+Unpublished Supabase avatars are hidden from the selector and public manifest. Each unpublished
+avatar has a private bearer link (`gaussian-lab.html?share=<token>`) that opens it without login;
+links are generated/revoked from Gaussian Avatar Studio. See [Private avatar links](#private-avatar-links).
 
 ## Camera face following & expression copying
 
@@ -264,6 +270,27 @@ and falls back to the static `public/avatars/manifest.json` when Supabase is not
 or unreachable. Absolute `https://` URLs are accepted for `url` and `pocketVoices[].url`, so assets
 can live in Supabase Storage or any CDN.
 
+### Private avatar links
+
+The **publish** toggle controls public visibility:
+
+- **Published** avatars appear in `get_avatar_manifest()` and the public **Avatar** selector; their
+  ZIP, background image and thumbnail live in the public `avatars`, `backgrounds` and `thumbnails`
+  buckets.
+- **Unpublished** avatars are hidden from the manifest/selector. Their files are copied to the
+  private `avatar-private` Supabase Storage bucket under `<share_token>/…` and removed from the public
+  buckets. The **Unlisted** card in Studio shows a link icon to copy or generate
+  `gaussian-lab.html?share=<token>`, and a revoke icon to invalidate it. Revoking clears the token
+  without changing the public/private state; clicking the link icon again generates a new token and
+  moves the private objects to the new path. Anyone with the link can open the avatar without an
+  account.
+- Opening a private link calls the `get_shared_avatar` RPC, then mints 15-minute signed URLs for the
+  exact private objects (Storage RLS checks the token in the object path). The private page stops
+  requesting new URLs as soon as the token is revoked/rotated; already-issued signed URLs expire
+  within 15 minutes. Private pages send `noindex,nofollow` / `no-referrer`.
+- Publishing an unpublished avatar copies the private files back to the public buckets (with new
+  `?v=` cache-busters), clears the share token and deletes the private copies.
+
 ## Gaussian Avatar Studio (Supabase admin)
 
 The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth (magic link), Postgres and Storage**:
@@ -278,8 +305,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   portrait in the private `portraits` bucket and inserts a queued row into `public.avatar_jobs`.
   Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM/UIKA
   Python environments and a `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` (never `VITE_`): it claims the
-  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket,
-  upserts the avatar row and marks the job done/error. The Studio polls job status, shows only queued/running
+  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket
+  (or the private `avatar-private` bucket when the job is unpublished), upserts the avatar row and
+  marks the job done/error. The Studio polls job status, shows only queued/running
   jobs, and refreshes the thumbnail when a published job completes. Source portraits are removed from
   the private bucket after a successful build;
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
@@ -290,9 +318,11 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   **PocketTTS cloned voices** upload/delete and **Set as default** (previews through the real lab
   renderer; no ZIP extraction or editable splat mesh); a **favorite star** (multiple avatars can be
   favorites — stored as `is_favorite`, exposed as `favorite` in the manifest for a future favorites
-  shelf); plus open-in-Avatar-Live, publish/unpublish, reorder and delete actions;
-- upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
-  `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
+  shelf); plus open-in-Avatar-Live, publish/unpublish, reorder, private-link copy/revoke (for
+  unpublished avatars) and delete actions;
+- upload pre-built avatar ZIPs (validated for `offset.ply`, `skin.glb`, `animation.glb`,
+  `vertex_order.json`, max 25 MB): published uploads go to the public `avatars` bucket, unpublished
+  uploads go directly to the private `avatar-private` bucket with a generated share token;
 - in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M (WebGPU)`,
   `PocketTTS-100M (CPU)` or `Off`) and **Voice** (one of the 8 built-in voices or cloned),
   optionally set the **Talk text** phrase
@@ -307,8 +337,8 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as
   `clone:<id>` choices in the **Avatar voice** selector for PocketTTS avatars;
 - in the Editor, configure **per-avatar default background and lighting presets**: Studio,
-  Gradient (From/To + swatches) or **uploaded background image** (stored in the public `backgrounds`
-  bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
+  Gradient (From/To + swatches) or **uploaded background image** (stored in the public
+  `backgrounds` bucket — or `avatar-private` for unpublished avatars — max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
   edges to transparency like the avatar's Gaussian splat silhouette — plus light color, brightness,
   intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene metres), **size**
   (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre; use **Set as default**
@@ -343,14 +373,16 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   editing controls: visitors only interact with the avatar. URL params (`?bg=...&lightColor=...`)
   can still override the preset for shared links, and the static `manifest.json` stays as a fallback.
 
-Setup (already applied to the `avatar-studio` project, documented for reproductions):
+Setup (apply new migrations to the `avatar-studio` project; documented for reproductions):
 
 1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` through
-   `0011_tts_models_bucket.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
-   presets, `is_favorite`, `thumbnail_url`, `tts_engine` and `tts_voice`), `public.pocket_voices`,
-   `public.avatar_jobs` and `public.admins`, RLS policies, the `get_avatar_manifest()` and
-   `set_default_avatar()` RPCs, the public `avatars`, `backgrounds`, `thumbnails` and `pocket-voices`
-   buckets with admin-only writes, and the private `portraits` bucket for queued creation jobs.
+   `0012_private_avatar_links.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
+   presets, `is_favorite`, `thumbnail_url`, `tts_engine`, `tts_voice`, `background_path`,
+   `thumbnail_path` and `share_token`), `public.pocket_voices`, `public.avatar_jobs` and
+   `public.admins`, RLS policies, the `get_avatar_manifest()`, `get_shared_avatar(text)`,
+   `set_default_avatar()` and `can_read_shared_avatar_asset()` functions, the public `avatars`,
+   `backgrounds`, `thumbnails` and `pocket-voices` buckets with admin-only writes, and the private
+   `portraits` and `avatar-private` buckets.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -368,9 +400,11 @@ Setup (already applied to the `avatar-studio` project, documented for reproducti
 
 Security notes: the publishable key is public by design; RLS restricts avatar writes and storage
 uploads to users listed in `public.admins`. Portrait creation stores source photos temporarily in the
-private `portraits` bucket for the local worker and removes them after a successful build; generated
-avatar ZIPs, background images and thumbnails are stored in public buckets because the app is public —
-keep the non-commercial/AI-generated notices.
+private `portraits` bucket for the local worker and removes them after a successful build. Published
+avatar ZIPs, background images and thumbnails are public because the app is public; unpublished avatar
+assets live in the private `avatar-private` bucket and are reachable only through a revocable bearer
+link and short-lived signed URLs. A private link is a capability URL: anyone who receives it can open
+that avatar until it is revoked. Keep the non-commercial/AI-generated notices.
 If Supabase env vars are missing, `/admin.html` shows a setup message and Avatar Live uses the static
 manifest.
 
@@ -408,7 +442,8 @@ with fixed camera/body, wheel zoom/reset, absence of main-page scene editing con
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
 emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
-lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
+lab root, mocked Supabase manifest, published-avatar selector, private `?share=<token>` pages,
+admin unpublish/share/revoke controls, avatar ZIP, notices, admin login/config state,
 watermark/disclosure and MediaPipe/model subpath requests. `pnpm test:editor` mocks Supabase
 auth/storage and verifies brush edits, undo/redo/reset, rig-preserving ZIP repack and save.
 
@@ -485,6 +520,7 @@ src/
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
   avatarGhost.ts               shared per-avatar transparency/ghost-edge preset schema + normalization
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
+  lib/avatarStorage.ts         private avatar bucket helpers, share tokens, signed URLs and object copy/remove
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)
   lib/pocketWebgpuTts.ts       PocketTTS streaming player for WebGPU/CPU workers (built-in + cloned voices), chunk scheduler + envelope mouth
@@ -523,6 +559,7 @@ supabase/migrations/0008_avatar_job_uika_mode.sql  allow UIKA 82k job mode
 supabase/migrations/0009_avatar_job_lam80k_mode.sql  allow LAM 80k job mode
 supabase/migrations/0010_avatar_job_morph_modes.sql  allow full/reduced 30-morph variants
 supabase/migrations/0011_tts_models_bucket.sql  public tts-models storage bucket (hosted PocketTTS voices)
+supabase/migrations/0012_private_avatar_links.sql  private avatar bucket, share tokens/RPC and signed-URL policies
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        GNU GPL v3.0 or later (combined app; third-party components remain under their own licenses)

@@ -211,6 +211,66 @@ button {
   font-size: 0.67rem;
 }
 
+.lab-avatar-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: 2px;
+  padding-left: 9px;
+  border-left: 1px solid var(--line);
+}
+
+.lab-avatar-picker[hidden] {
+  display: none;
+}
+
+.lab-avatar-picker-label {
+  color: var(--muted);
+  font-size: 0.65rem;
+  font-weight: 620;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.lab-avatar-select {
+  height: 30px;
+  min-width: 0;
+  max-width: 160px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(7, 12, 21, 0.65);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.72rem;
+  font-weight: 560;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.lab-avatar-select option {
+  background: #0b1220;
+  color: var(--text);
+}
+
+.lab-avatar-select:focus {
+  outline: 2px solid rgba(94, 234, 212, 0.4);
+  outline-offset: 1px;
+}
+
+@media (max-width: 820px) {
+  .lab-avatar-picker {
+    flex: 1 1 auto;
+    justify-content: flex-end;
+  }
+
+  .lab-avatar-select {
+    max-width: 42vw;
+  }
+}
+
 .lab-pill-btn {
   pointer-events: auto;
   cursor: pointer;
