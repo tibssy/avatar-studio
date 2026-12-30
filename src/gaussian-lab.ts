@@ -516,10 +516,23 @@ const params = new URLSearchParams(window.location.search);
 const EMBEDDED = params.get('embed') === '1';
 // Rendering is capped to 60 fps by default, even on high-refresh displays;
 // ?fps=30 selects the lower-power option and the topbar pill toggles the cap.
-// Idle/listening and LLM-prefill frames are progressively throttled so the
-// avatar does not continuously saturate the GPU while nothing is happening.
+// Truly idle/listening periods are throttled so the avatar does not
+// continuously saturate the GPU; active Live turns and interactions stay at
+// the manual cap.
 const IDLE_RENDER_FPS = 24;
-const THINKING_RENDER_FPS = 20;
+const DEFAULT_SHELL_CULL_THRESHOLD = -0.5;
+let shellCullAlphaBoost = (() => {
+  const parsed = Number(params.get('shellBoost'));
+  return Number.isFinite(parsed) && parsed >= 1 ? Math.min(4, parsed) : 1;
+})();
+let shellCullThreshold = (() => {
+  const raw = params.get('shellCull');
+  if (raw === null || raw === '') return -1;
+  if (raw === 'on' || raw === 'true') return DEFAULT_SHELL_CULL_THRESHOLD;
+  if (raw === 'off' || raw === 'false' || raw === '0') return -1;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) ? Math.max(-1, Math.min(0.9, parsed)) : -1;
+})();
 let targetFps: 30 | 60 = params.get('fps') === '30' ? 30 : 60;
 let nextRenderAt = 0;
 let renderedFrameCount = 0;
@@ -528,7 +541,7 @@ const renderIntervals: number[] = [];
 let lastRenderTimestamp = 0;
 let lastRenderMode: RenderMode | null = null;
 let interactionUntil = 0;
-type RenderMode = 'active' | 'thinking' | 'idle';
+type RenderMode = 'active' | 'idle';
 const perfLongTasks: Array<{ at: number; duration: number }> = [];
 let perfOverlayTimer = 0;
 
@@ -562,23 +575,15 @@ stage.addEventListener(
 );
 stage.addEventListener('wheel', markRenderInteraction, { passive: true });
 
-function isLlmPrefillActive(): boolean {
-  return (
-    liveEnabled &&
-    (livePhase === 'thinking' || llmState.generating) &&
-    ttsMode !== 'playing' &&
-    !proceduralTalkActive
-  );
-}
-
 function currentRenderMode(): RenderMode {
   if (EMBEDDED) return 'active';
-  if (isLlmPrefillActive()) return 'thinking';
   if (
     cameraOn ||
     talking ||
     manualEmotion ||
+    livePhase === 'thinking' ||
     livePhase === 'speaking' ||
+    llmState.generating ||
     performance.now() < interactionUntil
   ) {
     return 'active';
@@ -587,7 +592,7 @@ function currentRenderMode(): RenderMode {
 }
 
 function effectiveRenderFps(mode: RenderMode): number {
-  const desired = mode === 'active' ? targetFps : mode === 'thinking' ? THINKING_RENDER_FPS : IDLE_RENDER_FPS;
+  const desired = mode === 'active' ? targetFps : IDLE_RENDER_FPS;
   return Math.max(1, Math.min(targetFps, desired));
 }
 
@@ -595,7 +600,7 @@ function updateFpsButton(): void {
   fpsBtn.textContent = `${targetFps} FPS`;
   fpsBtn.title =
     `${targetFps === 30 ? 'Manual render cap: 30 fps' : 'Manual render cap: 60 fps'} ` +
-    `(idle ${IDLE_RENDER_FPS} fps, LLM prefill ${THINKING_RENDER_FPS} fps) — click for ` +
+    `(idle ${IDLE_RENDER_FPS} fps) — click for ` +
     `${targetFps === 30 ? '60' : '30'} fps`;
   updateToggle(fpsBtn, targetFps === 30);
 }
@@ -616,7 +621,6 @@ function getRenderStats(): {
   mode: RenderMode;
   effectiveFps: number;
   idleFps: number;
-  thinkingFps: number;
 } {
   const span =
     renderTimestamps.length > 1
@@ -631,7 +635,6 @@ function getRenderStats(): {
     mode,
     effectiveFps: effectiveRenderFps(mode),
     idleFps: IDLE_RENDER_FPS,
-    thinkingFps: THINKING_RENDER_FPS,
   };
 }
 
@@ -751,11 +754,28 @@ const TINYASR_WASM_BASE = new URL(`${import.meta.env.BASE_URL}tinyasr/`, window.
 const TINYASR_MODEL_BASE = resolvePocketBase(tinyAsrModelBase(), window.location.href);
 const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest => {
   const normalized = (value ?? '').trim().toLowerCase();
+  if (normalized === 'wllama' || normalized === 'llama.cpp' || normalized === 'llamacpp') {
+    return 'llamacpp';
+  }
   return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
 };
 const LLM_BACKEND: LlmBackendRequest = parseLlmBackend(
   params.get('llmBackend') ?? (import.meta.env.VITE_LLM_BACKEND as string | undefined),
 );
+const LLM_LLAMACPP = LLM_BACKEND === 'llamacpp';
+const parseOptionalIntParam = (name: string, min = 0): number | undefined => {
+  const raw = params.get(name);
+  if (raw === null || raw.trim() === '') return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return undefined;
+  return Math.max(min, Math.floor(parsed));
+};
+const LLAMA_GPU_LAYERS = parseOptionalIntParam('llamaGpuLayers', 0);
+const LLAMA_BATCH = parseOptionalIntParam('llamaBatch', 1);
+const LLAMA_UBATCH = parseOptionalIntParam('llamaUbatch', 1);
+const LLAMA_CONTEXT = parseOptionalIntParam('llamaContext', 512);
+const LLAMA_VERBOSE = params.get('llamaVerbose') === '1' || params.get('llamaVerbose') === 'true';
+const LLAMA_WARMUP = params.get('llamaWarmup') !== '0' && params.get('llamaWarmup') !== 'false';
 const LLM_MODEL_RAW = (params.get('llmModel') ?? (import.meta.env.VITE_LLM_MODEL as string | undefined) ?? '').trim();
 const LLM_MODEL_OVERRIDE: LlmModelId | undefined = isLlmModelId(LLM_MODEL_RAW) ? LLM_MODEL_RAW : undefined;
 const LLM_MODEL_HOST = (
@@ -916,6 +936,7 @@ let renderer: GaussianSplatRenderer | null = null;
 let viewer: ViewerLike | null = null;
 let controls: OrbitControls | null = null;
 let eyeRecolorTexture: DataTexture | null = null;
+let shellNormalTexture: DataTexture | null = null;
 
 const currentWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
@@ -1127,6 +1148,12 @@ interface LiveVoice {
 
 let llmClient: LocalLlmClient | null = null;
 let llmState: LlmState = createEmptyLlmState(LLM_MODEL_OVERRIDE ?? DEFAULT_LLM_MODEL_ID);
+if (LLM_LLAMACPP) {
+  llmState = {
+    ...llmState,
+    status: 'Downloads a GGUF model from Hugging Face and runs on llama.cpp WebGPU.',
+  };
+}
 let liveEnabled = false;
 let livePhase: LivePhase = 'idle';
 let liveTurn = 0;
@@ -2397,6 +2424,181 @@ function applyAvatarGhost(): void {
   uniforms.uAvatarGhostAmount.value = avatarGhost.edgeAmount;
   uniforms.uAvatarGhostInner.value = avatarGhost.innerRadius;
   uniforms.uAvatarGhostFeather.value = avatarGhost.feather;
+  applyShellCulling();
+}
+
+function effectiveShellCullThreshold(): number {
+  // Preserve back-side density when the avatar is globally translucent; ghost
+  // edge fading is a 2D silhouette mask and does not reveal the back inside.
+  if (avatarGhost.transparency > 0.01) return -1;
+  return shellCullThreshold;
+}
+
+function applyShellCulling(): void {
+  const uniforms = viewer?.splatMesh?.material?.uniforms;
+  if (!uniforms?.uShellCullThreshold) return;
+  uniforms.uShellCullThreshold.value = effectiveShellCullThreshold();
+  if (uniforms.uShellAlphaBoost) uniforms.uShellAlphaBoost.value = shellCullAlphaBoost;
+}
+
+function buildShellNormalTexture(): { texture: DataTexture; width: number; height: number } | null {
+  const mesh = (viewer?.splatMesh as unknown as {
+    flameModel?: {
+      geometry?: {
+        attributes?: {
+          position?: { array?: ArrayLike<number>; count?: number };
+        };
+        index?: { array?: ArrayLike<number>; count?: number } | null;
+      };
+    };
+  } | undefined)?.flameModel;
+  const geometry = mesh?.geometry;
+  const position = geometry?.attributes?.position;
+  const positions = position?.array;
+  if (!position || !positions) return null;
+  const count = position.count ?? Math.floor(positions.length / 3);
+  if (count <= 0) return null;
+  const indices = geometry?.index?.array;
+  const normals = new Float32Array(count * 3);
+  const addFace = (a: number, b: number, c: number): void => {
+    if (a < 0 || b < 0 || c < 0 || a >= count || b >= count || c >= count) return;
+    const ax = positions[a * 3];
+    const ay = positions[a * 3 + 1];
+    const az = positions[a * 3 + 2];
+    const abx = positions[b * 3] - ax;
+    const aby = positions[b * 3 + 1] - ay;
+    const abz = positions[b * 3 + 2] - az;
+    const acx = positions[c * 3] - ax;
+    const acy = positions[c * 3 + 1] - ay;
+    const acz = positions[c * 3 + 2] - az;
+    const nx = aby * acz - abz * acy;
+    const ny = abz * acx - abx * acz;
+    const nz = abx * acy - aby * acx;
+    normals[a * 3] += nx;
+    normals[a * 3 + 1] += ny;
+    normals[a * 3 + 2] += nz;
+    normals[b * 3] += nx;
+    normals[b * 3 + 1] += ny;
+    normals[b * 3 + 2] += nz;
+    normals[c * 3] += nx;
+    normals[c * 3 + 1] += ny;
+    normals[c * 3 + 2] += nz;
+  };
+  if (indices && indices.length >= 3) {
+    for (let i = 0; i + 2 < indices.length; i += 3) {
+      addFace(Number(indices[i]), Number(indices[i + 1]), Number(indices[i + 2]));
+    }
+  } else {
+    for (let i = 0; i + 8 < positions.length; i += 9) {
+      const base = i / 3;
+      addFace(base, base + 1, base + 2);
+    }
+  }
+  let radialDot = 0;
+  for (let i = 0; i < count; i += 1) {
+    const b = i * 3;
+    const nx = normals[b];
+    const ny = normals[b + 1];
+    const nz = normals[b + 2];
+    const length = Math.hypot(nx, ny, nz);
+    if (length > 1e-8) {
+      normals[b] = nx / length;
+      normals[b + 1] = ny / length;
+      normals[b + 2] = nz / length;
+    } else {
+      normals[b] = 0;
+      normals[b + 1] = 0;
+      normals[b + 2] = 1;
+    }
+    radialDot +=
+      normals[b] * (positions[b] - HEAD_CENTER.x) +
+      normals[b + 1] * (positions[b + 1] - HEAD_CENTER.y) +
+      normals[b + 2] * (positions[b + 2] - HEAD_CENTER.z);
+  }
+  // Ensure triangle winding agrees with an outward-facing head normal.
+  if (radialDot < 0) {
+    for (let i = 0; i < normals.length; i += 1) normals[i] *= -1;
+  }
+
+  const width = 256;
+  const height = Math.ceil(count / width);
+  const data = new Float32Array(width * height * 4);
+  for (let i = 0; i < count; i += 1) {
+    data[i * 4] = normals[i * 3];
+    data[i * 4 + 1] = normals[i * 3 + 1];
+    data[i * 4 + 2] = normals[i * 3 + 2];
+    data[i * 4 + 3] = 1;
+  }
+  const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  texture.minFilter = NearestFilter;
+  texture.magFilter = NearestFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return { texture, width, height };
+}
+
+function installAvatarShellCulling(): void {
+  const material = viewer?.splatMesh?.material;
+  if (!material || material.vertexShader.includes('uShellCullThreshold')) return;
+  const normals = buildShellNormalTexture();
+  if (!normals) {
+    console.warn('[lab] Avatar shell-culling normals unavailable; skipping shell culling.');
+    return;
+  }
+  const marker = 'vColor = uintToRGBAVec(sampledCenterColor.r);';
+  if (!material.vertexShader.includes(marker)) {
+    normals.texture.dispose();
+    console.warn('[lab] Avatar shell-culling shader hook could not be installed.');
+    return;
+  }
+  shellNormalTexture?.dispose();
+  shellNormalTexture = normals.texture;
+  const earlyMarker = 'vec3 splatCenter = uintBitsToFloat(uvec3(sampledCenter));';
+  if (!material.vertexShader.includes(earlyMarker)) {
+    normals.texture.dispose();
+    shellNormalTexture = null;
+    console.warn('[lab] Avatar shell-culling early hook could not be installed.');
+    return;
+  }
+  material.vertexShader = material.vertexShader
+    .replace(
+      'varying vec4 vColor;',
+      `varying vec4 vColor;
+uniform highp sampler2D uShellNormalTexture;
+uniform vec2 uShellNormalTextureSize;
+uniform float uShellCullThreshold;
+uniform float uShellAlphaBoost;`,
+    )
+    .replace(
+      earlyMarker,
+      `${earlyMarker}
+            if (uShellCullThreshold > -0.999) {
+                ivec2 shellUV = ivec2(
+                    int(uint(splatIndex) % uint(uShellNormalTextureSize.x)),
+                    int(uint(splatIndex) / uint(uShellNormalTextureSize.x))
+                );
+                vec3 shellNormalLocal = texelFetch(uShellNormalTexture, shellUV, 0).xyz;
+                vec3 shellNormalWorld = normalize(mat3(modelMatrix) * shellNormalLocal);
+                vec3 shellCenterWorld = (modelMatrix * vec4(splatCenter, 1.0)).xyz;
+                vec3 shellToCamera = normalize(cameraPosition - shellCenterWorld);
+                if (dot(shellNormalWorld, shellToCamera) < uShellCullThreshold) {
+                    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+                    return;
+                }
+            }`,
+    )
+    .replace(
+      marker,
+      `${marker}
+            if (uShellCullThreshold > -0.999 && uShellAlphaBoost > 1.001) {
+                vColor.a = 1.0 - pow(clamp(1.0 - vColor.a, 0.0, 1.0), uShellAlphaBoost);
+            }`,
+    );
+  material.uniforms.uShellNormalTexture = { value: normals.texture };
+  material.uniforms.uShellNormalTextureSize = { value: new Vector2(normals.width, normals.height) };
+  material.uniforms.uShellCullThreshold = { value: effectiveShellCullThreshold() };
+  material.uniforms.uShellAlphaBoost = { value: shellCullAlphaBoost };
+  material.needsUpdate = true;
 }
 
 function installEyeRecolor(): void {
@@ -2649,6 +2851,7 @@ function configureScene(): void {
   installDynamicLighting();
   installEyeRecolor();
   installAvatarGhost();
+  installAvatarShellCulling();
 
 }
 
@@ -3184,7 +3387,7 @@ function populateLlmModels(): void {
   for (const spec of LLM_MODELS) {
     const option = document.createElement('option');
     option.value = spec.id;
-    option.textContent = `${spec.label} · ~${formatLlmDownloadSize(spec, 'webgpu')}`;
+    option.textContent = `${spec.label} · ~${formatLlmDownloadSize(spec, LLM_LLAMACPP ? 'llamacpp' : 'webgpu')}`;
     option.title = `${spec.summary} — ${spec.note}`;
     llmModelSelect.append(option);
   }
@@ -3349,7 +3552,7 @@ function renderLlmUi(): void {
     llmUiFrame = 0;
   }
   if (llmModelSelect.value !== llmState.modelId) llmModelSelect.value = llmState.modelId;
-  const backend = llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
+  const backend = LLM_LLAMACPP ? 'llamacpp' : llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
   for (const option of Array.from(llmModelSelect.options)) {
     const spec = getLlmModel(option.value);
     if (!spec) continue;
@@ -3401,6 +3604,12 @@ function getLlmClient(): LocalLlmClient {
       remoteHost: LLM_MODEL_HOST || undefined,
       modelId: LLM_MODEL_OVERRIDE,
       backend: LLM_BACKEND,
+      llamaGpuLayers: LLAMA_GPU_LAYERS,
+      llamaBatch: LLAMA_BATCH,
+      llamaUbatch: LLAMA_UBATCH,
+      llamaContext: LLAMA_CONTEXT,
+      llamaVerbose: LLAMA_VERBOSE,
+      llamaWarmup: LLAMA_WARMUP,
       systemPrompt: avatar.llmSystemPrompt,
       onUpdate: (state) => {
         const wasGenerating = llmState.generating;
@@ -3567,6 +3776,8 @@ async function cleanup(): Promise<void> {
   disposeBackgroundTexture();
   eyeRecolorTexture?.dispose();
   eyeRecolorTexture = null;
+  shellNormalTexture?.dispose();
+  shellNormalTexture = null;
   controls?.dispose();
   controls = null;
   faceEngine?.landmarker.close();
@@ -3748,6 +3959,33 @@ async function loadAvatar(): Promise<void> {
         ...cloneAvatarGhost(avatarGhost),
         shaderInstalled: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uAvatarGhostEnabled')),
       }),
+      getShellCulling: () => ({
+        enabled: effectiveShellCullThreshold() > -0.999,
+        threshold: effectiveShellCullThreshold(),
+        configuredThreshold: shellCullThreshold,
+        alphaBoost: shellCullAlphaBoost,
+        shaderInstalled: Boolean(viewer?.splatMesh?.material?.vertexShader.includes('uShellCullThreshold')),
+      }),
+      setShellCulling: (value: unknown) => {
+        if (value === false || value === 'off' || value === 0) shellCullThreshold = -1;
+        else if (value === true || value === 'on') shellCullThreshold = DEFAULT_SHELL_CULL_THRESHOLD;
+        else {
+          const parsed = Number(value);
+          if (Number.isFinite(parsed)) shellCullThreshold = Math.max(-1, Math.min(0.9, parsed));
+        }
+        applyShellCulling();
+        return {
+          enabled: effectiveShellCullThreshold() > -0.999,
+          threshold: effectiveShellCullThreshold(),
+          configuredThreshold: shellCullThreshold,
+        };
+      },
+      setShellAlphaBoost: (value: unknown) => {
+        const parsed = Number(value);
+        if (Number.isFinite(parsed)) shellCullAlphaBoost = Math.max(1, Math.min(4, parsed));
+        applyShellCulling();
+        return shellCullAlphaBoost;
+      },
       getSttState: () => ({ ...sttState, ...(sttClient?.getState() ?? {}) }),
       startLiveStt,
       stopLiveStt,
@@ -3781,6 +4019,7 @@ async function loadAvatar(): Promise<void> {
         renderLlmUi();
       },
       sendLlmMessage: (text: unknown) => getLlmClient().generate(String(text ?? '')),
+      cancelLlmGeneration: () => llmClient?.cancelGeneration() ?? Promise.resolve(),
       clearLlmMessages: () => {
         llmClient?.clearMessages();
         renderLlmUi();

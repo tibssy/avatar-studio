@@ -154,7 +154,7 @@ try {
     `Unexpected staged avatar files: ${stagedFiles.join(', ')}`,
   );
   assert(!existsSync(join(distPages, 'ffmpeg')), 'ffmpeg assets must not be staged.');
-  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md', 'llm/ort-wasm-simd-threaded.asyncify.wasm', 'llm/ort-wasm-simd-threaded.asyncify.mjs']) {
+  for (const file of ['index.html', 'gaussian-lab.html', 'admin.html', 'editor.html', 'avatar-editor.html', 'notices.html', 'LICENSE', 'THIRD_PARTY_NOTICES.md', '.nojekyll', 'tinyasr/tinyasr.wasm', 'tinyasr/tinyasr-relaxed.wasm', 'tinyasr/LICENSE', 'tinyasr/SOURCE.md', 'llm/ort-wasm-simd-threaded.asyncify.wasm', 'llm/ort-wasm-simd-threaded.asyncify.mjs', 'llm/wllama.wasm']) {
     assert(existsSync(join(distPages, file)), `Missing staged file: ${file}`);
   }
   const builtHtml = readFileSync(join(distPages, 'index.html'), 'utf8');

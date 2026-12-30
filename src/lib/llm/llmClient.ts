@@ -25,6 +25,7 @@ import {
   type LlmState,
   type LlmVisibleMessage,
 } from './protocol';
+import type { ChatCompletionChunk, DownloadOptions, LoadModelParams, Wllama } from '@wllama/wllama';
 
 export type { LlmState } from './protocol';
 
@@ -34,6 +35,13 @@ interface LlmClientOptions {
   remoteHost?: string;
   modelId?: string;
   backend?: LlmBackendRequest;
+  /** Optional llama.cpp (wllama) load overrides; defaults keep all layers on WebGPU. */
+  llamaGpuLayers?: number;
+  llamaBatch?: number;
+  llamaUbatch?: number;
+  llamaContext?: number;
+  llamaVerbose?: boolean;
+  llamaWarmup?: boolean;
   /** Per-avatar system message; falls back to LLM_SYSTEM_PROMPT when blank. */
   systemPrompt?: string;
   onUpdate?: (state: LlmState) => void;
@@ -74,10 +82,20 @@ export class LocalLlmClient {
   private readonly backendRequest: LlmBackendRequest;
   private readonly systemPrompt?: string;
   private readonly explicitModel: boolean;
+  private readonly llamaGpuLayers?: number;
+  private readonly llamaBatch?: number;
+  private readonly llamaUbatch?: number;
+  private readonly llamaContext: number;
+  private readonly llamaVerbose: boolean;
+  private readonly llamaWarmup: boolean;
   private readonly capabilityPromise: Promise<void>;
   private readonly onUpdate?: (state: LlmState) => void;
 
   private worker: Worker | null = null;
+  private wllama: Wllama | null = null;
+  private wllamaAbort: AbortController | null = null;
+  private wllamaLoadAbort: AbortController | null = null;
+  private wllamaExitPromise: Promise<void> | null = null;
   private loadWaiter: LoadWaiter | null = null;
   private loadPromise: Promise<LlmModelId> | null = null;
   private generateWaiter: GenerateWaiter | null = null;
@@ -104,6 +122,12 @@ export class LocalLlmClient {
     this.assetBase = options.assetBase.endsWith('/') ? options.assetBase : `${options.assetBase}/`;
     this.remoteHost = options.remoteHost?.trim() || undefined;
     this.backendRequest = options.backend ?? 'auto';
+    this.llamaGpuLayers = options.llamaGpuLayers;
+    this.llamaBatch = options.llamaBatch;
+    this.llamaUbatch = options.llamaUbatch;
+    this.llamaContext = options.llamaContext ?? 4096;
+    this.llamaVerbose = options.llamaVerbose === true;
+    this.llamaWarmup = options.llamaWarmup !== false;
     this.systemPrompt = options.systemPrompt?.trim() || undefined;
     this.explicitModel = typeof options.modelId === 'string' && isLlmModelId(options.modelId);
     this.modelId = this.explicitModel && options.modelId && isLlmModelId(options.modelId)
@@ -129,14 +153,29 @@ export class LocalLlmClient {
       }
     }
     this.hasWebGpu = usable;
-    if (!usable && !this.explicitModel && this.modelId === DEFAULT_LLM_MODEL_ID) {
+    if (
+      this.backendRequest !== 'llamacpp' &&
+      !usable &&
+      !this.explicitModel &&
+      this.modelId === DEFAULT_LLM_MODEL_ID
+    ) {
       this.modelId = FALLBACK_LLM_MODEL_ID;
     }
     if (!this.loading) this.status = this.idleStatus();
     this.emit();
   }
 
+  private backendLabel(): string {
+    if (this.backend === 'llamacpp') {
+      return this.hasWebGpu && this.llamaGpuLayers !== 0 ? 'llama.cpp WebGPU' : 'llama.cpp CPU';
+    }
+    return this.backend === 'webgpu' ? 'WebGPU' : 'WASM';
+  }
+
   private idleStatus(): string {
+    if (this.backendRequest === 'llamacpp') {
+      return 'Downloads a GGUF model from Hugging Face and runs on llama.cpp WebGPU.';
+    }
     if (this.hasWebGpu === null) return 'Detecting WebGPU…';
     if (!this.hasWebGpu && this.modelId !== FALLBACK_LLM_MODEL_ID) {
       const fallback = getLlmModel(FALLBACK_LLM_MODEL_ID);
@@ -146,7 +185,7 @@ export class LocalLlmClient {
   }
 
   private readyStatus(spec: LlmModelSpec): string {
-    return `Ready · ${spec.label} · ${this.backend === 'webgpu' ? 'WebGPU' : 'WASM'}`;
+    return `Ready · ${spec.label} · ${this.backendLabel()}`;
   }
 
   private emit(): void {
@@ -204,7 +243,7 @@ export class LocalLlmClient {
     this.progress = 0;
     this.loadedBytes = 0;
     this.totalBytes = 0;
-    this.status = 'Checking WebGPU…';
+    this.status = this.backendRequest === 'llamacpp' ? 'Preparing llama.cpp WebGPU…' : 'Checking WebGPU…';
     this.emit();
     const promise = new Promise<LlmModelId>((resolve, reject) => {
       const waiter: LoadWaiter = { resolve, reject };
@@ -218,6 +257,10 @@ export class LocalLlmClient {
   private async startLoad(waiter: LoadWaiter): Promise<void> {
     await this.capabilityPromise;
     if (this.loadWaiter !== waiter || !this.loading) return;
+    if (this.backendRequest === 'llamacpp') {
+      await this.loadLlamacpp(waiter);
+      return;
+    }
     let target = this.modelId;
     let backend: LlmBackend =
       this.hasWebGpu && this.backendRequest !== 'wasm' ? 'webgpu' : 'wasm';
@@ -285,6 +328,158 @@ export class LocalLlmClient {
       });
     } catch (error) {
       this.handleInitFailure(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async releaseLlamacpp(): Promise<void> {
+    const loadAbort = this.wllamaLoadAbort;
+    this.wllamaLoadAbort = null;
+    loadAbort?.abort();
+    const generateAbort = this.wllamaAbort;
+    this.wllamaAbort = null;
+    generateAbort?.abort();
+    const engine = this.wllama;
+    this.wllama = null;
+    if (!engine) return this.wllamaExitPromise ?? Promise.resolve();
+    let exitPromise: Promise<void>;
+    try {
+      exitPromise = Promise.resolve(engine.exit())
+        .catch((error) => {
+          console.warn('[llm] llama.cpp unload failed:', error);
+        })
+        .finally(() => {
+          if (this.wllamaExitPromise === exitPromise) this.wllamaExitPromise = null;
+        });
+    } catch (error) {
+      console.warn('[llm] llama.cpp unload failed:', error);
+      return Promise.resolve();
+    }
+    this.wllamaExitPromise = exitPromise;
+    return exitPromise;
+  }
+
+  private async loadLlamacpp(waiter: LoadWaiter): Promise<void> {
+    const target = this.modelId;
+    const spec = getLlmModel(target);
+    if (!spec) {
+      this.handleInitFailure('Unknown local LLM model.');
+      return;
+    }
+    waiter.modelId = target;
+    waiter.spec = spec;
+    waiter.backend = 'llamacpp';
+    this.terminateWorker(true);
+    await this.releaseLlamacpp();
+    if (this.loadWaiter !== waiter || !this.loading) return;
+    this.activeModelId = null;
+    this.backend = null;
+    this.loaded = false;
+    this.generating = false;
+    this.status = `Preparing ${spec.label} GGUF (llama.cpp WebGPU)…`;
+    this.emit();
+    const host = (this.remoteHost || 'https://huggingface.co').replace(/\/+$/, '');
+    const modelUrl = `${host}/${spec.ggufRepo}/resolve/main/${spec.ggufFile}`;
+    const loadAbort = new AbortController();
+    this.wllamaLoadAbort = loadAbort;
+    let engine: Wllama | null = null;
+    try {
+      const { Wllama: WllamaClass, LoggerWithoutDebug, LogLevel } = await import('@wllama/wllama');
+      if (this.loadWaiter !== waiter || !this.loading) return;
+      engine = new WllamaClass(
+        { default: new URL('wllama.wasm', this.assetBase).href },
+        this.llamaVerbose ? {} : { logger: LoggerWithoutDebug },
+      );
+      this.wllama = engine;
+      const params: LoadModelParams & DownloadOptions & { useCache?: boolean } = {
+        useCache: true,
+        n_ctx: this.llamaContext,
+        log_level: this.llamaVerbose ? LogLevel.INFO : LogLevel.WARN,
+        signal: loadAbort.signal,
+        ...(this.llamaGpuLayers !== undefined ? { n_gpu_layers: this.llamaGpuLayers } : {}),
+        ...(this.llamaBatch !== undefined ? { n_batch: this.llamaBatch } : {}),
+        ...(this.llamaUbatch !== undefined ? { n_ubatch: this.llamaUbatch } : {}),
+        progressCallback: ({ loaded, total }) => {
+          if (this.loadWaiter !== waiter || !this.loading) return;
+          const loadedBytes = Math.max(0, Number(loaded) || 0);
+          const totalBytes = Math.max(0, Number(total) || 0);
+          this.loadedBytes = loadedBytes;
+          if (totalBytes > 0) this.totalBytes = totalBytes;
+          const progress = totalBytes > 0 ? Math.min(0.99, loadedBytes / totalBytes) : 0;
+          this.progress = progress;
+          if (totalBytes > 0 && loadedBytes >= totalBytes) {
+            this.status = `Loading ${spec.label} (llama.cpp WebGPU)…`;
+          } else if (totalBytes > 0) {
+            const pct = Math.round(progress * 100);
+            this.status =
+              `Downloading ${spec.label} GGUF… ${pct}% ` +
+              `(${(loadedBytes / 1048576).toFixed(0)} / ${(totalBytes / 1048576).toFixed(0)} MB)`;
+          } else {
+            this.status = `Downloading ${spec.label} GGUF…`;
+          }
+          this.emit();
+        },
+      };
+      await engine.loadModelFromUrl(modelUrl, params);
+      if (this.wllamaLoadAbort === loadAbort) this.wllamaLoadAbort = null;
+      if (this.loadWaiter !== waiter || !this.loading) {
+        if (this.wllama === engine) {
+          this.wllama = null;
+          void engine.exit().catch(() => {});
+        }
+        return;
+      }
+      this.progress = 1;
+      this.status = `Warming up ${spec.label} (llama.cpp WebGPU)…`;
+      this.emit();
+      if (this.llamaWarmup) {
+        try {
+          await this.warmupLlamacpp(engine, target);
+        } catch (error) {
+          if (this.loadWaiter !== waiter || !this.loading) return;
+          console.warn('[llm] llama.cpp warmup failed:', error);
+        }
+      }
+      if (this.loadWaiter !== waiter || !this.loading) return;
+      this.loadWaiter = null;
+      this.loadPromise = null;
+      this.loading = false;
+      this.loaded = true;
+      this.activeModelId = target;
+      this.backend = 'llamacpp';
+      this.progress = 1;
+      this.loadedBytes = this.totalBytes;
+      this.status = this.readyStatus(spec);
+      this.error = '';
+      this.emit();
+      waiter.resolve(waiter.modelId);
+    } catch (error) {
+      if (this.wllamaLoadAbort === loadAbort) this.wllamaLoadAbort = null;
+      if (this.wllama === engine) this.wllama = null;
+      if (engine) {
+        void engine.exit().catch(() => {});
+      }
+      if (this.loadWaiter !== waiter || !this.loading) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.handleInitFailure(detail);
+    }
+  }
+
+  private async warmupLlamacpp(engine: Wllama, modelId: LlmModelId): Promise<void> {
+    const stream = await engine.createChatCompletion({
+      messages: [
+        { role: 'system', content: composeLlmSystemPrompt(this.systemPrompt, modelId) },
+        { role: 'user', content: 'Hello' },
+      ],
+      stream: true,
+      max_tokens: 1,
+      temperature: 0,
+      top_k: 1,
+      cache_prompt: true,
+      ...(modelId === 'lfm3-1.7b' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+    });
+    for await (const _chunk of stream as AsyncIterable<ChatCompletionChunk>) {
+      // Consume the single warmup token so the prompt cache and WebGPU
+      // pipelines are ready before the first Live turn.
     }
   }
 
@@ -514,7 +709,11 @@ export class LocalLlmClient {
     text: string,
     options: { onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void } = {},
   ): Promise<string> {
-    if (!this.loaded || this.loading || !this.worker || !this.activeModelId) {
+    const hasEngine =
+      this.backend === 'llamacpp'
+        ? Boolean(this.wllama && this.activeModelId)
+        : Boolean(this.worker && this.activeModelId);
+    if (!this.loaded || this.loading || !hasEngine || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));
     }
     if (this.generating) {
@@ -530,7 +729,7 @@ export class LocalLlmClient {
     this.messages.push({ role: 'assistant', content: '', rawContent: '', emotions: [] });
     const id = ++this.generateSeq;
     this.generating = true;
-    this.status = `Generating with ${spec.label} (${this.backend === 'webgpu' ? 'WebGPU' : 'WASM'})…`;
+    this.status = `Generating with ${spec.label} (${this.backendLabel()})…`;
     this.emit();
     const payload = this.buildHistory();
     return new Promise<string>((resolve, reject) => {
@@ -543,6 +742,10 @@ export class LocalLlmClient {
         parser: new LlmEmotionStreamParser(),
         rawText: '',
       };
+      if (this.backend === 'llamacpp') {
+        void this.runLlamacppGeneration(id, payload);
+        return;
+      }
       try {
         this.worker!.postMessage({
           type: 'generate',
@@ -562,10 +765,65 @@ export class LocalLlmClient {
     });
   }
 
+  private async runLlamacppGeneration(id: number, payload: LlmMessage[]): Promise<void> {
+    const waiter = this.generateWaiter;
+    const engine = this.wllama;
+    if (!waiter || waiter.id !== id || !engine) return;
+    const controller = new AbortController();
+    this.wllamaAbort = controller;
+    const started = performance.now();
+    let tokens = 0;
+    try {
+      const stream = await engine.createChatCompletion({
+        messages: payload,
+        stream: true,
+        abortSignal: controller.signal,
+        max_tokens: LLM_MAX_NEW_TOKENS,
+        temperature: 0.1,
+        top_k: 50,
+        penalty_repeat: waiter.spec.id === 'lfm3-1.7b' ? 1.1 : 1.05,
+        cache_prompt: true,
+        ...(waiter.spec.id === 'lfm3-1.7b' ? { chat_template_kwargs: { enable_thinking: false } } : {}),
+      });
+      for await (const chunk of stream as AsyncIterable<ChatCompletionChunk>) {
+        if (this.generateWaiter !== waiter) return;
+        const delta = chunk.choices?.[0]?.delta?.content ?? '';
+        if (delta) this.handleWorkerMessage({ type: 'delta', id, text: delta });
+        if (chunk.usage?.completion_tokens) tokens = chunk.usage.completion_tokens;
+      }
+      if (this.generateWaiter !== waiter) return;
+      this.handleWorkerMessage({
+        type: 'result',
+        id,
+        text: waiter.rawText,
+        tokens,
+        ms: Math.round(performance.now() - started),
+      });
+    } catch (error) {
+      if (this.generateWaiter !== waiter) return;
+      if (waiter.cancelled || (error instanceof Error && error.name === 'AbortError')) {
+        this.handleWorkerMessage({
+          type: 'result',
+          id,
+          text: waiter.rawText,
+          tokens,
+          ms: Math.round(performance.now() - started),
+          cancelled: true,
+        });
+      } else {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.handleWorkerMessage({ type: 'error', context: 'generate', id, message: detail });
+      }
+    } finally {
+      if (this.wllamaAbort === controller) this.wllamaAbort = null;
+    }
+  }
+
   /** Stop the in-flight generation without unloading the model. */
   cancelGeneration(): Promise<void> {
     const waiter = this.generateWaiter;
-    if (!this.generating || !waiter || !this.worker) return Promise.resolve();
+    const hasEngine = Boolean(this.worker || (this.backend === 'llamacpp' && this.wllama));
+    if (!this.generating || !waiter || !hasEngine) return Promise.resolve();
     if (waiter.cancelled) return this.cancelPromise ?? Promise.resolve();
     waiter.cancelled = true;
     const done = new Promise<void>((resolve) => {
@@ -574,8 +832,14 @@ export class LocalLlmClient {
     this.cancelPromise = done;
     this.status = `Stopping ${waiter.spec.label}…`;
     this.emit();
+    if (this.backend === 'llamacpp') {
+      const controller = this.wllamaAbort;
+      if (controller) controller.abort();
+      else this.handleWorkerMessage({ type: 'result', id: waiter.id, text: waiter.rawText, tokens: 0, ms: 0, cancelled: true });
+      return done;
+    }
     try {
-      this.worker.postMessage({ type: 'cancel', id: waiter.id });
+      this.worker!.postMessage({ type: 'cancel', id: waiter.id });
     } catch {
       this.finishCancelWait(waiter);
     }
@@ -612,6 +876,7 @@ export class LocalLlmClient {
       this.loadWaiter = null;
       this.loadPromise = null;
       this.terminateWorker(true);
+      void this.releaseLlamacpp();
       this.loading = false;
       this.loaded = false;
       this.generating = false;
@@ -630,6 +895,7 @@ export class LocalLlmClient {
     const waiter = this.generateWaiter;
     this.generateWaiter = null;
     this.terminateWorker();
+    void this.releaseLlamacpp();
     const last = this.messages[this.messages.length - 1];
     if (last?.role === 'assistant' && !last.content.trim()) this.messages.pop();
     this.loading = false;
@@ -654,6 +920,7 @@ export class LocalLlmClient {
     this.loadPromise = null;
     this.generateWaiter = null;
     this.terminateWorker(true);
+    void this.releaseLlamacpp();
     this.loading = false;
     this.loaded = false;
     this.generating = false;

@@ -84,8 +84,8 @@ The HUD is grouped by function and kept out of the avatar's way: the **Avatar Li
 **Smile/Happy**, **Sad**, **Angry**, **Surprised**, **Curious**, **Warm** — each with a 5 s
 auto-clear — **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top center;
 **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count; the manual cap toggles 30/60
-and idle rendering automatically drops to 24 fps, 20 fps during LLM prefill, to save GPU; `?perf=1`
-shows a small frame/long-task debug overlay). The bottom-center call
+and idle/listening rendering automatically drops to 24 fps to save GPU while active Live turns and
+interactions stay at the manual cap; `?perf=1` shows a small frame/long-task debug overlay). The bottom-center call
 group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
 (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
 icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
@@ -186,7 +186,12 @@ hands-free on-device conversation:
   has a CPU/WASM-friendly `q4f32` export and is used automatically when WebGPU is unavailable.
   `?llmModel=lfm3-1.7b|lfm2.5-1.2b|lfm2.5-350m`, `?llmBackend=auto|webgpu|wasm` and `?llmHost=` are
   available for testing; `?llmBackend=webgpu` accepts software WebGPU adapters for local
-  experiments.
+  experiments. The optional `?llmBackend=llamacpp` (aliases `wllama`, `llama.cpp`) backend runs the
+  official GGUF exports through `@wllama/wllama` 4.1.0 (llama.cpp compiled to WASM with the
+  ggml WebGPU backend); models are cached in OPFS, warming up the prompt cache after load, and
+  `?llamaGpuLayers=`, `?llamaBatch=`, `?llamaUbatch=`, `?llamaContext=`, `?llamaWarmup=0` and
+  `?llamaVerbose=1` are available for experiments. The selected backend stays in the URL; streaming
+  chat, emotion tags, TTS and cancellation use the same path as the default WebGPU/WASM ONNX worker.
 - **Licenses:** TinyASR, tinylid and their models are **GPL-3.0-or-later**; LFM models are under the
   **LFM Open License v1.0**, separate from the project's GPL-3.0-or-later (free under $10M annual
   revenue; commercial license required above; include the LFM license/attribution when
@@ -535,7 +540,7 @@ scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
   avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM/UIKA builds)
   copy-mediapipe-assets.mjs    syncs MediaPipe face-tracking vision WASM for dev/build
-  copy-llm-assets.mjs          syncs ONNX Runtime Web WASM for Transformers.js into gitignored public/llm/
+  copy-llm-assets.mjs          syncs ONNX Runtime Web + wllama/llama.cpp WASM runtimes into gitignored public/llm/
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
   export_omg_bundle.py         OMG ZIP exporter (local-only Python, gitignored)
@@ -585,7 +590,7 @@ THIRD_PARTY_NOTICES.md
   [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
   (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), `@huggingface/transformers` (Apache-2.0),
-  Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
+  `@wllama/wllama` (MIT), Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
   their own licenses. The local PocketTTS-100M model bundles are downloaded under their own
   CC-BY-4.0 licences (`danyalmalik/Pocket-TTS-ONNX-WebGPU` and `KevinAHM/pocket-tts-onnx`, both
   derived from Kyutai PocketTTS; attribution required) and are gitignored, not committed. Built-in
@@ -593,7 +598,8 @@ THIRD_PARTY_NOTICES.md
   CC0 / CC-BY-4.0 / CC-BY-NC-4.0 source recordings; see `THIRD_PARTY_NOTICES.md`). User-uploaded
   cloned voice `.safetensors` files are not part of the repository.
 - **Local LLM models (Live voice conversation):** Liquid AI **LFM3-1.7B**, **LFM2.5-1.2B** and **LFM2.5-350M** ONNX
-  exports are downloaded from their official Hugging Face repositories on demand and are not
+  exports (default Transformers.js backend) and official GGUF exports (optional `llamacpp`/wllama
+  backend) are downloaded from their official Hugging Face repositories on demand and are not
   committed or redistributed by this repository. They are licensed under the **LFM Open License
   v1.0** (free to use for research and by organizations under $10M annual revenue; a separate
   commercial license is required above that; include the LFM license/attribution if redistributing

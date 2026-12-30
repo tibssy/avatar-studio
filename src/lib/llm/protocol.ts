@@ -13,7 +13,7 @@ export {
 } from './emotionTags';
 
 export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m';
-export type LlmBackend = 'webgpu' | 'wasm';
+export type LlmBackend = 'webgpu' | 'wasm' | 'llamacpp';
 export type LlmBackendRequest = 'auto' | LlmBackend;
 
 export interface LlmModelSpec {
@@ -32,6 +32,10 @@ export interface LlmModelSpec {
   /** Approximate one-time download size (weights + tokenizer/config), in MB. */
   webgpuSizeMb: number;
   wasmSizeMb: number;
+  /** Official GGUF Hub repo/file used by the optional llama.cpp (wllama) backend. */
+  ggufRepo: string;
+  ggufFile: string;
+  ggufSizeMb: number;
   summary: string;
   note: string;
 }
@@ -53,6 +57,9 @@ export const LLM_MODELS: LlmModelSpec[] = [
     wasmDtype: 'q4',
     webgpuSizeMb: 1400,
     wasmSizeMb: 1640,
+    ggufRepo: 'LiquidAI/LFM3-1.7B-GGUF',
+    ggufFile: 'LFM3-1.7B-Q4_K_M.gguf',
+    ggufSizeMb: 1049,
     summary: 'Best quality — primary model on WebGPU',
     note: 'LFM3 tri-hybrid; recommended on a 4 GB GPU or WebGPU device.',
   },
@@ -66,6 +73,9 @@ export const LLM_MODELS: LlmModelSpec[] = [
     wasmDtype: 'q4',
     webgpuSizeMb: 855,
     wasmSizeMb: 855,
+    ggufRepo: 'LiquidAI/LFM2.5-1.2B-Instruct-GGUF',
+    ggufFile: 'LFM2.5-1.2B-Instruct-Q4_K_M.gguf',
+    ggufSizeMb: 697,
     summary: 'Medium fallback — faster and smaller',
     note: 'LFM2.5 hybrid; good balance for lower-memory devices.',
   },
@@ -80,6 +90,9 @@ export const LLM_MODELS: LlmModelSpec[] = [
     wasmModelFile: 'model_q4f32',
     webgpuSizeMb: 300,
     wasmSizeMb: 490,
+    ggufRepo: 'LiquidAI/LFM2.5-350M-GGUF',
+    ggufFile: 'LFM2.5-350M-Q4_K_M.gguf',
+    ggufSizeMb: 219,
     summary: 'Light fallback — fits ~1 GB and CPU/WASM',
     note: 'Ultra-light fallback; selected automatically when WebGPU is unavailable.',
   },
@@ -188,6 +201,7 @@ export function chooseDefaultLlmModel(hasWebGpu: boolean): LlmModelId {
 }
 
 export function llmDownloadSizeMb(spec: LlmModelSpec, backend: LlmBackend): number {
+  if (backend === 'llamacpp') return spec.ggufSizeMb;
   return backend === 'webgpu' ? spec.webgpuSizeMb : spec.wasmSizeMb;
 }
 
