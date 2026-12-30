@@ -23,7 +23,7 @@ quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 ## Current avatar
 
 The deployed app serves published avatars from Supabase Studio and lets visitors switch between
-them with the **Avatar** selector on the public page. The default static fallback is **Elf me 01**
+them with the **Avatar** selector in the bottom call group on the public page. The default static fallback is **Elf me 01**
 (`public/avatars/elf-me-01-refined.zip`), built offline with LAM-20K from the project author's own
 transformed portrait, then jaw/likeness refined (`scripts/refine_avatar.py`) and given blink/eyeball
 occlusion metadata (`scripts/iris_occlusion.py`). Source photos are not distributed.

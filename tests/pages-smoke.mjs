@@ -329,6 +329,7 @@ try {
     statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
     progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
     trackInRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
+    avatarInRow: Boolean(document.getElementById('lab-avatar-select')?.closest('.lab-dock-live')),
     unloadInRow: Boolean(document.getElementById('lab-llm-unload-btn')?.closest('.lab-dock-live')),
     hasSplatsPill: document.getElementById('lab-splats') !== null,
     hasIdleButton: document.getElementById('lab-idle-btn') !== null,
@@ -343,7 +344,7 @@ try {
   }));
   assert(
     pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter && pagesLiveRow.progressInBrand &&
-      pagesLiveRow.trackInRow && pagesLiveRow.unloadInRow &&
+      pagesLiveRow.trackInRow && pagesLiveRow.avatarInRow && pagesLiveRow.unloadInRow &&
       !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
       pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
