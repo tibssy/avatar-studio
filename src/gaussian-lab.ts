@@ -81,10 +81,12 @@ import { emotionArkitWeights } from './lib/llm/emotionExpression';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
   DEFAULT_LLM_MODEL_ID,
+  GEMINI_MODEL_ID,
   LLM_MODELS,
   createEmptyLlmState,
   formatLlmDownloadSize,
   getLlmModel,
+  isGeminiModelId,
   isLlmModelId,
   normalizeLlmSystemPrompt,
   type LlmBackendRequest,
@@ -507,6 +509,13 @@ const llmDownloadBar = need<HTMLElement>('lab-llm-download-bar');
 const llmDownloadText = need<HTMLSpanElement>('lab-llm-download-text');
 const llmUnloadBtn = need<HTMLButtonElement>('lab-llm-unload-btn');
 const llmLogEl = need<HTMLDivElement>('lab-llm-log');
+const geminiKeyBtn = need<HTMLButtonElement>('lab-gemini-key-btn');
+const geminiPanel = need<HTMLDivElement>('lab-gemini-panel');
+const geminiForm = need<HTMLFormElement>('lab-gemini-form');
+const geminiKeyInput = need<HTMLInputElement>('lab-gemini-key-input');
+const geminiForgetBtn = need<HTMLButtonElement>('lab-gemini-forget-btn');
+const geminiCloseBtn = need<HTMLButtonElement>('lab-gemini-close-btn');
+const geminiKeyStatus = need<HTMLDivElement>('lab-gemini-key-status');
 const watermark = need<HTMLDivElement>('lab-watermark');
 const root = need<HTMLDivElement>('lab-root');
 const lightOverlayHighlight = need<HTMLDivElement>('lab-light-highlight');
@@ -757,7 +766,9 @@ const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest =>
   if (normalized === 'wllama' || normalized === 'llama.cpp' || normalized === 'llamacpp') {
     return 'llamacpp';
   }
-  return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
+  return normalized === 'webgpu' || normalized === 'wasm' || normalized === 'gemini'
+    ? normalized
+    : 'auto';
 };
 const LLM_BACKEND: LlmBackendRequest = parseLlmBackend(
   params.get('llmBackend') ?? (import.meta.env.VITE_LLM_BACKEND as string | undefined),
@@ -777,7 +788,11 @@ const LLAMA_CONTEXT = parseOptionalIntParam('llamaContext', 512);
 const LLAMA_VERBOSE = params.get('llamaVerbose') === '1' || params.get('llamaVerbose') === 'true';
 const LLAMA_WARMUP = params.get('llamaWarmup') !== '0' && params.get('llamaWarmup') !== 'false';
 const LLM_MODEL_RAW = (params.get('llmModel') ?? (import.meta.env.VITE_LLM_MODEL as string | undefined) ?? '').trim();
-const LLM_MODEL_OVERRIDE: LlmModelId | undefined = isLlmModelId(LLM_MODEL_RAW) ? LLM_MODEL_RAW : undefined;
+const LLM_MODEL_OVERRIDE: LlmModelId | undefined = isLlmModelId(LLM_MODEL_RAW)
+  ? LLM_MODEL_RAW
+  : LLM_BACKEND === 'gemini'
+    ? GEMINI_MODEL_ID
+    : undefined;
 const LLM_MODEL_HOST = (
   params.get('llmHost') ??
   (import.meta.env.VITE_LLM_MODEL_HOST as string | undefined) ??
@@ -1146,9 +1161,31 @@ interface LiveVoice {
   cancel(): void;
 }
 
+const GEMINI_API_KEY_STORAGE = 'avatar-studio.gemini-api-key';
+function readStoredGeminiApiKey(): string {
+  try {
+    return (window.localStorage.getItem(GEMINI_API_KEY_STORAGE) ?? '').trim();
+  } catch {
+    return '';
+  }
+}
+function storeGeminiApiKey(key: string): void {
+  try {
+    if (key) window.localStorage.setItem(GEMINI_API_KEY_STORAGE, key);
+    else window.localStorage.removeItem(GEMINI_API_KEY_STORAGE);
+  } catch {
+    // Storage can be unavailable in private mode; keep the in-memory key.
+  }
+}
+let geminiApiKey = readStoredGeminiApiKey();
 let llmClient: LocalLlmClient | null = null;
 let llmState: LlmState = createEmptyLlmState(LLM_MODEL_OVERRIDE ?? DEFAULT_LLM_MODEL_ID);
-if (LLM_LLAMACPP) {
+if (isGeminiModelId(llmState.modelId)) {
+  llmState = {
+    ...llmState,
+    status: 'Gemini free tier (BYOK) — add your own API key to start.',
+  };
+} else if (LLM_LLAMACPP) {
   llmState = {
     ...llmState,
     status: 'Downloads a GGUF model from Hugging Face and runs on llama.cpp WebGPU.',
@@ -3391,6 +3428,14 @@ function populateLlmModels(): void {
     option.title = `${spec.summary} — ${spec.note}`;
     llmModelSelect.append(option);
   }
+  const gemini = getLlmModel(GEMINI_MODEL_ID);
+  if (gemini) {
+    const option = document.createElement('option');
+    option.value = gemini.id;
+    option.textContent = `${gemini.label} · BYOK`;
+    option.title = `${gemini.summary} — ${gemini.note}`;
+    llmModelSelect.append(option);
+  }
 }
 
 function avatarChatName(): string {
@@ -3423,7 +3468,16 @@ function assistantDisplayContent(index: number): string {
 }
 
 function emptyLlmMessageText(): string {
-  const modelLabel = getLlmModel(llmState.modelId)?.label ?? 'local LLM';
+  const spec = getLlmModel(llmState.modelId);
+  const modelLabel = spec?.label ?? 'local LLM';
+  if (isGeminiModelId(llmState.modelId)) {
+    if (!geminiApiKey) {
+      return 'Gemini is BYOK. Select Gemini and paste your own free API key to enable Live replies.';
+    }
+    return llmState.loaded
+      ? `Press Live and speak — ${modelLabel} answers through the Gemini API.`
+      : `Press Live and speak. ${modelLabel} uses your own Gemini API key, stored only in this browser.`;
+  }
   return llmState.loaded
     ? `Press Live and speak — ${modelLabel} answers here and through the local voice.`
     : `Press Live and speak. ${modelLabel} downloads from Hugging Face on first use and stays cached in this browser.`;
@@ -3556,7 +3610,9 @@ function renderLlmUi(): void {
   for (const option of Array.from(llmModelSelect.options)) {
     const spec = getLlmModel(option.value);
     if (!spec) continue;
-    const label = `${spec.label} · ~${formatLlmDownloadSize(spec, backend)}`;
+    const label = spec.provider === 'gemini'
+      ? `${spec.label} · BYOK`
+      : `${spec.label} · ~${formatLlmDownloadSize(spec, backend)}`;
     if (option.textContent !== label) option.textContent = label;
   }
   llmModelSelect.disabled = llmState.loading || llmState.generating;
@@ -3595,6 +3651,37 @@ function renderLlmUi(): void {
       : 'No local LLM loaded';
   renderLlmMessages();
   renderSttUi();
+  updateGeminiKeyUi();
+}
+
+function updateGeminiKeyUi(): void {
+  const selected = isGeminiModelId(llmState.modelId);
+  geminiKeyBtn.hidden = !selected;
+  geminiKeyBtn.disabled = llmState.loading || llmState.generating;
+  geminiKeyBtn.title = geminiApiKey
+    ? 'Gemini API key saved in this browser (click to edit)'
+    : 'Add your Gemini API key (BYOK)';
+}
+
+function setGeminiPanelStatus(message: string, isError = false): void {
+  geminiKeyStatus.textContent = message;
+  geminiKeyStatus.classList.toggle('is-error', isError);
+}
+
+function openGeminiPanel(message = '', isError = false): void {
+  geminiPanel.hidden = false;
+  geminiKeyInput.value = geminiApiKey;
+  setGeminiPanelStatus(
+    message ||
+      (geminiApiKey
+        ? 'Key saved in this browser. Paste a new key to replace it.'
+        : 'Paste your free Gemini API key. It stays in this browser only.'),
+    isError,
+  );
+}
+
+function closeGeminiPanel(): void {
+  geminiPanel.hidden = true;
 }
 
 function getLlmClient(): LocalLlmClient {
@@ -3610,6 +3697,7 @@ function getLlmClient(): LocalLlmClient {
       llamaContext: LLAMA_CONTEXT,
       llamaVerbose: LLAMA_VERBOSE,
       llamaWarmup: LLAMA_WARMUP,
+      geminiApiKey: geminiApiKey || undefined,
       systemPrompt: avatar.llmSystemPrompt,
       onUpdate: (state) => {
         const wasGenerating = llmState.generating;
@@ -3650,7 +3738,11 @@ function setManualEmotion(emotion: LlmEmotionTag | null): void {
 function bindControls(): void {
   liveBtn.addEventListener('click', () => {
     if (liveEnabled) stopLiveStt();
-    else startLiveStt();
+    else if (selectedLlmModelId() === GEMINI_MODEL_ID && !geminiApiKey) {
+      openGeminiPanel('Enter your Gemini API key to start Live with Gemini.');
+    } else {
+      startLiveStt();
+    }
   });
   llmModelSelect.addEventListener('change', () => {
     const client = getLlmClient();
@@ -3662,7 +3754,60 @@ function bindControls(): void {
     }
     if (state.loaded) client.unload();
     client.setModel(next);
+    if (isGeminiModelId(next) && !geminiApiKey) {
+      openGeminiPanel();
+      renderLlmUi();
+      return;
+    }
+    if (!isGeminiModelId(next)) closeGeminiPanel();
     if (liveEnabled) void ensureLiveLlm();
+    renderLlmUi();
+  });
+  geminiKeyBtn.addEventListener('click', () => {
+    if (geminiPanel.hidden) openGeminiPanel();
+    else closeGeminiPanel();
+  });
+  geminiCloseBtn.addEventListener('click', () => {
+    closeGeminiPanel();
+  });
+  geminiForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const key = geminiKeyInput.value.trim();
+    if (!key) {
+      setGeminiPanelStatus('Paste a Gemini API key first.', true);
+      geminiKeyInput.focus();
+      return;
+    }
+    geminiApiKey = key;
+    storeGeminiApiKey(key);
+    const client = getLlmClient();
+    client.setGeminiApiKey(key);
+    if (!isGeminiModelId(client.getState().modelId)) {
+      setGeminiPanelStatus('Key saved in this browser. Select Gemini to use it.', false);
+      renderLlmUi();
+      return;
+    }
+    setGeminiPanelStatus('Key saved. Checking with Gemini…', false);
+    renderLlmUi();
+    void ensureLiveLlm().then((ok) => {
+      if (ok) {
+        setGeminiPanelStatus('Gemini API key verified.', false);
+        closeGeminiPanel();
+      } else {
+        setGeminiPanelStatus(
+          client.getState().error || 'Could not verify the Gemini API key.',
+          true,
+        );
+        renderLlmUi();
+      }
+    });
+  });
+  geminiForgetBtn.addEventListener('click', () => {
+    geminiApiKey = '';
+    storeGeminiApiKey('');
+    geminiKeyInput.value = '';
+    if (llmClient) llmClient.setGeminiApiKey('');
+    setGeminiPanelStatus('Key removed from this browser.', false);
     renderLlmUi();
   });
   llmUnloadBtn.addEventListener('click', () => {
@@ -4018,6 +4163,14 @@ async function loadAvatar(): Promise<void> {
         llmClient?.unload();
         renderLlmUi();
       },
+      setGeminiApiKey: (key: unknown) => {
+        geminiApiKey = typeof key === 'string' ? key.trim() : '';
+        storeGeminiApiKey(geminiApiKey);
+        if (llmClient) llmClient.setGeminiApiKey(geminiApiKey);
+        geminiKeyInput.value = geminiApiKey;
+        renderLlmUi();
+        return Boolean(geminiApiKey);
+      },
       sendLlmMessage: (text: unknown) => getLlmClient().generate(String(text ?? '')),
       cancelLlmGeneration: () => llmClient?.cancelGeneration() ?? Promise.resolve(),
       clearLlmMessages: () => {
@@ -4243,6 +4396,9 @@ populateLlmModels();
 bindControls();
 renderSttUi();
 renderLlmUi();
+if (isGeminiModelId(llmState.modelId) && !geminiApiKey) {
+  openGeminiPanel('Paste your free Gemini API key to use Gemini.');
+}
 updateFpsButton();
 setupPerfOverlay();
 window.addEventListener('beforeunload', () => {

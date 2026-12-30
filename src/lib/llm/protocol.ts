@@ -12,12 +12,17 @@ export {
   type LlmEmotionTag,
 } from './emotionTags';
 
-export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m';
-export type LlmBackend = 'webgpu' | 'wasm' | 'llamacpp';
+export const GEMINI_MODEL_ID = 'gemini-3.5-flash-lite' as const;
+export type LlmModelId = 'lfm3-1.7b' | 'lfm2.5-1.2b' | 'lfm2.5-350m' | typeof GEMINI_MODEL_ID;
+export type LlmBackend = 'webgpu' | 'wasm' | 'llamacpp' | 'gemini';
 export type LlmBackendRequest = 'auto' | LlmBackend;
 
 export interface LlmModelSpec {
   id: LlmModelId;
+  /** Local on-device model (default) or the optional Gemini cloud BYOK backend. */
+  provider?: 'local' | 'gemini';
+  /** Provider model name when it differs from the selector id (Gemini). */
+  apiModel?: string;
   label: string;
   hubId: string;
   params: string;
@@ -97,6 +102,25 @@ export const LLM_MODELS: LlmModelSpec[] = [
     note: 'Ultra-light fallback; selected automatically when WebGPU is unavailable.',
   },
 ];
+
+export const GEMINI_MODEL_SPEC: LlmModelSpec = {
+  id: GEMINI_MODEL_ID,
+  provider: 'gemini',
+  apiModel: GEMINI_MODEL_ID,
+  label: 'Gemini 3.5 Flash-Lite',
+  hubId: '',
+  params: 'cloud',
+  context: '1M',
+  webgpuDtype: 'q4',
+  wasmDtype: 'q4',
+  webgpuSizeMb: 0,
+  wasmSizeMb: 0,
+  ggufRepo: '',
+  ggufFile: '',
+  ggufSizeMb: 0,
+  summary: 'Free-tier cloud BYOK — no model download',
+  note: 'Uses your own Gemini API key, stored only in this browser and sent directly to Google.',
+};
 
 export const DEFAULT_LLM_MODEL_ID: LlmModelId = 'lfm3-1.7b';
 export const FALLBACK_LLM_MODEL_ID: LlmModelId = 'lfm2.5-350m';
@@ -194,12 +218,17 @@ export type LlmWorkerMessage =
   | { type: 'error'; context: 'init' | 'generate'; id?: number; message: string }
   | { type: 'disposed' };
 
+export function isGeminiModelId(id?: string | null): boolean {
+  return id === GEMINI_MODEL_ID;
+}
+
 export function getLlmModel(id: string): LlmModelSpec | null {
+  if (id === GEMINI_MODEL_ID) return GEMINI_MODEL_SPEC;
   return LLM_MODELS.find((model) => model.id === id) ?? null;
 }
 
 export function isLlmModelId(id: string): id is LlmModelId {
-  return LLM_MODELS.some((model) => model.id === id);
+  return id === GEMINI_MODEL_ID || LLM_MODELS.some((model) => model.id === id);
 }
 
 export function chooseDefaultLlmModel(hasWebGpu: boolean): LlmModelId {
@@ -207,6 +236,7 @@ export function chooseDefaultLlmModel(hasWebGpu: boolean): LlmModelId {
 }
 
 export function llmDownloadSizeMb(spec: LlmModelSpec, backend: LlmBackend): number {
+  if (backend === 'gemini') return 0;
   if (backend === 'llamacpp') return spec.ggufSizeMb;
   return backend === 'webgpu' ? spec.webgpuSizeMb : spec.wasmSizeMb;
 }

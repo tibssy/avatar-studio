@@ -86,8 +86,9 @@ auto-clear — **Talk**, **Blink**, then **Recenter** and **Reset view**) sit to
 **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count; the manual cap toggles 30/60
 and idle/listening rendering automatically drops to 24 fps to save GPU while active Live turns and
 interactions stay at the manual cap; `?perf=1` shows a small frame/long-task debug overlay). The bottom-center call
-group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
-(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
+group holds the **Track face** and **Live** icon buttons, the LLM model selector
+(LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M plus the optional Gemini 3.5 Flash-Lite BYOK option), the Gemini
+key-panel button (shown when Gemini is selected), the download/progress indicator, and an **Unload model**
 icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
 download). The shortened status
 bubble (`Idle motion on · drag to turn head · scroll to zoom` when idle, with full text in its
@@ -187,14 +188,22 @@ hands-free on-device conversation:
   `VITE_LLM_MODEL_HOST` can override the Hub URL). Hardware WebGPU is detected at startup;
   LFM3-1.7B and LFM2.5-1.2B require WebGPU (their WebGPU exports are used), while LFM2.5-350M also
   has a CPU/WASM-friendly `q4f32` export and is used automatically when WebGPU is unavailable.
-  `?llmModel=lfm3-1.7b|lfm2.5-1.2b|lfm2.5-350m`, `?llmBackend=auto|webgpu|wasm` and `?llmHost=` are
-  available for testing; `?llmBackend=webgpu` accepts software WebGPU adapters for local
-  experiments. The optional `?llmBackend=llamacpp` (aliases `wllama`, `llama.cpp`) backend runs the
-  official GGUF exports through `@wllama/wllama` 4.1.0 (llama.cpp compiled to WASM with the
-  ggml WebGPU backend); models are cached in OPFS, warming up the prompt cache after load, and
-  `?llamaGpuLayers=`, `?llamaBatch=`, `?llamaUbatch=`, `?llamaContext=`, `?llamaWarmup=0` and
-  `?llamaVerbose=1` are available for experiments. The selected backend stays in the URL; streaming
-  chat, emotion tags, TTS and cancellation use the same path as the default WebGPU/WASM ONNX worker.
+  `?llmModel=lfm3-1.7b|lfm2.5-1.2b|lfm2.5-350m|gemini-3.5-flash-lite`,
+  `?llmBackend=auto|webgpu|wasm|gemini` and `?llmHost=` are available for testing; `?llmBackend=webgpu`
+  accepts software WebGPU adapters for local experiments. The optional `?llmBackend=llamacpp`
+  (aliases `wllama`, `llama.cpp`) backend runs the official GGUF exports through `@wllama/wllama`
+  4.1.0 (llama.cpp compiled to WASM with the ggml WebGPU backend); models are cached in OPFS,
+  warming up the prompt cache after load, and `?llamaGpuLayers=`, `?llamaBatch=`, `?llamaUbatch=`,
+  `?llamaContext=`, `?llamaWarmup=0` and `?llamaVerbose=1` are available for experiments. The optional
+  **Gemini cloud backend** (selector: `Gemini 3.5 Flash-Lite · BYOK`) is free-tier **bring-your-own-key
+  only**: the user pastes their own Gemini API key from Google AI Studio, stored only in this
+  browser's `localStorage` and sent directly to `generativelanguage.googleapis.com` (never to this
+  site's server). It validates the key via `/v1beta/openai/models` and streams
+  `/v1beta/openai/chat/completions` SSE through the same emotion-tag/stage-direction parser, chat
+  log, TTS and cancellation path. The key panel has a Forget button; only the transcript is sent to
+  Google while Gemini is selected (local STT/TTS stay on-device). There is no project-owned Gemini
+  key or proxy in the repository.
+- **Gemini cloud BYOK:** selecting Gemini sends chat transcripts and the user's API key directly to Google's Generative Language API (`generativelanguage.googleapis.com`). The key is stored in local browser storage only and can be forgotten from the key panel; free-tier rate limits and Google's API/data terms apply. No Gemini key is bundled or proxied by this repository.
 - **Licenses:** TinyASR, tinylid and their models are **GPL-3.0-or-later**; LFM models are under the
   **LFM Open License v1.0**, separate from the project's GPL-3.0-or-later (free under $10M annual
   revenue; commercial license required above; include the LFM license/attribution when
@@ -537,7 +546,7 @@ src/
   lib/pocket/                  PocketTTS WebGPU/CPU workers, model base resolver, pure-JS Unigram tokenizer, safetensors parser
   lib/ttsPlayback.ts           shared TTS stream types + audio-envelope mouth animation helpers
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
-  lib/llm/                     local LLM client + Transformers.js worker for Live replies (LFM3-1.7B / LFM2.5 models from Hugging Face)
+  lib/llm/                     LLM client + Transformers.js worker, llama.cpp/wllama backend, Gemini BYOK and emotion parser (LFM3-1.7B / LFM2.5 models from Hugging Face)
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard

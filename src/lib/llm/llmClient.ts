@@ -13,11 +13,13 @@ import {
 import {
   DEFAULT_LLM_MODEL_ID,
   FALLBACK_LLM_MODEL_ID,
+  GEMINI_MODEL_ID,
   LLM_MAX_HISTORY_MESSAGES,
   LLM_MAX_NEW_TOKENS,
   composeLlmSystemPrompt,
   createEmptyLlmState,
   getLlmModel,
+  isGeminiModelId,
   isLlmModelId,
   type LlmBackend,
   type LlmBackendRequest,
@@ -27,6 +29,7 @@ import {
   type LlmState,
   type LlmVisibleMessage,
 } from './protocol';
+import { streamGeminiChat, verifyGeminiApiKey } from './gemini';
 import type { ChatCompletionChunk, DownloadOptions, LoadModelParams, Wllama } from '@wllama/wllama';
 
 export type { LlmState } from './protocol';
@@ -44,6 +47,8 @@ interface LlmClientOptions {
   llamaContext?: number;
   llamaVerbose?: boolean;
   llamaWarmup?: boolean;
+  /** User-supplied Gemini API key (BYOK); never leaves the browser except to Google. */
+  geminiApiKey?: string;
   /** Per-avatar system message; falls back to LLM_SYSTEM_PROMPT when blank. */
   systemPrompt?: string;
   onUpdate?: (state: LlmState) => void;
@@ -91,6 +96,7 @@ export class LocalLlmClient {
   private readonly llamaContext: number;
   private readonly llamaVerbose: boolean;
   private readonly llamaWarmup: boolean;
+  private geminiApiKey: string;
   private readonly capabilityPromise: Promise<void>;
   private readonly onUpdate?: (state: LlmState) => void;
 
@@ -99,6 +105,8 @@ export class LocalLlmClient {
   private wllamaAbort: AbortController | null = null;
   private wllamaLoadAbort: AbortController | null = null;
   private wllamaExitPromise: Promise<void> | null = null;
+  private geminiLoadAbort: AbortController | null = null;
+  private geminiAbort: AbortController | null = null;
   private loadWaiter: LoadWaiter | null = null;
   private loadPromise: Promise<LlmModelId> | null = null;
   private generateWaiter: GenerateWaiter | null = null;
@@ -131,11 +139,14 @@ export class LocalLlmClient {
     this.llamaContext = options.llamaContext ?? 4096;
     this.llamaVerbose = options.llamaVerbose === true;
     this.llamaWarmup = options.llamaWarmup !== false;
+    this.geminiApiKey = options.geminiApiKey?.trim() || '';
     this.systemPrompt = options.systemPrompt?.trim() || undefined;
-    this.explicitModel = typeof options.modelId === 'string' && isLlmModelId(options.modelId);
-    this.modelId = this.explicitModel && options.modelId && isLlmModelId(options.modelId)
-      ? options.modelId
-      : DEFAULT_LLM_MODEL_ID;
+    const requestedModel =
+      typeof options.modelId === 'string' && isLlmModelId(options.modelId) ? options.modelId : undefined;
+    this.explicitModel = Boolean(requestedModel);
+    this.modelId =
+      requestedModel ??
+      (this.backendRequest === 'gemini' ? GEMINI_MODEL_ID : DEFAULT_LLM_MODEL_ID);
     this.onUpdate = options.onUpdate;
     this.state = createEmptyLlmState(this.modelId);
     this.capabilityPromise = this.detectCapabilities();
@@ -158,17 +169,21 @@ export class LocalLlmClient {
     this.hasWebGpu = usable;
     if (
       this.backendRequest !== 'llamacpp' &&
+      !isGeminiModelId(this.modelId) &&
       !usable &&
       !this.explicitModel &&
       this.modelId === DEFAULT_LLM_MODEL_ID
     ) {
       this.modelId = FALLBACK_LLM_MODEL_ID;
     }
-    if (!this.loading) this.status = this.idleStatus();
+    if (!this.loading && !this.loaded && !this.generating) {
+      this.status = this.idleStatus();
+    }
     this.emit();
   }
 
   private backendLabel(): string {
+    if (this.backend === 'gemini') return 'Gemini API (BYOK)';
     if (this.backend === 'llamacpp') {
       return this.hasWebGpu && this.llamaGpuLayers !== 0 ? 'llama.cpp WebGPU' : 'llama.cpp CPU';
     }
@@ -176,6 +191,9 @@ export class LocalLlmClient {
   }
 
   private idleStatus(): string {
+    if (isGeminiModelId(this.modelId)) {
+      return 'Gemini free tier (BYOK) — add your own API key to start.';
+    }
     if (this.backendRequest === 'llamacpp') {
       return 'Downloads a GGUF model from Hugging Face and runs on llama.cpp WebGPU.';
     }
@@ -236,6 +254,21 @@ export class LocalLlmClient {
     return this.modelId;
   }
 
+  /** Update the BYOK Gemini key without recreating the client. */
+  setGeminiApiKey(apiKey: string): void {
+    const next = typeof apiKey === 'string' ? apiKey.trim() : '';
+    if (next === this.geminiApiKey) return;
+    this.geminiApiKey = next;
+    if (!isGeminiModelId(this.modelId)) return;
+    if (this.loading || this.loaded || this.generating) {
+      this.unload();
+      return;
+    }
+    this.error = '';
+    this.status = this.idleStatus();
+    this.emit();
+  }
+
   load(requested?: LlmModelId): Promise<LlmModelId> {
     if (this.loading && this.loadPromise) return this.loadPromise;
     if (this.loaded) return Promise.resolve(this.modelId);
@@ -246,7 +279,12 @@ export class LocalLlmClient {
     this.progress = 0;
     this.loadedBytes = 0;
     this.totalBytes = 0;
-    this.status = this.backendRequest === 'llamacpp' ? 'Preparing llama.cpp WebGPU…' : 'Checking WebGPU…';
+    this.status =
+      isGeminiModelId(this.modelId) || this.backendRequest === 'gemini'
+        ? 'Checking Gemini API key…'
+        : this.backendRequest === 'llamacpp'
+          ? 'Preparing llama.cpp WebGPU…'
+          : 'Checking WebGPU…';
     this.emit();
     const promise = new Promise<LlmModelId>((resolve, reject) => {
       const waiter: LoadWaiter = { resolve, reject };
@@ -258,6 +296,10 @@ export class LocalLlmClient {
   }
 
   private async startLoad(waiter: LoadWaiter): Promise<void> {
+    if (isGeminiModelId(this.modelId)) {
+      await this.loadGemini(waiter);
+      return;
+    }
     await this.capabilityPromise;
     if (this.loadWaiter !== waiter || !this.loading) return;
     if (this.backendRequest === 'llamacpp') {
@@ -331,6 +373,56 @@ export class LocalLlmClient {
       });
     } catch (error) {
       this.handleInitFailure(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  private async loadGemini(waiter: LoadWaiter): Promise<void> {
+    const target = this.modelId;
+    const spec = getLlmModel(target);
+    if (!spec || !isGeminiModelId(target)) {
+      this.handleInitFailure('Unknown Gemini model.');
+      return;
+    }
+    waiter.modelId = target;
+    waiter.spec = spec;
+    waiter.backend = 'gemini';
+    if (!this.geminiApiKey) {
+      this.handleInitFailure('Enter your Gemini API key to use Gemini.');
+      return;
+    }
+    this.terminateWorker(true);
+    await this.releaseLlamacpp();
+    if (this.loadWaiter !== waiter || !this.loading) return;
+    this.activeModelId = null;
+    this.backend = null;
+    this.loaded = false;
+    this.generating = false;
+    this.status = 'Checking Gemini API key…';
+    this.emit();
+    const controller = new AbortController();
+    this.geminiLoadAbort = controller;
+    try {
+      await verifyGeminiApiKey(this.geminiApiKey, controller.signal);
+      if (this.geminiLoadAbort === controller) this.geminiLoadAbort = null;
+      if (this.loadWaiter !== waiter || !this.loading) return;
+      this.loadWaiter = null;
+      this.loadPromise = null;
+      this.loading = false;
+      this.loaded = true;
+      this.activeModelId = target;
+      this.backend = 'gemini';
+      this.progress = 1;
+      this.loadedBytes = 0;
+      this.totalBytes = 0;
+      this.status = this.readyStatus(spec);
+      this.error = '';
+      this.emit();
+      waiter.resolve(target);
+    } catch (error) {
+      if (this.geminiLoadAbort === controller) this.geminiLoadAbort = null;
+      if (this.loadWaiter !== waiter || !this.loading) return;
+      const detail = error instanceof Error ? error.message : String(error);
+      this.handleInitFailure(detail);
     }
   }
 
@@ -724,9 +816,11 @@ export class LocalLlmClient {
     options: { onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void } = {},
   ): Promise<string> {
     const hasEngine =
-      this.backend === 'llamacpp'
-        ? Boolean(this.wllama && this.activeModelId)
-        : Boolean(this.worker && this.activeModelId);
+      this.backend === 'gemini'
+        ? Boolean(this.geminiApiKey && this.activeModelId)
+        : this.backend === 'llamacpp'
+          ? Boolean(this.wllama && this.activeModelId)
+          : Boolean(this.worker && this.activeModelId);
     if (!this.loaded || this.loading || !hasEngine || !this.activeModelId) {
       return Promise.reject(new Error('Load a local LLM model first.'));
     }
@@ -757,6 +851,10 @@ export class LocalLlmClient {
         stageFilter: new LlmStageDirectionFilter(),
         rawText: '',
       };
+      if (this.backend === 'gemini') {
+        void this.runGeminiGeneration(id, payload);
+        return;
+      }
       if (this.backend === 'llamacpp') {
         void this.runLlamacppGeneration(id, payload);
         return;
@@ -778,6 +876,62 @@ export class LocalLlmClient {
         reject(new Error(detail));
       }
     });
+  }
+
+  private async runGeminiGeneration(id: number, payload: LlmMessage[]): Promise<void> {
+    const waiter = this.generateWaiter;
+    if (!waiter || waiter.id !== id || !this.geminiApiKey) return;
+    const controller = new AbortController();
+    this.geminiAbort = controller;
+    const started = performance.now();
+    try {
+      const result = await streamGeminiChat({
+        apiKey: this.geminiApiKey,
+        model: waiter.spec.apiModel ?? waiter.spec.id,
+        messages: payload,
+        maxTokens: LLM_MAX_NEW_TOKENS,
+        signal: controller.signal,
+        onDelta: (text) => {
+          if (this.generateWaiter !== waiter) return;
+          this.handleWorkerMessage({ type: 'delta', id, text });
+        },
+      });
+      if (this.generateWaiter !== waiter) return;
+      const stageTail = waiter.stageFilter.finish();
+      if (stageTail) {
+        const last = this.messages[this.messages.length - 1];
+        if (last?.role === 'assistant') this.appendAssistantText(waiter, last, stageTail);
+      }
+      this.handleWorkerMessage({
+        type: 'result',
+        id,
+        text: waiter.rawText || result.text,
+        tokens: result.tokens,
+        ms: result.ms || Math.round(performance.now() - started),
+      });
+    } catch (error) {
+      if (this.generateWaiter !== waiter) return;
+      if (waiter.cancelled || (error instanceof Error && error.name === 'AbortError')) {
+        const stageTail = waiter.stageFilter.finish();
+        if (stageTail) {
+          const last = this.messages[this.messages.length - 1];
+          if (last?.role === 'assistant') this.appendAssistantText(waiter, last, stageTail);
+        }
+        this.handleWorkerMessage({
+          type: 'result',
+          id,
+          text: waiter.rawText,
+          tokens: 0,
+          ms: Math.round(performance.now() - started),
+          cancelled: true,
+        });
+      } else {
+        const detail = error instanceof Error ? error.message : String(error);
+        this.handleWorkerMessage({ type: 'error', context: 'generate', id, message: detail });
+      }
+    } finally {
+      if (this.geminiAbort === controller) this.geminiAbort = null;
+    }
   }
 
   private async runLlamacppGeneration(id: number, payload: LlmMessage[]): Promise<void> {
@@ -847,7 +1001,11 @@ export class LocalLlmClient {
   /** Stop the in-flight generation without unloading the model. */
   cancelGeneration(): Promise<void> {
     const waiter = this.generateWaiter;
-    const hasEngine = Boolean(this.worker || (this.backend === 'llamacpp' && this.wllama));
+    const hasEngine = Boolean(
+      this.worker ||
+        (this.backend === 'llamacpp' && this.wllama) ||
+        (this.backend === 'gemini' && this.geminiApiKey),
+    );
     if (!this.generating || !waiter || !hasEngine) return Promise.resolve();
     if (waiter.cancelled) return this.cancelPromise ?? Promise.resolve();
     waiter.cancelled = true;
@@ -857,6 +1015,12 @@ export class LocalLlmClient {
     this.cancelPromise = done;
     this.status = `Stopping ${waiter.spec.label}…`;
     this.emit();
+    if (this.backend === 'gemini') {
+      const controller = this.geminiAbort;
+      if (controller) controller.abort();
+      else this.handleWorkerMessage({ type: 'result', id: waiter.id, text: waiter.rawText, tokens: 0, ms: 0, cancelled: true });
+      return done;
+    }
     if (this.backend === 'llamacpp') {
       const controller = this.wllamaAbort;
       if (controller) controller.abort();
@@ -901,6 +1065,8 @@ export class LocalLlmClient {
       this.loadWaiter = null;
       this.loadPromise = null;
       this.terminateWorker(true);
+      this.geminiLoadAbort?.abort();
+      this.geminiLoadAbort = null;
       void this.releaseLlamacpp();
       this.loading = false;
       this.loaded = false;
@@ -920,6 +1086,10 @@ export class LocalLlmClient {
     const waiter = this.generateWaiter;
     this.generateWaiter = null;
     this.terminateWorker();
+    this.geminiAbort?.abort();
+    this.geminiAbort = null;
+    this.geminiLoadAbort?.abort();
+    this.geminiLoadAbort = null;
     void this.releaseLlamacpp();
     const last = this.messages[this.messages.length - 1];
     if (last?.role === 'assistant' && !last.content.trim()) this.messages.pop();
@@ -945,6 +1115,10 @@ export class LocalLlmClient {
     this.loadPromise = null;
     this.generateWaiter = null;
     this.terminateWorker(true);
+    this.geminiAbort?.abort();
+    this.geminiAbort = null;
+    this.geminiLoadAbort?.abort();
+    this.geminiLoadAbort = null;
     void this.releaseLlamacpp();
     this.loading = false;
     this.loaded = false;

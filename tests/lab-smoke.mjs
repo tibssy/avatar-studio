@@ -1660,7 +1660,7 @@ try {
       llmLayout.mainButtons.join(',') ===
         'Copy face,Smile,Sad,Angry,Surprised,Curious,Warm,Talk,Blink,Recenter face,Reset view' &&
       !llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Live') &&
-      llmLayout.liveButtons.join(',') === 'Track face,Live,Unload model' &&
+      llmLayout.liveButtons.join(',') === 'Track face,Live,Gemini API key,Unload model' &&
       llmLayout.trackInLiveRow && llmLayout.unloadInRow && llmLayout.unloadDisabled &&
       llmLayout.mainIconButtons.length === 11 &&
       llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
@@ -1679,10 +1679,13 @@ try {
     `Grouped HUD layout mismatch: ${JSON.stringify(llmLayout)}`,
   );
   assert(
-    llmLayout.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+    llmLayout.options.map((option) => option.value).join(',') ===
+      'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m,gemini-3.5-flash-lite' &&
       llmLayout.options[0].label.includes('LFM3-1.7B') &&
       llmLayout.options[1].label.includes('LFM2.5-1.2B') &&
-      llmLayout.options[2].label.includes('LFM2.5-350M'),
+      llmLayout.options[2].label.includes('LFM2.5-350M') &&
+      llmLayout.options[3].label.includes('Gemini 3.5 Flash-Lite') &&
+      llmLayout.options[3].label.includes('BYOK'),
     `Live LLM model options mismatch: ${JSON.stringify(llmLayout.options)}`,
   );
   assert(
@@ -2037,7 +2040,8 @@ try {
     state: window.__gaussianLab.getLlmState(),
   }));
   assert(
-    llamacppInfo.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+    llamacppInfo.options.map((option) => option.value).join(',') ===
+      'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m,gemini-3.5-flash-lite' &&
       llamacppInfo.options[0].label.includes('1.05 GB') &&
       llamacppInfo.options[1].label.includes('697 MB') &&
       llamacppInfo.options[2].label.includes('219 MB') &&
@@ -2047,6 +2051,201 @@ try {
     `llama.cpp WebGPU backend labels/status mismatch: ${JSON.stringify(llamacppInfo)}`,
   );
   await llamacppPage.close();
+
+  // 1f. Optional Gemini cloud BYOK backend: key panel, local-only key storage,
+  // key check, OpenAI-compatible SSE streaming, emotion parsing and forgetting.
+  const geminiContext = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'en-US' });
+  const geminiPage = await geminiContext.newPage();
+  geminiPage.on('pageerror', (error) => pageErrors.push(`[gemini] ${error.message}`));
+  geminiPage.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(`[gemini] ${message.text()}`);
+  });
+  geminiPage.on('requestfailed', (request) =>
+    failedRequests.push(`[gemini] ${request.url()} — ${request.failure()?.errorText ?? 'failed'}`),
+  );
+  const geminiRequests = { models: [], chats: [] };
+  const geminiCors = {
+    'access-control-allow-origin': '*',
+    'access-control-allow-methods': 'GET,POST,OPTIONS',
+    'access-control-allow-headers': 'authorization,content-type',
+  };
+  await geminiPage.route('https://generativelanguage.googleapis.com/**', async (route) => {
+    const request = route.request();
+    if (request.method() === 'OPTIONS') {
+      await route.fulfill({ status: 204, headers: geminiCors });
+      return;
+    }
+    const authorization = request.headers()['authorization'] ?? '';
+    if (request.url().includes('/v1beta/openai/models')) {
+      geminiRequests.models.push(authorization);
+      if (authorization === 'Bearer AIza-test-key') {
+        await route.fulfill({
+          status: 200,
+          headers: { ...geminiCors, 'content-type': 'application/json' },
+          body: JSON.stringify({ object: 'list', data: [{ id: 'gemini-3.5-flash-lite' }] }),
+        });
+      } else {
+        await route.fulfill({
+          status: 401,
+          headers: { ...geminiCors, 'content-type': 'application/json' },
+          body: JSON.stringify({ error: { message: 'API key not valid.' } }),
+        });
+      }
+      return;
+    }
+    if (request.url().includes('/v1beta/openai/chat/completions')) {
+      const body = request.postDataJSON();
+      geminiRequests.chats.push({ authorization, body });
+      const chunks = [
+        { choices: [{ delta: { content: '[happy] Hello ' } }] },
+        { choices: [{ delta: { content: 'from **Gemini**.' } }] },
+        { choices: [{ delta: {}, finish_reason: 'stop' }], usage: { completion_tokens: 4 } },
+      ];
+      await route.fulfill({
+        status: 200,
+        headers: { ...geminiCors, 'content-type': 'text/event-stream' },
+        body: chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+      });
+      return;
+    }
+    await route.fulfill({ status: 404, headers: geminiCors, body: '' });
+  });
+  await geminiPage.goto(`${baseUrl}/gaussian-lab.html?bargeIn=0`, { waitUntil: 'domcontentloaded' });
+  await geminiPage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  const geminiInitial = await geminiPage.evaluate(() => ({
+    options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => ({
+      value: option.value,
+      label: option.textContent?.trim() ?? '',
+    })),
+    keyButtonHidden: document.getElementById('lab-gemini-key-btn')?.hidden ?? true,
+    panelHidden: document.getElementById('lab-gemini-panel')?.hidden ?? true,
+    keyStored: localStorage.getItem('avatar-studio.gemini-api-key'),
+  }));
+  assert(
+    geminiInitial.options.at(-1)?.value === 'gemini-3.5-flash-lite' &&
+      geminiInitial.options.at(-1)?.label === 'Gemini 3.5 Flash-Lite · BYOK' &&
+      geminiInitial.keyButtonHidden && geminiInitial.panelHidden && geminiInitial.keyStored === null,
+    `Gemini BYOK initial UI mismatch: ${JSON.stringify(geminiInitial)}`,
+  );
+  await geminiPage.selectOption('#lab-llm-model', 'gemini-3.5-flash-lite');
+  await geminiPage.waitForFunction(
+    () =>
+      document.getElementById('lab-llm-model')?.value === 'gemini-3.5-flash-lite' &&
+      document.getElementById('lab-gemini-panel')?.hidden === false &&
+      document.getElementById('lab-gemini-key-btn')?.hidden === false &&
+      window.__gaussianLab?.getLlmState?.().modelId === 'gemini-3.5-flash-lite',
+    null,
+    { timeout: 5000 },
+  );
+  const geminiNoKey = await geminiPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    empty: document.getElementById('lab-llm-log')?.textContent ?? '',
+    panelNote: document.getElementById('lab-gemini-key-status')?.textContent ?? '',
+  }));
+  assert(
+    geminiNoKey.state.loaded === false && geminiNoKey.state.backend === null &&
+      /Gemini free tier \(BYOK\)/.test(geminiNoKey.state.status) &&
+      /BYOK/.test(geminiNoKey.empty) && /key/i.test(geminiNoKey.panelNote),
+    `Gemini selected without key mismatch: ${JSON.stringify(geminiNoKey)}`,
+  );
+  await geminiPage.fill('#lab-gemini-key-input', 'AIza-test-key');
+  await geminiPage.click('#lab-gemini-form button[type="submit"]');
+  await geminiPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return (
+        state?.activeModelId === 'gemini-3.5-flash-lite' &&
+        state?.loaded === true &&
+        state?.backend === 'gemini' &&
+        document.getElementById('lab-gemini-panel')?.hidden === true
+      );
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const geminiLoaded = await geminiPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    text: document.getElementById('lab-llm-download-text')?.textContent?.trim() ?? '',
+    stored: localStorage.getItem('avatar-studio.gemini-api-key'),
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
+    options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => option.textContent?.trim() ?? ''),
+  }));
+  assert(
+    geminiLoaded.state.status === 'Ready · Gemini 3.5 Flash-Lite · Gemini API (BYOK)' &&
+      geminiLoaded.text === 'Ready' && geminiLoaded.stored === 'AIza-test-key' &&
+      geminiLoaded.selected === 'gemini-3.5-flash-lite' &&
+      geminiLoaded.options.includes('Gemini 3.5 Flash-Lite · BYOK') &&
+      geminiRequests.models.at(-1) === 'Bearer AIza-test-key',
+    `Gemini BYOK key load mismatch: ${JSON.stringify(geminiLoaded)}`,
+  );
+  const geminiReply = await geminiPage.evaluate(() => window.__gaussianLab.sendLlmMessage('Hello Gemini'));
+  await geminiPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return (
+        state?.generating === false &&
+        state?.messages.some(
+          (message) => message.role === 'assistant' && message.content === 'Hello from **Gemini**.',
+        )
+      );
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const geminiChat = await geminiPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    log: document.getElementById('lab-llm-log')?.textContent ?? '',
+  }));
+  const chatRequest = geminiRequests.chats.at(-1);
+  assert(
+    geminiReply === 'Hello from **Gemini**.' &&
+      geminiChat.state.messages.at(-1)?.emotions?.map((cue) => cue.emotion).join(',') === 'happy' &&
+      geminiChat.log.includes('Hello from Gemini.') && !/\[happy\]/.test(geminiChat.log) &&
+      chatRequest?.authorization === 'Bearer AIza-test-key' &&
+      chatRequest?.body?.model === 'gemini-3.5-flash-lite' &&
+      chatRequest?.body?.stream === true && chatRequest?.body?.temperature === 0.1 &&
+      chatRequest?.body?.max_tokens === 128 &&
+      chatRequest?.body?.messages?.[0]?.role === 'system' &&
+      /Start every sentence with exactly one tag/.test(chatRequest.body.messages[0].content) &&
+      chatRequest?.body?.messages?.at(-1)?.content === 'Hello Gemini',
+    `Gemini BYOK streaming reply mismatch: ${JSON.stringify({ geminiReply, geminiChat, chatRequest })}`,
+  );
+  await geminiPage.click('#lab-gemini-key-btn');
+  await geminiPage.waitForFunction(
+    () => document.getElementById('lab-gemini-panel')?.hidden === false,
+    null,
+    { timeout: 5000 },
+  );
+  await geminiPage.click('#lab-gemini-forget-btn');
+  await geminiPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return (
+        state?.loaded === false &&
+        state?.activeModelId === null &&
+        state?.backend === null &&
+        localStorage.getItem('avatar-studio.gemini-api-key') === null
+      );
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const geminiForgot = await geminiPage.evaluate(() => ({
+    state: window.__gaussianLab.getLlmState(),
+    input: document.getElementById('lab-gemini-key-input')?.value ?? '',
+    status: document.getElementById('lab-gemini-key-status')?.textContent?.trim() ?? '',
+  }));
+  assert(
+    /Gemini free tier \(BYOK\)/.test(geminiForgot.state.status) &&
+      geminiForgot.input === '' && /Key removed/.test(geminiForgot.status),
+    `Gemini BYOK forget-key mismatch: ${JSON.stringify(geminiForgot)}`,
+  );
+  await geminiPage.screenshot({ path: join(artifactsDir, 'lab-llm-gemini-byok.png') });
+  await geminiContext.close();
 
   // 2. Smile button drives the happy ARKit preset and auto-clears.
   await page.click('#lab-smile-btn');

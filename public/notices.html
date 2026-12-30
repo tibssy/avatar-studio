@@ -157,6 +157,7 @@
         <li><strong>Silero VAD</strong> (<code>silero_vad.onnx</code>, fetched from Hugging Face with the TinyASR models and required by TinyASR) — MIT. Source: <a href="https://github.com/snakers4/silero-vad">snakers4/silero-vad</a>.</li>
         <li><strong>@huggingface/transformers</strong> 4.3.2 and <strong>ONNX Runtime Web</strong> (including <code>llm/ort-wasm-simd-threaded.asyncify.*</code>) — Apache-2.0 / MIT. Sources: <a href="https://github.com/huggingface/transformers.js">huggingface/transformers.js</a>, <a href="https://github.com/microsoft/onnxruntime">microsoft/onnxruntime</a>.</li>
         <li><strong>@wllama/wllama</strong> 4.1.0 and <code>llm/wllama.wasm</code> (optional llama.cpp/ggml-WebGPU backend) — MIT. Source: <a href="https://github.com/ngxson/wllama">ngxson/wllama</a>.</li>
+        <li><strong>Google Gemini API</strong> (optional BYOK cloud backend; user-supplied API key stored only in the browser and sent directly to <code>generativelanguage.googleapis.com</code>) — subject to Google's Gemini API terms, free-tier limits and data-use policy. No project API key is bundled or proxied. Source: <a href="https://ai.google.dev/gemini-api/terms">ai.google.dev/gemini-api/terms</a>.</li>
         <li><strong>PocketTTS-100M ONNX WebGPU</strong> (<code>danyalmalik/Pocket-TTS-ONNX-WebGPU</code>, 4-bit export of Kyutai PocketTTS including the built-in Alba voice embedding; fetched on demand from Hugging Face when Talk/Live uses the WebGPU engine and cached in the browser; not distributed by this site) — <strong>CC-BY-4.0</strong>. Sources: <a href="https://huggingface.co/danyalmalik/Pocket-TTS-ONNX-WebGPU">Pocket-TTS-ONNX-WebGPU</a>, <a href="https://huggingface.co/kyutai/pocket-tts">kyutai/pocket-tts</a>.</li>
         <li><strong>PocketTTS-100M ONNX CPU</strong> (<code>KevinAHM/pocket-tts-onnx</code>, split int8 ONNX export of Kyutai PocketTTS; fetched on demand from Hugging Face when the CPU engine is used and cached in the browser; not distributed by this site) — <strong>CC-BY-4.0</strong>. Sources: <a href="https://huggingface.co/KevinAHM/pocket-tts-onnx">pocket-tts-onnx</a>, <a href="https://huggingface.co/kyutai/pocket-tts">kyutai/pocket-tts</a>.</li>
         <li><strong>PocketTTS built-in voices</strong> (<code>alba</code>, <code>azelma</code>, <code>cosette</code>, <code>eponine</code>, <code>fantine</code>, <code>javert</code>, <code>jean</code>, <code>marius</code> from <code>kyutai/pocket-tts-without-voice-cloning</code>, fetched on demand from Supabase Storage and cached in the browser; not distributed by this site) — voice-state files <strong>CC-BY-4.0</strong>; recordings are CC0 (javert, marius), CC-BY-4.0 (alba, azelma, eponine, fantine) and <strong>CC-BY-NC-4.0</strong> (cosette from Expresso, jean from EARS). Sources: <a href="https://huggingface.co/kyutai/pocket-tts-without-voice-cloning">pocket-tts-without-voice-cloning</a>, <a href="https://huggingface.co/kyutai/tts-voices">kyutai/tts-voices</a>. Cloned voices are user-uploaded <code>.safetensors</code> files.</li>
@@ -168,6 +169,12 @@
         license as this project. Exact upstream commit, build steps, model checksums and the
         written source offer are documented in <a href="./tinyasr/SOURCE.md">tinyasr/SOURCE.md</a>.
         The Live button is optional and only begins listening after you press it.
+      </p>
+      <p>
+        <strong>Gemini BYOK privacy:</strong> the optional Gemini cloud backend uses a key supplied by the
+        user and stored only in that browser. Enabling it sends chat transcripts and the key directly to
+        Google's Generative Language API; local speech recognition and TTS remain on-device. The key can
+        be removed with the panel's <strong>Forget</strong> button.
       </p>
       <p>
         <strong>LFM model license:</strong> the optional local LLM models used by Live are Liquid AI LFM3/LFM2.5

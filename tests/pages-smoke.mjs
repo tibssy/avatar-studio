@@ -348,7 +348,7 @@ try {
       !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
       pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
-      pagesLiveRow.options.join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      pagesLiveRow.options.join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m,gemini-3.5-flash-lite' &&
       pagesLiveRow.logInsideStt && !pagesLiveRow.hasOldChat,
     `Pages Live LLM row / left chat log mismatch: ${JSON.stringify(pagesLiveRow)}`,
   );
