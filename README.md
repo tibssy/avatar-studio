@@ -83,7 +83,9 @@ The HUD is grouped by function and kept out of the avatar's way: the **Avatar Li
 (with the grouped **Ready in … s** badge) sits top left; the icon-only test controls (**Copy face**,
 **Smile/Happy**, **Sad**, **Angry**, **Surprised**, **Curious**, **Warm** — each with a 5 s
 auto-clear — **Talk**, **Blink**, then **Recenter** and **Reset view**) sit top center;
-**WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count). The bottom-center call
+**WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count; the manual cap toggles 30/60
+and idle rendering automatically drops to 24 fps, 20 fps during LLM prefill, to save GPU; `?perf=1`
+shows a small frame/long-task debug overlay). The bottom-center call
 group holds the **Track face** and **Live** icon buttons, the local-LLM model selector
 (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M), the download/progress indicator, and an **Unload model**
 icon button (disabled until a model is loaded/loading; click to release the local model or cancel a

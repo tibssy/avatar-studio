@@ -1580,3 +1580,25 @@ button {
   transform: translate(-50%, -50%);
   z-index: 20;
 }
+
+.lab-perf {
+  position: absolute;
+  left: 22px;
+  bottom: 46px;
+  z-index: 30;
+  max-width: calc(100vw - 44px);
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-strong);
+  color: var(--muted);
+  font: 600 0.64rem/1.35 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, monospace;
+  pointer-events: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#lab-root.is-embedded .lab-perf {
+  display: none;
+}

@@ -515,18 +515,88 @@ const lightOverlayShadow = need<HTMLDivElement>('lab-light-shadow');
 const params = new URLSearchParams(window.location.search);
 const EMBEDDED = params.get('embed') === '1';
 // Rendering is capped to 60 fps by default, even on high-refresh displays;
-// ?fps=30 selects the lower-power option and the topbar pill toggles live.
+// ?fps=30 selects the lower-power option and the topbar pill toggles the cap.
+// Idle/listening and LLM-prefill frames are progressively throttled so the
+// avatar does not continuously saturate the GPU while nothing is happening.
+const IDLE_RENDER_FPS = 24;
+const THINKING_RENDER_FPS = 20;
 let targetFps: 30 | 60 = params.get('fps') === '30' ? 30 : 60;
 let nextRenderAt = 0;
 let renderedFrameCount = 0;
 const renderTimestamps: number[] = [];
+const renderIntervals: number[] = [];
+let lastRenderTimestamp = 0;
+let lastRenderMode: RenderMode | null = null;
+let interactionUntil = 0;
+type RenderMode = 'active' | 'thinking' | 'idle';
+const perfLongTasks: Array<{ at: number; duration: number }> = [];
+let perfOverlayTimer = 0;
+
+if (typeof PerformanceObserver !== 'undefined') {
+  try {
+    new PerformanceObserver((list) => {
+      const now = performance.now();
+      for (const entry of list.getEntries()) {
+        perfLongTasks.push({ at: now, duration: entry.duration });
+      }
+      while (perfLongTasks.length > 100 || (perfLongTasks[0] && now - perfLongTasks[0].at > 10000)) {
+        perfLongTasks.shift();
+      }
+    }).observe({ type: 'longtask', buffered: true });
+  } catch {
+    // Long Task timing is a Chromium-only diagnostic; the app works without it.
+  }
+}
+
+function markRenderInteraction(): void {
+  interactionUntil = performance.now() + 900;
+}
+
+stage.addEventListener('pointerdown', markRenderInteraction, { passive: true });
+stage.addEventListener(
+  'pointermove',
+  (event) => {
+    if (event.buttons !== 0) markRenderInteraction();
+  },
+  { passive: true },
+);
+stage.addEventListener('wheel', markRenderInteraction, { passive: true });
+
+function isLlmPrefillActive(): boolean {
+  return (
+    liveEnabled &&
+    (livePhase === 'thinking' || llmState.generating) &&
+    ttsMode !== 'playing' &&
+    !proceduralTalkActive
+  );
+}
+
+function currentRenderMode(): RenderMode {
+  if (EMBEDDED) return 'active';
+  if (isLlmPrefillActive()) return 'thinking';
+  if (
+    cameraOn ||
+    talking ||
+    manualEmotion ||
+    livePhase === 'speaking' ||
+    performance.now() < interactionUntil
+  ) {
+    return 'active';
+  }
+  return 'idle';
+}
+
+function effectiveRenderFps(mode: RenderMode): number {
+  const desired = mode === 'active' ? targetFps : mode === 'thinking' ? THINKING_RENDER_FPS : IDLE_RENDER_FPS;
+  return Math.max(1, Math.min(targetFps, desired));
+}
 
 function updateFpsButton(): void {
   fpsBtn.textContent = `${targetFps} FPS`;
   fpsBtn.title =
-    targetFps === 30
-      ? 'Rendering capped at 30 fps to reduce GPU and battery use — click for 60 fps'
-      : 'Rendering capped at 60 fps — click for 30 fps';
+    `${targetFps === 30 ? 'Manual render cap: 30 fps' : 'Manual render cap: 60 fps'} ` +
+    `(idle ${IDLE_RENDER_FPS} fps, LLM prefill ${THINKING_RENDER_FPS} fps) — click for ` +
+    `${targetFps === 30 ? '60' : '30'} fps`;
   updateToggle(fpsBtn, targetFps === 30);
 }
 
@@ -539,22 +609,103 @@ function setTargetFps(fps: number): void {
   statusDirty = true;
 }
 
-function getRenderStats(): { targetFps: number; renderedFrames: number; actualFps: number } {
+function getRenderStats(): {
+  targetFps: number;
+  renderedFrames: number;
+  actualFps: number;
+  mode: RenderMode;
+  effectiveFps: number;
+  idleFps: number;
+  thinkingFps: number;
+} {
   const span =
     renderTimestamps.length > 1
       ? (renderTimestamps[renderTimestamps.length - 1] - renderTimestamps[0]) / 1000
       : 0;
   const actualFps = span > 0.05 ? (renderTimestamps.length - 1) / span : 0;
-  return { targetFps, renderedFrames: renderedFrameCount, actualFps };
+  const mode = currentRenderMode();
+  return {
+    targetFps,
+    renderedFrames: renderedFrameCount,
+    actualFps,
+    mode,
+    effectiveFps: effectiveRenderFps(mode),
+    idleFps: IDLE_RENDER_FPS,
+    thinkingFps: THINKING_RENDER_FPS,
+  };
+}
+
+function percentile(sorted: number[], fraction: number): number {
+  if (sorted.length === 0) return 0;
+  return sorted[Math.min(sorted.length - 1, Math.max(0, Math.floor((sorted.length - 1) * fraction)))];
+}
+
+function getPerfStats(): Record<string, unknown> {
+  const stats = getRenderStats();
+  const sorted = renderIntervals.slice().sort((a, b) => a - b);
+  const now = performance.now();
+  const recentLong = perfLongTasks.filter((entry) => now - entry.at <= 5000);
+  return {
+    ...stats,
+    actualFps: Number(stats.actualFps.toFixed(1)),
+    sampleCount: sorted.length,
+    frameIntervalP50Ms: Number(percentile(sorted, 0.5).toFixed(2)),
+    frameIntervalP95Ms: Number(percentile(sorted, 0.95).toFixed(2)),
+    frameIntervalMaxMs: Number((sorted[sorted.length - 1] || 0).toFixed(2)),
+    longTasks5s: recentLong.length,
+    longTaskMaxMs5s: Number(Math.max(0, ...recentLong.map((entry) => entry.duration)).toFixed(1)),
+  };
+}
+
+function setupPerfOverlay(): void {
+  if (params.get('perf') !== '1') return;
+  const el = document.createElement('div');
+  el.id = 'lab-perf';
+  el.className = 'lab-perf';
+  root.appendChild(el);
+  const update = (): void => {
+    const stats = getPerfStats();
+    el.textContent =
+      `render ${stats.actualFps} fps · eff ${stats.effectiveFps} (${stats.mode}) · ` +
+      `p95 ${stats.frameIntervalP95Ms} ms · max ${stats.frameIntervalMaxMs} ms · ` +
+      `long ${stats.longTasks5s}`;
+  };
+  update();
+  perfOverlayTimer = window.setInterval(update, 500);
+  window.addEventListener(
+    'pagehide',
+    () => {
+      if (perfOverlayTimer) window.clearInterval(perfOverlayTimer);
+      perfOverlayTimer = 0;
+    },
+    { once: true },
+  );
 }
 
 function installFrameRateLimit(target: GaussianSplatRenderer): void {
   const originalRender = target.render.bind(target);
   const tick = (): void => {
     const now = performance.now();
-    const interval = 1000 / targetFps;
+    const mode = currentRenderMode();
+    const effectiveFps = effectiveRenderFps(mode);
+    const interval = 1000 / effectiveFps;
+    if (mode !== lastRenderMode) {
+      lastRenderMode = mode;
+      nextRenderAt = 0;
+    }
+    if (nextRenderAt === 0) nextRenderAt = now;
     if (now + 0.75 >= nextRenderAt) {
-      nextRenderAt = now + interval;
+      nextRenderAt += interval;
+      if (nextRenderAt < now - interval) nextRenderAt = now + interval;
+      if (lastRenderTimestamp > 0) {
+        const delta = now - lastRenderTimestamp;
+        if (delta > 0 && delta < 1000) {
+          renderIntervals.push(delta);
+          if (renderIntervals.length > 120) renderIntervals.shift();
+        }
+      }
+      lastRenderTimestamp = now;
+      updateAnimation(now);
       renderedFrameCount += 1;
       renderTimestamps.push(now);
       while (renderTimestamps.length > 0 && now - renderTimestamps[0] > 1000) renderTimestamps.shift();
@@ -1923,11 +2074,6 @@ function updateAnimation(now: number): void {
     statusEl.title = text;
     statusEl.classList.toggle('is-error', Boolean(cameraError) || Boolean(detectErrorMessage));
   }
-}
-
-function frame(now: number): void {
-  updateAnimation(now);
-  requestAnimationFrame(frame);
 }
 
 /* ------------------------------------------------------------------ setup */
@@ -3629,6 +3775,7 @@ async function loadAvatar(): Promise<void> {
         renderLlmUi();
       },
       getRenderStats,
+      getPerfStats,
       setTargetFps: (fps: unknown) => {
         const numeric = Number(fps);
         if (Number.isFinite(numeric)) setTargetFps(numeric);
@@ -3818,7 +3965,6 @@ async function loadAvatar(): Promise<void> {
         return cloneAvatarGhost(avatarGhost);
       },
     };
-    requestAnimationFrame(frame);
   } catch (error) {
     if (error instanceof SharedAvatarLinkError) {
       loader.hidden = true;
@@ -3847,6 +3993,8 @@ populateLlmModels();
 bindControls();
 renderSttUi();
 renderLlmUi();
+updateFpsButton();
+setupPerfOverlay();
 window.addEventListener('pagehide', () => {
   void cleanup();
 });
