@@ -145,6 +145,47 @@ function cleanOutput(text: string): string {
   return text.replace(/^[\s\S]*?<\/think>\s*/i, '').trim();
 }
 
+async function disposeModel(): Promise<void> {
+  const previousModel = model;
+  model = null;
+  tokenizer = null;
+  currentModel = null;
+  currentBackend = null;
+  needsLogitsToKeep = false;
+  fileProgress.clear();
+  if (activeGeneration) {
+    activeGeneration.cancelled = true;
+    try {
+      activeGeneration.criteria.interrupt();
+    } catch {
+      // Best effort during teardown.
+    }
+  }
+  generationQueue.length = 0;
+  pendingCancels.clear();
+  try {
+    const disposable = previousModel as unknown as { dispose?: () => Promise<unknown> | unknown } | null;
+    if (disposable && typeof disposable.dispose === 'function') {
+      await disposable.dispose();
+    }
+  } catch (error) {
+    console.warn('[llm] Model dispose failed:', error);
+  }
+  try {
+    const onnx = env.backends.onnx as unknown as {
+      webgpu?: { device?: { destroy?: () => void } };
+    };
+    const device = onnx.webgpu?.device;
+    if (device && typeof device.destroy === 'function') {
+      device.destroy();
+    }
+    if (onnx.webgpu) delete onnx.webgpu.device;
+  } catch (error) {
+    console.warn('[llm] WebGPU device destroy failed:', error);
+  }
+  post({ type: 'disposed' });
+}
+
 async function generate(message: Record<string, unknown>): Promise<void> {
   const id = Number(message.id ?? 0);
   const criteria = new InterruptableStoppingCriteria();
@@ -271,5 +312,7 @@ scope.onmessage = ((event: MessageEvent) => {
     void processGenerationQueue();
   } else if (type === 'cancel') {
     cancelGeneration(Number(message.id ?? 0));
+  } else if (type === 'dispose') {
+    void disposeModel();
   }
 }) as DedicatedWorkerGlobalScope['onmessage'];

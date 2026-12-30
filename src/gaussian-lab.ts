@@ -3528,7 +3528,23 @@ function bindControls(): void {
   updateToggle(copyEmotionBtn, false);
 }
 
+let labCleanedUp = false;
+let gpuWorkersReleased = false;
+
+function releaseGpuWorkers(): void {
+  if (gpuWorkersReleased) return;
+  gpuWorkersReleased = true;
+  sttClient?.dispose();
+  sttClient = null;
+  llmClient?.dispose();
+  llmClient = null;
+  pocketWebGpuPlayer.dispose();
+  pocketCpuPlayer.dispose();
+}
+
 async function cleanup(): Promise<void> {
+  if (labCleanedUp) return;
+  labCleanedUp = true;
   if (manualEmotionTimeout) {
     window.clearTimeout(manualEmotionTimeout);
     manualEmotionTimeout = 0;
@@ -3545,12 +3561,7 @@ async function cleanup(): Promise<void> {
   livePhase = 'idle';
   liveTurn += 1;
   stopTtsSpeech();
-  sttClient?.dispose();
-  sttClient = null;
-  llmClient?.dispose();
-  llmClient = null;
-  pocketWebGpuPlayer.dispose();
-  pocketCpuPlayer.dispose();
+  releaseGpuWorkers();
   stopCamera();
   if (backgroundRaf) cancelAnimationFrame(backgroundRaf);
   disposeBackgroundTexture();
@@ -3995,6 +4006,11 @@ renderSttUi();
 renderLlmUi();
 updateFpsButton();
 setupPerfOverlay();
+window.addEventListener('beforeunload', () => {
+  // Start releasing GPU-backed Workers before the page goes away; full DOM
+  // and renderer teardown still happens on pagehide.
+  releaseGpuWorkers();
+});
 window.addEventListener('pagehide', () => {
   void cleanup();
 });
