@@ -177,6 +177,7 @@ try {
       targetFps: lab?.getRenderStats?.().targetFps ?? 0,
       renderStats: lab?.getRenderStats?.() ?? null,
       perfStats: lab?.getPerfStats?.() ?? null,
+      shellCulling: lab?.getShellCulling?.() ?? null,
       ghost: lab?.getGhost?.() ?? null,
       fpsLabel: document.getElementById('lab-fps-btn')?.textContent?.trim() ?? '',
       fpsPressed: document.getElementById('lab-fps-btn')?.getAttribute('aria-pressed') ?? '',
@@ -218,6 +219,18 @@ try {
       typeof labInfo.perfStats?.longTasks5s === 'number',
     `Adaptive idle rendering / perf stats mismatch: ${JSON.stringify({ renderStats: labInfo.renderStats, perfStats: labInfo.perfStats })}`,
   );
+  assert(
+    labInfo.shellCulling?.shaderInstalled === true &&
+      labInfo.shellCulling?.enabled === false &&
+      labInfo.shellCulling?.threshold === -1,
+    `Shell culling should be installed but off by default: ${JSON.stringify(labInfo.shellCulling)}`,
+  );
+  const shellEnabled = await page.evaluate(() => window.__gaussianLab.setShellCulling(-0.5));
+  assert(
+    shellEnabled.enabled === true && shellEnabled.threshold === -0.5,
+    `Shell culling enable/API mismatch: ${JSON.stringify(shellEnabled)}`,
+  );
+  await page.evaluate(() => window.__gaussianLab.setShellCulling(false));
   await page.click('#lab-fps-btn');
   await page.waitForFunction(
     () => window.__gaussianLab?.getRenderStats?.().targetFps === 30,
