@@ -172,7 +172,8 @@ export type LlmWorkerMessage =
   | { type: 'ready'; modelId: LlmModelId; backend: LlmBackend }
   | { type: 'delta'; id: number; text: string }
   | { type: 'result'; id: number; text: string; tokens: number; ms: number; cancelled?: boolean }
-  | { type: 'error'; context: 'init' | 'generate'; id?: number; message: string };
+  | { type: 'error'; context: 'init' | 'generate'; id?: number; message: string }
+  | { type: 'disposed' };
 
 export function getLlmModel(id: string): LlmModelSpec | null {
   return LLM_MODELS.find((model) => model.id === id) ?? null;

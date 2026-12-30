@@ -175,6 +175,8 @@ try {
       irisOcclusionLeft: lab?.renderer?.irisOcclusionConfig?.left_iris?.length ?? 0,
       irisOcclusionRight: lab?.renderer?.irisOcclusionConfig?.right_iris?.length ?? 0,
       targetFps: lab?.getRenderStats?.().targetFps ?? 0,
+      renderStats: lab?.getRenderStats?.() ?? null,
+      perfStats: lab?.getPerfStats?.() ?? null,
       ghost: lab?.getGhost?.() ?? null,
       fpsLabel: document.getElementById('lab-fps-btn')?.textContent?.trim() ?? '',
       fpsPressed: document.getElementById('lab-fps-btn')?.getAttribute('aria-pressed') ?? '',
@@ -206,6 +208,15 @@ try {
   assert(
     labInfo.targetFps === 60 && labInfo.fpsLabel === '60 FPS' && labInfo.fpsPressed === 'false',
     `Default render cap should be 60 fps: ${JSON.stringify({ targetFps: labInfo.targetFps, fpsLabel: labInfo.fpsLabel, fpsPressed: labInfo.fpsPressed })}`,
+  );
+  assert(
+    labInfo.renderStats?.mode === 'idle' &&
+      labInfo.renderStats?.effectiveFps === 24 &&
+      labInfo.renderStats?.idleFps === 24 &&
+      labInfo.renderStats?.thinkingFps === 20 &&
+      typeof labInfo.perfStats?.frameIntervalP95Ms === 'number' &&
+      typeof labInfo.perfStats?.longTasks5s === 'number',
+    `Adaptive idle rendering / perf stats mismatch: ${JSON.stringify({ renderStats: labInfo.renderStats, perfStats: labInfo.perfStats })}`,
   );
   await page.click('#lab-fps-btn');
   await page.waitForFunction(

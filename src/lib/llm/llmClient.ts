@@ -252,7 +252,7 @@ export class LocalLlmClient {
     waiter.modelId = target;
     waiter.spec = spec;
     waiter.backend = backend;
-    this.terminateWorker();
+    this.terminateWorker(true);
     let worker: Worker;
     try {
       worker = new Worker(new URL('./llmWorker.ts', import.meta.url), { type: 'module' });
@@ -443,7 +443,7 @@ export class LocalLlmClient {
     }
     const waiter = this.generateWaiter;
     this.generateWaiter = null;
-    this.terminateWorker();
+    this.terminateWorker(true);
     const last = this.messages[this.messages.length - 1];
     if (last?.role === 'assistant' && !last.content.trim()) this.messages.pop();
     this.loaded = false;
@@ -457,12 +457,45 @@ export class LocalLlmClient {
     waiter?.reject(new Error(message));
   }
 
-  private terminateWorker(): void {
+  private terminateWorker(graceful = false): void {
     if (!this.worker) return;
-    this.worker.onmessage = null;
-    this.worker.onerror = null;
-    this.worker.terminate();
+    const worker = this.worker;
     this.worker = null;
+    worker.onmessage = null;
+    worker.onerror = null;
+    let terminated = false;
+    const terminate = (): void => {
+      if (terminated) return;
+      terminated = true;
+      try {
+        worker.terminate();
+      } catch {
+        // Already terminated.
+      }
+    };
+    if (graceful) {
+      // Let the Worker release ONNX sessions and destroy its WebGPU device
+      // before terminating. This is important on reload/model switch because
+      // abrupt worker termination can leave VRAM allocated to the old driver
+      // allocation until the browser reclaims it.
+      let fallbackTimer = 0;
+      const finish = (): void => {
+        if (fallbackTimer) globalThis.clearTimeout(fallbackTimer);
+        terminate();
+      };
+      worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
+        if (event.data?.type === 'disposed') finish();
+      };
+      worker.onerror = finish;
+      fallbackTimer = globalThis.setTimeout(finish, 1200) as unknown as number;
+      try {
+        worker.postMessage({ type: 'dispose' });
+      } catch {
+        finish();
+      }
+      return;
+    }
+    terminate();
   }
 
   private buildHistory(): LlmMessage[] {
@@ -578,7 +611,7 @@ export class LocalLlmClient {
       const waiter = this.loadWaiter;
       this.loadWaiter = null;
       this.loadPromise = null;
-      this.terminateWorker();
+      this.terminateWorker(true);
       this.loading = false;
       this.loaded = false;
       this.generating = false;
@@ -620,7 +653,7 @@ export class LocalLlmClient {
     this.loadWaiter = null;
     this.loadPromise = null;
     this.generateWaiter = null;
-    this.terminateWorker();
+    this.terminateWorker(true);
     this.loading = false;
     this.loaded = false;
     this.generating = false;
