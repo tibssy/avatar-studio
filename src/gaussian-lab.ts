@@ -516,10 +516,10 @@ const params = new URLSearchParams(window.location.search);
 const EMBEDDED = params.get('embed') === '1';
 // Rendering is capped to 60 fps by default, even on high-refresh displays;
 // ?fps=30 selects the lower-power option and the topbar pill toggles the cap.
-// Idle/listening and LLM-prefill frames are progressively throttled so the
-// avatar does not continuously saturate the GPU while nothing is happening.
+// Truly idle/listening periods are throttled so the avatar does not
+// continuously saturate the GPU; active Live turns and interactions stay at
+// the manual cap.
 const IDLE_RENDER_FPS = 24;
-const THINKING_RENDER_FPS = 20;
 const DEFAULT_SHELL_CULL_THRESHOLD = -0.5;
 let shellCullAlphaBoost = (() => {
   const parsed = Number(params.get('shellBoost'));
@@ -541,7 +541,7 @@ const renderIntervals: number[] = [];
 let lastRenderTimestamp = 0;
 let lastRenderMode: RenderMode | null = null;
 let interactionUntil = 0;
-type RenderMode = 'active' | 'thinking' | 'idle';
+type RenderMode = 'active' | 'idle';
 const perfLongTasks: Array<{ at: number; duration: number }> = [];
 let perfOverlayTimer = 0;
 
@@ -575,23 +575,15 @@ stage.addEventListener(
 );
 stage.addEventListener('wheel', markRenderInteraction, { passive: true });
 
-function isLlmPrefillActive(): boolean {
-  return (
-    liveEnabled &&
-    (livePhase === 'thinking' || llmState.generating) &&
-    ttsMode !== 'playing' &&
-    !proceduralTalkActive
-  );
-}
-
 function currentRenderMode(): RenderMode {
   if (EMBEDDED) return 'active';
-  if (isLlmPrefillActive()) return 'thinking';
   if (
     cameraOn ||
     talking ||
     manualEmotion ||
+    livePhase === 'thinking' ||
     livePhase === 'speaking' ||
+    llmState.generating ||
     performance.now() < interactionUntil
   ) {
     return 'active';
@@ -600,7 +592,7 @@ function currentRenderMode(): RenderMode {
 }
 
 function effectiveRenderFps(mode: RenderMode): number {
-  const desired = mode === 'active' ? targetFps : mode === 'thinking' ? THINKING_RENDER_FPS : IDLE_RENDER_FPS;
+  const desired = mode === 'active' ? targetFps : IDLE_RENDER_FPS;
   return Math.max(1, Math.min(targetFps, desired));
 }
 
@@ -608,7 +600,7 @@ function updateFpsButton(): void {
   fpsBtn.textContent = `${targetFps} FPS`;
   fpsBtn.title =
     `${targetFps === 30 ? 'Manual render cap: 30 fps' : 'Manual render cap: 60 fps'} ` +
-    `(idle ${IDLE_RENDER_FPS} fps, LLM prefill ${THINKING_RENDER_FPS} fps) — click for ` +
+    `(idle ${IDLE_RENDER_FPS} fps) — click for ` +
     `${targetFps === 30 ? '60' : '30'} fps`;
   updateToggle(fpsBtn, targetFps === 30);
 }
@@ -629,7 +621,6 @@ function getRenderStats(): {
   mode: RenderMode;
   effectiveFps: number;
   idleFps: number;
-  thinkingFps: number;
 } {
   const span =
     renderTimestamps.length > 1
@@ -644,7 +635,6 @@ function getRenderStats(): {
     mode,
     effectiveFps: effectiveRenderFps(mode),
     idleFps: IDLE_RENDER_FPS,
-    thinkingFps: THINKING_RENDER_FPS,
   };
 }
 

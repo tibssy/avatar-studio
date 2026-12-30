@@ -214,7 +214,6 @@ try {
     labInfo.renderStats?.mode === 'idle' &&
       labInfo.renderStats?.effectiveFps === 24 &&
       labInfo.renderStats?.idleFps === 24 &&
-      labInfo.renderStats?.thinkingFps === 20 &&
       typeof labInfo.perfStats?.frameIntervalP95Ms === 'number' &&
       typeof labInfo.perfStats?.longTasks5s === 'number',
     `Adaptive idle rendering / perf stats mismatch: ${JSON.stringify({ renderStats: labInfo.renderStats, perfStats: labInfo.perfStats })}`,
