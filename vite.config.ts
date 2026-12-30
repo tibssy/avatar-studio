@@ -8,17 +8,16 @@ const page = (name: string): string => fileURLToPath(new URL(name, import.meta.u
 const rawBase = process.env.PAGES_BASE || '/';
 const base = rawBase === '/' ? '/' : `${rawBase.replace(/\/+$/, '')}/`;
 
-// Local-only trial: serve downloaded Kokoro model assets from the gitignored
-// my_avatars folder without copying hundreds of MB into public/ or dist/.
+// Local-only trial: serve downloaded PocketTTS / TinyASR model assets from the
+// gitignored my_avatars folder without copying hundreds of MB into public/ or dist/.
 const LOCAL_MODEL_ROOTS: Array<{ prefix: string; root: string }> = [
-  { prefix: '/__local-models/mediapipe-tts', root: resolve(page('./my_avatars/mediapipe-tts')) },
   { prefix: '/__local-models/pocket-tts-webgpu', root: resolve(page('./my_avatars/pocket-tts-webgpu')) },
+  { prefix: '/__local-models/pocket-tts-cpu', root: resolve(page('./my_avatars/pocket-tts-cpu')) },
   { prefix: '/__local-models/tinyasr', root: resolve(page('./my_avatars/tinyasr')) },
 ];
 const MIME_BY_EXT: Record<string, string> = {
   '.onnx': 'application/octet-stream',
   '.bin': 'application/octet-stream',
-  '.litertlm': 'application/octet-stream',
   '.wasm': 'application/wasm',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -28,9 +27,9 @@ const MIME_BY_EXT: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
-function localKokoroModels(): Plugin {
+function localModels(): Plugin {
   return {
-    name: 'local-kokoro-models',
+    name: 'local-models',
     configureServer(server) {
       for (const { prefix, root } of LOCAL_MODEL_ROOTS) {
         server.middlewares.use(prefix, (request, response, next) => {
@@ -74,7 +73,7 @@ function localKokoroModels(): Plugin {
 
 export default defineConfig({
   base,
-  plugins: [localKokoroModels()],
+  plugins: [localModels()],
   server: {
     host: '127.0.0.1',
     port: 5173,

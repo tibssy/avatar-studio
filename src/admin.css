@@ -677,3 +677,9 @@ a:hover {
   -webkit-backdrop-filter: blur(6px);
   pointer-events: none;
 }
+
+.admin-icon-btn.is-disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}

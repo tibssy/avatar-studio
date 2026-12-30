@@ -3,6 +3,18 @@ import '@fontsource-variable/jetbrains-mono';
 import { createClient, type Session, type SupabaseClient } from '@supabase/supabase-js';
 import JSZip from 'jszip';
 import { generateAvatarThumbnail } from './thumbnails';
+import {
+  PRIVATE_AVATAR_BUCKET,
+  assetBasename,
+  copyStorageObject,
+  generateShareToken,
+  privateAvatarAssetPath,
+  publicStorageUrl,
+  removeStorageObjects,
+  shareLinkForToken,
+  signAvatarAsset,
+  storagePathFromPublicUrl,
+} from './lib/avatarStorage';
 import './admin.css';
 
 interface AvatarRow {
@@ -11,13 +23,18 @@ interface AvatarRow {
   subtitle: string;
   url: string;
   storage_path: string | null;
+  background_path?: string | null;
+  thumbnail_path?: string | null;
+  share_token?: string | null;
   is_default: boolean;
   published: boolean;
   sort_order: number;
   is_favorite: boolean;
   thumbnail_url: string | null;
+  background?: unknown;
   tts_engine: string;
   tts_voice: string;
+  resolved_thumbnail_url?: string | null;
 }
 
 type JobMode =
@@ -80,6 +97,8 @@ type IconName =
   | 'open'
   | 'eye'
   | 'eyeOff'
+  | 'link'
+  | 'unlink'
   | 'up'
   | 'down'
   | 'trash'
@@ -93,6 +112,8 @@ function icon(name: IconName): string {
     open: '<path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
     eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>',
     eyeOff: '<path d="m3 3 18 18"/><path d="M10.6 5.2A10.5 10.5 0 0 1 12 5c6.4 0 10 7 10 7a18 18 0 0 1-3.1 4.1"/><path d="M6.5 6.9C3.7 8.7 2 12 2 12s3.6 7 10 7c1.6 0 3-.4 4.3-1"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>',
+    link: '<path d="M10 13a5 5 0 0 0 7.1.1l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"/><path d="M14 11a5 5 0 0 0-7.1-.1l-2 2A5 5 0 0 0 12 20l1.1-1.1"/>',
+    unlink: '<path d="m3 3 18 18"/><path d="M8.5 8.5 7 10a5 5 0 0 0 7.1 7.1l1.5-1.5"/><path d="M15.5 15.5 17 14a5 5 0 0 0-7.1-7.1L8.5 8.5"/>',
     up: '<path d="m6 14 6-6 6 6"/>',
     down: '<path d="m6 10 6 6 6-6"/>',
     trash: '<path d="M4 7h16"/><path d="M9 7V4h6v3"/><path d="M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/>',
@@ -241,6 +262,165 @@ function setCreateBusy(busy: boolean): void {
 
 /* ------------------------------------------------------------------- cards */
 
+function backgroundUrlOf(row: AvatarRow): string | null {
+  const raw = row.background;
+  if (!raw || typeof raw !== 'object') return null;
+  const value = (raw as { url?: unknown }).url;
+  return typeof value === 'string' && value.trim() ? value.trim() : null;
+}
+
+function publicBackgroundPathOf(row: AvatarRow): string | null {
+  if (row.background_path?.trim()) return row.background_path.trim();
+  return storagePathFromPublicUrl(backgroundUrlOf(row), 'backgrounds');
+}
+
+function publicThumbnailPathOf(row: AvatarRow): string | null {
+  if (row.thumbnail_path?.trim()) return row.thumbnail_path.trim();
+  return storagePathFromPublicUrl(row.thumbnail_url, 'thumbnails');
+}
+
+async function copyPrivateAsset(
+  sourceBucket: string,
+  sourcePath: string,
+  token: string,
+): Promise<string> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  const destinationPath = privateAvatarAssetPath(token, assetBasename(sourcePath));
+  await copyStorageObject(supabase, sourceBucket, sourcePath, PRIVATE_AVATAR_BUCKET, destinationPath);
+  return destinationPath;
+}
+
+async function unpublishAvatar(row: AvatarRow): Promise<void> {
+  if (!supabase) return;
+  const zipSource = row.storage_path?.trim() || `${row.id}.zip`;
+  const bgSource = publicBackgroundPathOf(row);
+  const thumbSource = publicThumbnailPathOf(row);
+  const token = generateShareToken();
+  const privateZip = await copyPrivateAsset('avatars', zipSource, token);
+  const privateBg = bgSource ? await copyPrivateAsset('backgrounds', bgSource, token) : null;
+  const privateThumb = thumbSource ? await copyPrivateAsset('thumbnails', thumbSource, token) : null;
+
+  let nextBackground = row.background;
+  if (row.background && typeof row.background === 'object') {
+    const raw = row.background as Record<string, unknown>;
+    if (raw.mode === 'image') {
+      nextBackground = { ...raw, ...(privateBg ? { url: privateBg } : {}) };
+    }
+  }
+  const updates: Record<string, unknown> = {
+    published: false,
+    share_token: token,
+    storage_path: privateZip,
+    background_path: privateBg,
+    thumbnail_path: privateThumb,
+    url: '',
+    thumbnail_url: null,
+    ...(nextBackground ? { background: nextBackground } : {}),
+    ...(row.is_default ? { is_default: false } : {}),
+  };
+  const { error } = await supabase.from('avatars').update(updates).eq('id', row.id);
+  if (error) throw error;
+
+  await removeStorageObjects(supabase, 'avatars', [zipSource]);
+  if (bgSource) await removeStorageObjects(supabase, 'backgrounds', [bgSource]);
+  if (thumbSource) await removeStorageObjects(supabase, 'thumbnails', [thumbSource]);
+}
+
+async function publishAvatar(row: AvatarRow): Promise<void> {
+  if (!supabase) return;
+  if (!row.storage_path) throw new Error('Private avatar ZIP path is missing.');
+  const publicZipPath = assetBasename(row.storage_path) || `${row.id}.zip`;
+  const publicBgPath = row.background_path ? assetBasename(row.background_path) : null;
+  const publicThumbPath = row.thumbnail_path ? assetBasename(row.thumbnail_path) : null;
+
+  await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, row.storage_path, 'avatars', publicZipPath);
+  if (row.background_path) {
+    await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, row.background_path, 'backgrounds', publicBgPath as string);
+  }
+  if (row.thumbnail_path) {
+    await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, row.thumbnail_path, 'thumbnails', publicThumbPath as string);
+  }
+
+  const zipUrl = publicStorageUrl(supabase, 'avatars', publicZipPath);
+  const bgUrl = publicBgPath ? publicStorageUrl(supabase, 'backgrounds', publicBgPath) : null;
+  const thumbUrl = publicThumbPath ? publicStorageUrl(supabase, 'thumbnails', publicThumbPath) : null;
+  let nextBackground = row.background;
+  if (row.background && typeof row.background === 'object') {
+    const raw = row.background as Record<string, unknown>;
+    if (raw.mode === 'image') {
+      nextBackground = bgUrl ? { ...raw, url: bgUrl } : { mode: 'studio' };
+    }
+  }
+  const updates: Record<string, unknown> = {
+    published: true,
+    share_token: null,
+    storage_path: publicZipPath,
+    background_path: publicBgPath,
+    thumbnail_path: publicThumbPath,
+    url: zipUrl,
+    thumbnail_url: thumbUrl,
+    ...(nextBackground ? { background: nextBackground } : {}),
+  };
+  const { error } = await supabase.from('avatars').update(updates).eq('id', row.id);
+  if (error) throw error;
+
+  await removeStorageObjects(supabase, PRIVATE_AVATAR_BUCKET, [
+    row.storage_path,
+    row.background_path,
+    row.thumbnail_path,
+  ]);
+}
+
+async function issueShareToken(row: AvatarRow): Promise<string> {
+  if (!supabase) throw new Error('Supabase is not configured.');
+  if (row.published) throw new Error('Publish state must be off before sharing a private link.');
+  if (row.share_token) return row.share_token;
+  if (!row.storage_path) throw new Error('Private avatar ZIP path is missing.');
+  const token = generateShareToken();
+  const oldZip = row.storage_path;
+  const oldBg = row.background_path || null;
+  const oldThumb = row.thumbnail_path || null;
+  const newZip = privateAvatarAssetPath(token, assetBasename(oldZip));
+  const newBg = oldBg ? privateAvatarAssetPath(token, assetBasename(oldBg)) : null;
+  const newThumb = oldThumb ? privateAvatarAssetPath(token, assetBasename(oldThumb)) : null;
+
+  await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, oldZip, PRIVATE_AVATAR_BUCKET, newZip);
+  if (oldBg && newBg) {
+    await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, oldBg, PRIVATE_AVATAR_BUCKET, newBg);
+  }
+  if (oldThumb && newThumb) {
+    await copyStorageObject(supabase, PRIVATE_AVATAR_BUCKET, oldThumb, PRIVATE_AVATAR_BUCKET, newThumb);
+  }
+  let nextBackground = row.background;
+  if (row.background && typeof row.background === 'object') {
+    const raw = row.background as Record<string, unknown>;
+    if (raw.mode === 'image' && newBg) nextBackground = { ...raw, url: newBg };
+  }
+  const { error } = await supabase
+    .from('avatars')
+    .update({
+      share_token: token,
+      storage_path: newZip,
+      background_path: newBg,
+      thumbnail_path: newThumb,
+      ...(nextBackground ? { background: nextBackground } : {}),
+    })
+    .eq('id', row.id);
+  if (error) throw error;
+  await removeStorageObjects(supabase, PRIVATE_AVATAR_BUCKET, [
+    oldZip !== newZip ? oldZip : null,
+    oldBg && oldBg !== newBg ? oldBg : null,
+    oldThumb && oldThumb !== newThumb ? oldThumb : null,
+  ]);
+  return token;
+}
+
+async function revokeShareToken(row: AvatarRow): Promise<void> {
+  if (!supabase) return;
+  const { error } = await supabase.from('avatars').update({ share_token: null }).eq('id', row.id);
+  if (error) throw error;
+}
+
 function renderAvatars(): void {
   const sorted = [...avatars].sort((a, b) => a.sort_order - b.sort_order || a.id.localeCompare(b.id));
   emptyEl.hidden = sorted.length > 0;
@@ -250,7 +430,20 @@ function renderAvatars(): void {
       const label = escapeHtml(row.label);
       const subtitle = escapeHtml(row.subtitle);
       const idUrl = encodeURIComponent(row.id);
-      const thumb = row.thumbnail_url ? escapeHtml(row.thumbnail_url) : '';
+      const thumb = row.resolved_thumbnail_url ? escapeHtml(row.resolved_thumbnail_url) : '';
+      const token = row.share_token ? encodeURIComponent(row.share_token) : '';
+      const labHref = row.published
+        ? `./gaussian-lab.html?avatar=${idUrl}`
+        : token
+          ? `./gaussian-lab.html?share=${token}`
+          : null;
+      const labLink = labHref
+        ? `<a class="admin-icon-btn admin-icon-small" href="${labHref}" target="_blank" rel="noopener" title="Open in lab" aria-label="Open ${label} in the lab">${icon('open')}</a>`
+        : `<span class="admin-icon-btn admin-icon-small is-disabled" aria-disabled="true" title="Generate a private link first" aria-label="Open ${label} in the lab">${icon('open')}</span>`;
+      const shareControls = row.published
+        ? ''
+        : `<button class="admin-icon-btn admin-icon-small" type="button" data-action="share" title="${row.share_token ? 'Copy private link' : 'Generate private link'}" aria-label="${row.share_token ? 'Copy private link for' : 'Generate private link for'} ${label}">${icon('link')}</button>
+                ${row.share_token ? `<button class="admin-icon-btn admin-icon-small" type="button" data-action="revoke-share" title="Revoke private link" aria-label="Revoke private link for ${label}">${icon('unlink')}</button>` : ''}`;
       return `
         <article class="admin-avatar-card ${row.is_default ? 'is-default' : ''} ${row.is_favorite ? 'is-favorite' : ''}" data-id="${id}">
           <div class="admin-card-thumb">
@@ -259,11 +452,11 @@ function renderAvatars(): void {
               : `<div class="admin-card-thumb-fallback">${icon('image')}</div>`}
             <div class="admin-card-badges">
               ${row.is_default ? '<span class="admin-badge admin-badge-default">Default</span>' : ''}
-              ${row.published ? '' : '<span class="admin-badge admin-badge-muted">Draft</span>'}
+              ${row.published ? '' : '<span class="admin-badge admin-badge-muted">Unlisted</span>'}
             </div>
             <div class="admin-card-overlay">
               <a class="admin-icon-btn admin-icon-edit" href="./editor.html?avatar=${idUrl}" title="Editor — background, lighting, voice and avatar settings" aria-label="Open the editor for ${label}">${icon('edit')}</a>
-              <button class="admin-icon-btn admin-icon-favorite ${row.is_favorite ? 'is-active' : ''}" type="button" data-action="favorite" title="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-pressed="${row.is_favorite}">${icon(row.is_favorite ? 'starFilled' : 'star')}</button>
+              <button class="admin-icon-btn admin-icon-favorite ${row.is_favorite ? 'is-active' : ''}" type="button" data-action="favorite" title="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'}" aria-label="${row.is_favorite ? 'Remove from favorites' : 'Add to favorites'} ${label}" aria-pressed="${row.is_favorite}">${icon(row.is_favorite ? 'starFilled' : 'star')}</button>
             </div>
             <code class="admin-id-chip" title="${id}">${id}</code>
           </div>
@@ -272,7 +465,8 @@ function renderAvatars(): void {
             <input class="admin-subtitle-input" data-edit="subtitle" type="text" value="${subtitle}" aria-label="Avatar subtitle" placeholder="Subtitle" spellcheck="false" />
             <div class="admin-card-foot">
               <div class="admin-card-actions">
-                <a class="admin-icon-btn admin-icon-small" href="./gaussian-lab.html?avatar=${idUrl}" target="_blank" rel="noopener" title="Open in lab" aria-label="Open ${label} in the lab">${icon('open')}</a>
+                ${labLink}
+                ${shareControls}
                 <button class="admin-icon-btn admin-icon-small" type="button" data-action="publish" title="${row.published ? 'Unpublish' : 'Publish'}" aria-label="${row.published ? 'Unpublish' : 'Publish'} ${label}">${icon(row.published ? 'eye' : 'eyeOff')}</button>
                 <button class="admin-icon-btn admin-icon-small" type="button" data-action="up" title="Move earlier" aria-label="Move ${label} earlier" ${index === 0 ? 'disabled' : ''}>${icon('up')}</button>
                 <button class="admin-icon-btn admin-icon-small" type="button" data-action="down" title="Move later" aria-label="Move ${label} later" ${index === sorted.length - 1 ? 'disabled' : ''}>${icon('down')}</button>
@@ -300,10 +494,10 @@ async function refreshThumbnail(id: string, publicUrl: string | null): Promise<v
       .from('thumbnails')
       .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
     if (uploadError) throw uploadError;
-    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
+    const thumbnailUrl = publicStorageUrl(supabase, 'thumbnails', path);
     const { error } = await supabase
       .from('avatars')
-      .update({ thumbnail_url: `${data.publicUrl}?v=${Date.now()}` })
+      .update({ thumbnail_path: path, thumbnail_url: thumbnailUrl })
       .eq('id', id);
     if (error) throw error;
     await loadAvatars();
@@ -324,7 +518,27 @@ async function loadAvatars(): Promise<void> {
     setAppMessage(`Could not load avatars: ${error.message}`, true);
     return;
   }
-  avatars = (data ?? []) as AvatarRow[];
+  const rows = (data ?? []) as AvatarRow[];
+  await Promise.all(
+    rows.map(async (row) => {
+      if (row.published) {
+        row.resolved_thumbnail_url =
+          row.thumbnail_url ||
+          (row.thumbnail_path ? publicStorageUrl(supabase, 'thumbnails', row.thumbnail_path, false) : null);
+        return;
+      }
+      if (!row.thumbnail_path) {
+        row.resolved_thumbnail_url = null;
+        return;
+      }
+      try {
+        row.resolved_thumbnail_url = await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, row.thumbnail_path);
+      } catch {
+        row.resolved_thumbnail_url = null;
+      }
+    }),
+  );
+  avatars = rows;
   renderAvatars();
 }
 
@@ -649,21 +863,39 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
   setAppMessage('');
   try {
     await validateAvatarZip(file);
-    const storagePath = `${id}.zip`;
+    const shareToken = published ? null : existing?.share_token || generateShareToken();
+    const storagePath = published
+      ? `${id}.zip`
+      : privateAvatarAssetPath(shareToken as string, `${id}.zip`);
+    const bucket = published ? 'avatars' : PRIVATE_AVATAR_BUCKET;
     const { error: uploadError } = await supabase.storage
-      .from('avatars')
+      .from(bucket)
       .upload(storagePath, file, { upsert: true, contentType: 'application/zip' });
     if (uploadError) throw uploadError;
-    const { data: urlData } = supabase.storage.from('avatars').getPublicUrl(storagePath);
-    // The ZIP is replaced at the same storage path on re-upload; a version
-    // query keeps the live lab and CDN from serving the previous archive.
-    const url = `${urlData.publicUrl}?v=${Date.now()}`;
+    const url = published ? publicStorageUrl(supabase, 'avatars', storagePath) : '';
     const sortOrder = existing
       ? existing.sort_order
       : avatars.length > 0
         ? Math.max(...avatars.map((row) => row.sort_order)) + 10
         : 0;
     const isDefault = existing ? existing.is_default : avatars.length === 0;
+    const switchedVisibility = Boolean(existing && existing.published !== published);
+    const resetAppearance =
+      !published && (!existing || existing.published)
+        ? {
+            background: { mode: 'studio' },
+            background_path: null,
+            thumbnail_path: null,
+            thumbnail_url: null,
+          }
+        : published && existing && !existing.published
+          ? {
+              background: { mode: 'studio' },
+              background_path: null,
+              thumbnail_path: null,
+              thumbnail_url: null,
+            }
+          : {};
     const { error: rowError } = await supabase.from('avatars').upsert(
       {
         id,
@@ -671,15 +903,30 @@ async function handleUpload(event: SubmitEvent): Promise<void> {
         subtitle,
         url,
         storage_path: storagePath,
+        share_token: shareToken,
         published,
-        is_default: isDefault,
+        is_default: published ? isDefault : false,
         sort_order: sortOrder,
         tts_engine: existing?.tts_engine ?? 'pocket',
         tts_voice: existing?.tts_voice ?? 'alba',
+        ...resetAppearance,
       },
       { onConflict: 'id' },
     );
     if (rowError) throw rowError;
+    if (existing && existing.published && !published) {
+      const oldThumb = publicThumbnailPathOf(existing);
+      const oldBg = publicBackgroundPathOf(existing);
+      await removeStorageObjects(supabase, 'avatars', [existing.storage_path || `${id}.zip`]).catch(() => {});
+      if (oldThumb) await removeStorageObjects(supabase, 'thumbnails', [oldThumb]).catch(() => {});
+      if (oldBg) await removeStorageObjects(supabase, 'backgrounds', [oldBg]).catch(() => {});
+    } else if (switchedVisibility && existing && !existing.published && published) {
+      await removeStorageObjects(supabase, PRIVATE_AVATAR_BUCKET, [
+        existing.storage_path,
+        existing.background_path,
+        existing.thumbnail_path,
+      ]).catch(() => {});
+    }
     setAppMessage(`Saved ${id}${existing ? ' (replaced)' : ''}.`);
     uploadForm.reset();
     uploadPublished.checked = true;
@@ -736,11 +983,8 @@ async function handleCardClick(event: MouseEvent): Promise<void> {
     }
     if (action === 'publish') {
       const nextPublished = !row.published;
-      const { error } = await supabase
-        .from('avatars')
-        .update({ published: nextPublished, ...(nextPublished ? {} : { is_default: false }) })
-        .eq('id', id);
-      if (error) throw error;
+      if (nextPublished) await publishAvatar(row);
+      else await unpublishAvatar(row);
       if (!nextPublished && row.is_default) {
         const nextDefault = avatars.find((item) => item.id !== id && item.published);
         if (nextDefault) {
@@ -748,17 +992,51 @@ async function handleCardClick(event: MouseEvent): Promise<void> {
           if (defaultError) throw defaultError;
         }
       }
-      setAppMessage(`${row.label || id} ${nextPublished ? 'published' : 'unpublished'}.`);
+      setAppMessage(
+        `${row.label || id} ${nextPublished ? 'published' : 'unpublished — private link ready'}.`,
+      );
+    } else if (action === 'share') {
+      const token = await issueShareToken(row);
+      const link = shareLinkForToken(token);
+      let copied = false;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText(link);
+          copied = true;
+        }
+      } catch {
+        copied = false;
+      }
+      setAppMessage(
+        copied
+          ? `Copied private link for ${row.label || id}.`
+          : `Private link for ${row.label || id}: ${link}`,
+      );
+      await loadAvatars();
+      return;
+    } else if (action === 'revoke-share') {
+      await revokeShareToken(row);
+      setAppMessage(`Revoked private link for ${row.label || id}.`);
+      await loadAvatars();
+      return;
     } else if (action === 'up' || action === 'down') {
       await moveAvatar(id, action === 'up' ? -1 : 1);
       return;
     } else if (action === 'delete') {
       if (!window.confirm(`Delete avatar "${id}" and its ZIP from Supabase Storage?`)) return;
-      const { error: storageError } = await supabase.storage
-        .from('avatars')
-        .remove([row.storage_path || `${id}.zip`]);
-      if (storageError) throw storageError;
-      await supabase.storage.from('thumbnails').remove([`${id}.jpg`]).catch(() => {});
+      if (row.published) {
+        await removeStorageObjects(supabase, 'avatars', [row.storage_path || `${id}.zip`]);
+        const thumbPath = publicThumbnailPathOf(row);
+        if (thumbPath) await removeStorageObjects(supabase, 'thumbnails', [thumbPath]).catch(() => {});
+        const bgPath = publicBackgroundPathOf(row);
+        if (bgPath) await removeStorageObjects(supabase, 'backgrounds', [bgPath]).catch(() => {});
+      } else {
+        await removeStorageObjects(supabase, PRIVATE_AVATAR_BUCKET, [
+          row.storage_path,
+          row.background_path,
+          row.thumbnail_path,
+        ]);
+      }
       const { error: deleteError } = await supabase.from('avatars').delete().eq('id', id);
       if (deleteError) throw deleteError;
       if (row.is_default) {

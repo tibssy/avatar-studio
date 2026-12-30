@@ -28,6 +28,7 @@ import {
   CLONED_VOICE_PREFIX,
   TTS_ENGINES,
   defaultVoiceFor,
+  isClonedVoice,
   normalizeAvatarTts,
   normalizeBuiltinVoice,
   normalizePocketVoiceAssets,
@@ -41,6 +42,14 @@ import {
   LLM_SYSTEM_PROMPT_MAX_LENGTH,
   normalizeLlmSystemPrompt,
 } from './lib/llm/protocol';
+import {
+  PRIVATE_AVATAR_BUCKET,
+  backgroundBucketFor,
+  privateAvatarAssetPath,
+  publicStorageUrl,
+  signAvatarAsset,
+  storagePathFromPublicUrl,
+} from './lib/avatarStorage';
 import './editor.css';
 import './editor-shell.css';
 
@@ -66,6 +75,9 @@ interface AvatarRow {
   subtitle: string;
   url: string;
   storage_path: string | null;
+  background_path?: string | null;
+  thumbnail_path?: string | null;
+  share_token?: string | null;
   published: boolean;
   is_default: boolean;
   background?: unknown;
@@ -241,6 +253,8 @@ const supabase: SupabaseClient | null = configured
 let row: AvatarRow | null = null;
 let saving = false;
 let backgroundPreset: BackgroundPreset = { ...DEFAULT_BACKGROUND };
+let backgroundPath: string | null = null;
+let previewAvatarUrl = '';
 let ghostEdges: GhostEdgeSettings = { ...GHOST_EDGE_DEFAULTS };
 let lightingPreset: LightingPreset = { ...LIGHT_DEFAULTS };
 let transformPreset: AvatarTransform = cloneAvatarTransform(AVATAR_TRANSFORM_DEFAULTS);
@@ -333,6 +347,21 @@ function normalizeBackground(value: unknown): BackgroundPreset | null {
     return { mode: 'image', url: raw.url, ...(ghost ? { ghost } : {}) };
   }
   return null;
+}
+
+function backgroundPathOf(row: AvatarRow): string | null {
+  if (row.background_path?.trim()) return row.background_path.trim();
+  const raw = row.background;
+  if (!raw || typeof raw !== 'object') return null;
+  const value = (raw as { url?: unknown }).url;
+  return storagePathFromPublicUrl(value, 'backgrounds');
+}
+
+function privatePrefixFor(row: AvatarRow): string {
+  if (row.share_token) return row.share_token;
+  const source = row.background_path || row.storage_path || '';
+  const first = source.split('/')[0];
+  return first && first.length >= 32 ? first : 'private';
 }
 
 function normalizeLighting(value: unknown): LightingPreset | null {
@@ -453,7 +482,7 @@ function engineLabel(engine: TtsEngineId): string {
 
 function selectedVoiceLabel(): string {
   if (ttsEngine === 'off') return '';
-  if (ttsEngine === 'pocket' && ttsVoice.startsWith(CLONED_VOICE_PREFIX)) {
+  if (isClonedVoice(ttsEngine, ttsVoice)) {
     const id = ttsVoice.slice(CLONED_VOICE_PREFIX.length);
     return pocketVoices.find((voice) => voice.id === id)?.label ?? `${id} (missing cloned voice)`;
   }
@@ -463,7 +492,7 @@ function selectedVoiceLabel(): string {
 function normalizeSceneVoice(engine: TtsEngineId, voice: string): string {
   if (engine === 'off') return '';
   const trimmed = voice.trim();
-  if (engine === 'pocket' && trimmed.startsWith(CLONED_VOICE_PREFIX)) {
+  if (isClonedVoice(engine, trimmed)) {
     const id = trimmed.slice(CLONED_VOICE_PREFIX.length);
     if (pocketVoices.some((item) => item.id === id)) return trimmed;
     return defaultVoiceFor(engine);
@@ -489,26 +518,19 @@ function renderTtsVoiceOptions(): void {
   const builtin = BUILTIN_VOICES[ttsEngine].map(
     (voice) => `<option value="${voice}" ${voice === ttsVoice ? 'selected' : ''}>${voice}</option>`,
   );
-  let html = '';
-  if (ttsEngine === 'pocket') {
-    html += `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
-    if (pocketVoices.length > 0) {
-      html += `<optgroup label="Cloned voices">${pocketVoices
-        .map((voice) => {
-          const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
-          return `<option value="${value}" ${value === ttsVoice ? 'selected' : ''}>${voice.label} (cloned)</option>`;
-        })
-        .join('')}</optgroup>`;
-    }
-  } else {
-    html = builtin.join('');
+  let html = `<optgroup label="Built-in voices">${builtin.join('')}</optgroup>`;
+  if (pocketVoices.length > 0) {
+    html += `<optgroup label="Cloned voices">${pocketVoices
+      .map((voice) => {
+        const value = `${CLONED_VOICE_PREFIX}${voice.id}`;
+        return `<option value="${value}" ${value === ttsVoice ? 'selected' : ''}>${voice.label} (cloned)</option>`;
+      })
+      .join('')}</optgroup>`;
   }
   const known =
-    ttsEngine === 'pocket'
-      ? BUILTIN_VOICES.pocket.includes(ttsVoice) ||
-        (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
-          pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice))
-      : BUILTIN_VOICES[ttsEngine].includes(ttsVoice);
+    BUILTIN_VOICES[ttsEngine].includes(ttsVoice) ||
+    (ttsVoice.startsWith(CLONED_VOICE_PREFIX) &&
+      pocketVoices.some((voice) => `${CLONED_VOICE_PREFIX}${voice.id}` === ttsVoice));
   if (!known && ttsVoice) {
     html += `<option value="${ttsVoice}" selected>${ttsVoice} (missing)</option>`;
   }
@@ -522,7 +544,7 @@ function updateTtsNote(): void {
   if (pocketVoicesError) {
     text = `Could not load cloned PocketTTS voices: ${pocketVoicesError}`;
     error = true;
-  } else if (ttsEngine === 'pocket') {
+  } else if (ttsEngine !== 'off') {
     const count = pocketVoices.length;
     text =
       count > 0
@@ -755,9 +777,7 @@ async function testSelectedVoice(): Promise<void> {
     if (!result.ok) {
       setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
     } else {
-      const backend = result.backend
-        ? String(result.backend).replace(/^mediapipe-/, '').replace(/^pocket-tts-webgpu$/, 'webgpu').toUpperCase()
-        : '';
+      const backend = result.backend ? String(result.backend).toUpperCase() : '';
       setMessage(
         `Playing test voice · ${result.model || engineLabel(ttsEngine)} · ${result.voiceLabel || selectedVoiceLabel()}${backend ? ` · ${backend}` : ''}`,
       );
@@ -879,7 +899,7 @@ function loadPreview(): void {
   previewLoadingEl.hidden = false;
   statsEl.textContent = 'Loading preview…';
   updateSaveButton();
-  frame.src = previewFrameSrc(row.id, row.url);
+  frame.src = previewFrameSrc(row.id, previewAvatarUrl || row.url);
   void waitForPreview()
     .then((lab) => {
       if (!row) return;
@@ -930,10 +950,13 @@ async function refreshAvatarThumbnail(): Promise<void> {
       .from('thumbnails')
       .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
     if (uploadError) throw uploadError;
-    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
-    const thumbnailUrl = `${data.publicUrl}?v=${Date.now()}`;
-    const { error } = await supabase.from('avatars').update({ thumbnail_url: thumbnailUrl }).eq('id', row.id);
+    const thumbnailUrl = publicStorageUrl(supabase, 'thumbnails', path);
+    const { error } = await supabase
+      .from('avatars')
+      .update({ thumbnail_path: path, thumbnail_url: thumbnailUrl })
+      .eq('id', row.id);
     if (error) throw error;
+    row.thumbnail_path = path;
     row.thumbnail_url = thumbnailUrl;
   } catch (error) {
     console.warn('[editor] thumbnail refresh failed', error);
@@ -947,32 +970,63 @@ async function saveScene(): Promise<void> {
   setMessage('Preparing changes…');
   try {
     let backgroundToSave: BackgroundPreset;
+    let nextBackgroundPath = backgroundPath;
+    let nextPreviewBackgroundUrl = '';
     if (backgroundPreset.mode === 'image') {
       if (pendingBackgroundFile) {
         const ext =
           (pendingBackgroundFile.name.split('.').pop() || 'jpg')
             .toLowerCase()
             .replace(/[^a-z0-9]/g, '') || 'jpg';
-        const bgPath = `${row.id}-${Date.now()}.${ext}`;
+        const filename = `${row.id}-${Date.now()}.${ext}`;
+        const bgPath = row.published
+          ? filename
+          : privateAvatarAssetPath(privatePrefixFor(row), filename);
+        const bucket = backgroundBucketFor(row.published);
         setMessage('Uploading background image…');
         const { error: uploadError } = await supabase.storage
-          .from('backgrounds')
+          .from(bucket)
           .upload(bgPath, pendingBackgroundFile, {
             upsert: false,
             contentType: pendingBackgroundFile.type || 'image/jpeg',
           });
         if (uploadError) throw uploadError;
-        const { data: bgUrl } = supabase.storage.from('backgrounds').getPublicUrl(bgPath);
-        backgroundToSave = { mode: 'image', url: bgUrl.publicUrl, ghost: { ...ghostEdges } };
+        nextBackgroundPath = bgPath;
+        if (row.published) {
+          const bgUrl = publicStorageUrl(supabase, 'backgrounds', bgPath);
+          backgroundToSave = { mode: 'image', url: bgUrl, ghost: { ...ghostEdges } };
+          nextPreviewBackgroundUrl = bgUrl;
+        } else {
+          backgroundToSave = { mode: 'image', url: bgPath, ghost: { ...ghostEdges } };
+          nextPreviewBackgroundUrl = await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, bgPath);
+        }
       } else if (!backgroundPreset.url) {
         backgroundToSave = { mode: 'studio' };
+        nextBackgroundPath = null;
+      } else if (row.published) {
+        const publicUrl =
+          backgroundPath && /^https?:\/\//i.test(backgroundPreset.url)
+            ? backgroundPreset.url
+            : backgroundPath
+              ? publicStorageUrl(supabase, 'backgrounds', backgroundPath, false)
+              : backgroundPreset.url;
+        backgroundToSave = { mode: 'image', url: publicUrl, ghost: { ...ghostEdges } };
+        nextPreviewBackgroundUrl = publicUrl;
+      } else if (backgroundPath) {
+        backgroundToSave = { mode: 'image', url: backgroundPath, ghost: { ...ghostEdges } };
+        nextPreviewBackgroundUrl = backgroundPreset.url.startsWith('blob:')
+          ? backgroundPreset.url
+          : await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, backgroundPath);
       } else {
-        backgroundToSave = { mode: 'image', url: backgroundPreset.url, ghost: { ...ghostEdges } };
+        backgroundToSave = { mode: 'studio' };
+        nextBackgroundPath = null;
       }
     } else if (backgroundPreset.mode === 'gradient') {
       backgroundToSave = { mode: 'gradient', from: backgroundPreset.from, to: backgroundPreset.to };
+      nextBackgroundPath = null;
     } else {
       backgroundToSave = { mode: 'studio' };
+      nextBackgroundPath = null;
     }
 
     const transformToSave = {
@@ -983,6 +1037,7 @@ async function saveScene(): Promise<void> {
     };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
+      background_path: nextBackgroundPath,
       lighting: { ...lightingPreset },
       transform: transformToSave,
       tts_engine: ttsEngine,
@@ -993,11 +1048,16 @@ async function saveScene(): Promise<void> {
     const { error } = await supabase.from('avatars').update(updates).eq('id', row.id);
     if (error) throw error;
     row.background = backgroundToSave;
+    row.background_path = nextBackgroundPath;
     row.lighting = { ...lightingPreset };
     row.transform = transformToSave;
     row.tts_engine = ttsEngine;
     row.tts_voice = ttsVoice;
-    backgroundPreset = { ...backgroundToSave };
+    backgroundPath = nextBackgroundPath;
+    backgroundPreset =
+      backgroundToSave.mode === 'image'
+        ? { ...backgroundToSave, url: nextPreviewBackgroundUrl || backgroundToSave.url }
+        : { ...backgroundToSave };
     transformPreset = cloneAvatarTransform(transformToSave);
     clearPendingBackground();
     applyAppearanceToPreview();
@@ -1045,7 +1105,24 @@ async function loadScene(): Promise<void> {
     if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
     row = data as AvatarRow;
     await loadPocketVoices();
+    backgroundPath = backgroundPathOf(row);
     backgroundPreset = normalizeBackground(row.background) ?? { ...DEFAULT_BACKGROUND };
+    if (!row.published && backgroundPreset.mode === 'image' && backgroundPath) {
+      try {
+        backgroundPreset = {
+          ...backgroundPreset,
+          url: await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, backgroundPath),
+        };
+      } catch (backgroundError) {
+        console.warn('[editor] Could not sign private background image.', backgroundError);
+        backgroundPreset = { ...DEFAULT_BACKGROUND };
+      }
+    }
+    previewAvatarUrl = row.url;
+    if (!row.published) {
+      if (!row.storage_path) throw new Error('Private avatar ZIP path is missing.');
+      previewAvatarUrl = await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, row.storage_path);
+    }
     ghostEdges = backgroundPreset.mode === 'image'
       ? { ...GHOST_EDGE_DEFAULTS, ...(backgroundPreset.ghost ?? {}) }
       : { ...GHOST_EDGE_DEFAULTS };
@@ -1065,13 +1142,21 @@ async function loadScene(): Promise<void> {
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
     ttsVoice =
-      pocketVoicesError && ttsEngine === 'pocket' && savedTtsVoice.startsWith(CLONED_VOICE_PREFIX)
+      pocketVoicesError && isClonedVoice(ttsEngine, savedTtsVoice)
         ? savedTtsVoice
         : normalizeSceneVoice(ttsEngine, savedTtsVoice);
     clearPendingBackground();
 
     subtitleEl.textContent = `${row.label} · ${row.id}`;
-    labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
+    if (row.published) {
+      labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
+    } else if (row.share_token) {
+      labLink.href = `./gaussian-lab.html?share=${encodeURIComponent(row.share_token)}`;
+    } else {
+      labLink.href = '#';
+      labLink.setAttribute('aria-disabled', 'true');
+      labLink.title = 'Generate a private link in Studio to open in the lab';
+    }
     avatarEditLink.href = `./avatar-editor.html?avatar=${encodeURIComponent(row.id)}`;
     avatarEditLink.hidden = false;
     document.title = `${row.id} — Editor — Gaussian Avatar Studio`;

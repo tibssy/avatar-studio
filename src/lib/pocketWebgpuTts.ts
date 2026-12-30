@@ -1,20 +1,26 @@
 /**
- * Browser client for the PocketTTS-100M ONNX WebGPU graph
- * (danyalmalik/Pocket-TTS-ONNX-WebGPU).
+ * Browser client for the PocketTTS-100M ONNX players.
  *
- * The worker emits one 1920-sample (80 ms @ 24 kHz) PCM frame at a time.
- * This player schedules frames gaplessly on Web Audio and drives the existing
- * non-native (audio-envelope) mouth animation from each played frame.
+ * Two model variants share the same streaming player:
+ *  - `webgpu`: danyalmalik/Pocket-TTS-ONNX-WebGPU 4-bit graph (Alba + hosts
+ *    all built-in voices and cloned voice-state `.safetensors` files),
+ *  - `cpu`: KevinAHM/pocket-tts-onnx split int8 graph running on ONNX Runtime
+ *    Web's WASM execution provider (all built-in and cloned voice states).
+ *
+ * The worker emits 1920-sample (80 ms @ 24 kHz) PCM frames (CPU may batch
+ * frames). This player schedules audio gaplessly on Web Audio and drives the
+ * non-native (audio-envelope) mouth animation from each played chunk.
  */
 import {
   buildEnvelope,
   EMPTY_MOUTH,
   mouthFromEnvelope,
-} from './mediapipeTts';
-import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './mediapipeTts';
+} from './ttsPlayback';
+import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './ttsPlayback';
 import type { LlmEmotionTag } from './llm/emotionTags';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';
+export type PocketTtsVariant = 'webgpu' | 'cpu';
 
 export interface PocketWebGpuProgress {
   phase: 'download' | 'loading' | 'synthesize';
@@ -24,7 +30,9 @@ export interface PocketWebGpuProgress {
 }
 
 export interface PocketWebGpuVoice {
-  kind: 'alba' | 'safetensors';
+  kind: 'alba' | 'builtin' | 'safetensors';
+  /** Built-in voice name when kind === 'builtin'. */
+  name?: string;
   url?: string;
   label?: string;
 }
@@ -122,6 +130,8 @@ export class PocketWebGpuPlayer {
   private backend = 'wasm';
   private model = 'pocket-tts-webgpu';
   private voice = 'alba';
+  private readonly requestedBackend: PocketWebGpuBackendRequest;
+  private readonly variant: PocketTtsVariant;
   private sampleRate = 24000;
   private loadPromise: Promise<void> | null = null;
   private loadWaiter: { resolve: () => void; reject: (error: Error) => void } | null = null;
@@ -142,7 +152,12 @@ export class PocketWebGpuPlayer {
   private streamResolve: (() => void) | null = null;
   private streamReject: ((error: Error) => void) | null = null;
 
-  constructor(private readonly requestedBackend: PocketWebGpuBackendRequest = 'auto') {}
+  constructor(requestedBackend: PocketWebGpuBackendRequest = 'auto', variant: PocketTtsVariant = 'webgpu') {
+    this.requestedBackend = requestedBackend;
+    this.variant = variant;
+    this.backend = variant === 'cpu' ? 'cpu' : 'wasm';
+    this.model = variant === 'cpu' ? 'pocket-tts-cpu' : 'pocket-tts-webgpu';
+  }
 
   get playing(): boolean {
     return this.active;
@@ -152,8 +167,19 @@ export class PocketWebGpuPlayer {
     return this.backend;
   }
 
+  getVariant(): PocketTtsVariant {
+    return this.variant;
+  }
+
   getModelLabel(): string {
-    return 'PocketTTS-100M';
+    return this.variant === 'cpu' ? 'PocketTTS-100M CPU' : 'PocketTTS-100M';
+  }
+
+  private voiceLabel(voice: PocketWebGpuVoice): string {
+    if (voice.label) return voice.label;
+    if (voice.kind === 'safetensors') return 'cloned';
+    if (voice.kind === 'builtin') return voice.name || 'alba';
+    return 'alba';
   }
 
   private ensureContext(): AudioContext {
@@ -169,12 +195,16 @@ export class PocketWebGpuPlayer {
 
   private ensureWorker(): Worker {
     if (!this.worker) {
-      this.worker = new Worker(new URL('./pocket/pocketWebgpuWorker.ts', import.meta.url), { type: 'module' });
+      this.worker = this.variant === 'cpu'
+        ? new Worker(new URL('./pocket/pocketCpuWorker.ts', import.meta.url), { type: 'module' })
+        : new Worker(new URL('./pocket/pocketWebgpuWorker.ts', import.meta.url), { type: 'module' });
       this.worker.onmessage = (event: MessageEvent<Record<string, unknown>>) => {
         this.handleWorkerMessage(event.data);
       };
       this.worker.onerror = (event) => {
-        const error = new Error(event.message || 'PocketTTS WebGPU worker crashed.');
+        const error = new Error(
+          event.message || `PocketTTS ${this.variant === 'cpu' ? 'CPU' : 'WebGPU'} worker crashed.`,
+        );
         if (this.loadWaiter) {
           this.loadWaiter.reject(error);
           this.loadWaiter = null;
@@ -244,7 +274,9 @@ export class PocketWebGpuPlayer {
       return;
     }
     if (type === 'error') {
-      const error = new Error(String(message.message ?? 'PocketTTS WebGPU worker error.'));
+      const error = new Error(
+        String(message.message ?? `PocketTTS ${this.variant === 'cpu' ? 'CPU' : 'WebGPU'} worker error.`),
+      );
       if (message.requestType === 'load' || message.id === undefined) {
         const waiter = this.loadWaiter;
         this.loadWaiter = null;
@@ -383,8 +415,8 @@ export class PocketWebGpuPlayer {
   startSpeechStream(options: PocketWebGpuSpeakOptions = {}): TtsStreamHandle {
     this.stop();
     const token = ++this.generation;
-    const voice = options.voice ?? { kind: 'alba' as const };
-    this.voice = voice.label || (voice.kind === 'safetensors' ? 'cloned' : 'alba');
+    const voice = options.voice ?? { kind: 'builtin' as const, name: 'alba' };
+    this.voice = this.voiceLabel(voice);
     this.streamMode = true;
     this.streamEndRequested = false;
     this.streamBusy = false;
@@ -514,7 +546,7 @@ export class PocketWebGpuPlayer {
 
   async speak(text: string, options: PocketWebGpuSpeakOptions = {}): Promise<void> {
     this.stop();
-    this.voice = options.voice?.label || (options.voice?.kind === 'safetensors' ? 'cloned' : 'alba');
+    this.voice = options.voice ? this.voiceLabel(options.voice) : 'alba';
     const token = ++this.generation;
     const context = this.ensureContext();
     const resume = context.state === 'suspended' ? context.resume() : Promise.resolve();
@@ -562,7 +594,7 @@ export class PocketWebGpuPlayer {
           id,
           text,
           seed: options.seed ?? 7,
-          voice: options.voice ?? { kind: 'alba' },
+          voice: options.voice ?? { kind: 'builtin', name: 'alba' },
         });
       });
     } catch (error) {
@@ -605,6 +637,11 @@ export class PocketWebGpuPlayer {
   stop(): void {
     this.generation += 1;
     this.progressListener = null;
+    if (this.variant === 'cpu' && this.worker) {
+      for (const id of this.pendingGenerate.keys()) {
+        this.worker.postMessage({ type: 'cancel', id });
+      }
+    }
     for (const pending of this.pendingGenerate.values()) pending.reject(new Error('PocketTTS request cancelled.'));
     this.pendingGenerate.clear();
     this.stopSource();
@@ -656,7 +693,8 @@ export class PocketWebGpuPlayer {
     return {
       ready: this.ready,
       loading: Boolean(this.loadPromise) && !this.ready,
-      engine: 'pocket-tts-webgpu-onnx',
+      engine: this.variant === 'cpu' ? 'pocket-tts-cpu-onnx' : 'pocket-tts-webgpu-onnx',
+      variant: this.variant,
       backend: this.backend,
       model: this.model,
       modelLabel: this.getModelLabel(),

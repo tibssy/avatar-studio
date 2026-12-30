@@ -16,6 +16,94 @@ export interface PocketTokenizerData {
   };
 }
 
+function readProtoVarint(bytes: Uint8Array, start: number): [number, number] {
+  let value = 0;
+  let shift = 0;
+  let pos = start;
+  while (pos < bytes.length && shift <= 28) {
+    const byte = bytes[pos];
+    pos += 1;
+    value |= (byte & 0x7f) << shift;
+    if ((byte & 0x80) === 0) return [value >>> 0, pos];
+    shift += 7;
+  }
+  throw new Error('Invalid SentencePiece varint.');
+}
+
+function skipProtoField(bytes: Uint8Array, start: number, wireType: number): number {
+  let pos = start;
+  if (wireType === 0) {
+    [, pos] = readProtoVarint(bytes, pos);
+    return pos;
+  }
+  if (wireType === 1) return pos + 8;
+  if (wireType === 2) {
+    const [length, next] = readProtoVarint(bytes, pos);
+    return next + length;
+  }
+  if (wireType === 5) return pos + 4;
+  throw new Error(`Unsupported SentencePiece protobuf wire type ${wireType}.`);
+}
+
+/**
+ * Parses a SentencePiece Unigram `tokenizer.model` ModelProto into the same
+ * shape as `tokenizer.json` (pieces are stored in ID order). Only the piece
+ * vocabulary and scores are needed by PocketTokenizer.
+ */
+export function parsePocketTokenizerModel(bytes: Uint8Array): PocketTokenizerData {
+  const decoder = new TextDecoder();
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const vocab: Array<[string, number]> = [];
+  let pos = 0;
+  while (pos < bytes.length) {
+    const [tag, next] = readProtoVarint(bytes, pos);
+    pos = next;
+    const field = tag >>> 3;
+    const wireType = tag & 7;
+    if (field !== 1 || wireType !== 2) {
+      pos = skipProtoField(bytes, pos, wireType);
+      continue;
+    }
+    const [length, pieceStart] = readProtoVarint(bytes, pos);
+    const pieceEnd = pieceStart + length;
+    if (pieceEnd > bytes.length) throw new Error('Truncated SentencePiece entry.');
+    let piece = '';
+    let score = 0;
+    let cursor = pieceStart;
+    while (cursor < pieceEnd) {
+      const [pieceTag, pieceNext] = readProtoVarint(bytes, cursor);
+      cursor = pieceNext;
+      const pieceField = pieceTag >>> 3;
+      const pieceWire = pieceTag & 7;
+      if (pieceField === 1 && pieceWire === 2) {
+        const [pieceLength, textStart] = readProtoVarint(bytes, cursor);
+        const textEnd = textStart + pieceLength;
+        if (textEnd > pieceEnd) throw new Error('Truncated SentencePiece piece.');
+        piece = decoder.decode(bytes.subarray(textStart, textEnd));
+        cursor = textEnd;
+      } else if (pieceField === 2 && pieceWire === 5) {
+        if (cursor + 4 > pieceEnd) throw new Error('Truncated SentencePiece score.');
+        score = view.getFloat32(cursor, true);
+        cursor += 4;
+      } else {
+        cursor = skipProtoField(bytes, cursor, pieceWire);
+        if (cursor > pieceEnd) throw new Error('Invalid SentencePiece entry.');
+      }
+    }
+    vocab.push([piece, score]);
+    pos = pieceEnd;
+  }
+  if (!vocab.length) throw new Error('SentencePiece tokenizer model is empty.');
+  return {
+    model: {
+      type: 'Unigram',
+      unk_id: 0,
+      byte_fallback: true,
+      vocab,
+    },
+  };
+}
+
 const SPACE = '▁';
 const UNK_PENALTY = 10;
 const BYTE_RE = /^<0x([0-9A-Fa-f]{2})>$/;

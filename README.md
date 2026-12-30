@@ -12,8 +12,8 @@ presets are configured in **Gaussian Avatar Studio** and applied automatically �
 exposes avatar interaction, not scene editing.
 
 The browser runtime is fully static: no backend, no uploads and no CDN-hosted runtime. Optional
-on-device models are downloaded on demand from Hugging Face / the public `tts-models` Supabase
-bucket and cached by the browser. Avatar creation happens offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
+on-device models are downloaded on demand from Hugging Face (STT/TTS/LLM) and Supabase Storage
+(PocketTTS voices), then cached by the browser. Avatar creation happens offline on CPU/GPU via scripts. Detailed pipeline, reproduction commands, rig/offset mapping and
 quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
 > **Research demo — non-commercial use only.** The demo uses LAM-20K (CC BY-NC 4.0) and a
@@ -22,12 +22,14 @@ quality gate: [docs/gaussian-avatar-lab.md](docs/gaussian-avatar-lab.md).
 
 ## Current avatar
 
-The deployed app serves one default avatar: **Elf me 01** (`public/avatars/elf-me-01-refined.zip`),
-built offline with LAM-20K from the project author's own transformed portrait, then jaw/likeness
-refined (`scripts/refine_avatar.py`) and given blink/eyeball occlusion metadata
-(`scripts/iris_occlusion.py`). Source photos are not distributed.
+The deployed app serves published avatars from Supabase Studio and lets visitors switch between
+them with the **Avatar** selector in the bottom call group on the public page. The default static fallback is **Elf me 01**
+(`public/avatars/elf-me-01-refined.zip`), built offline with LAM-20K from the project author's own
+transformed portrait, then jaw/likeness refined (`scripts/refine_avatar.py`) and given blink/eyeball
+occlusion metadata (`scripts/iris_occlusion.py`). Source photos are not distributed.
 
-Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
+When Supabase is unavailable, avatars are resolved from the static manifest,
+`public/avatars/manifest.json`:
 
 ```json
 {
@@ -43,9 +45,13 @@ Avatars are resolved from a static manifest, `public/avatars/manifest.json`:
 }
 ```
 
-`?avatar=<id>` selects a manifest entry; unknown ids fall back to `default`. Only avatars declared
-in the manifest are published — `scripts/stage-pages.mjs` refuses undeclared ZIPs in
-`public/avatars/`.
+`?avatar=<id>` selects a published manifest entry; unknown ids fall back to `default`. Only avatars
+declared in the manifest are shipped in the static Pages artifact — `scripts/stage-pages.mjs`
+refuses undeclared ZIPs in `public/avatars/`.
+
+Unpublished Supabase avatars are hidden from the selector and public manifest. Each unpublished
+avatar has a private bearer link (`gaussian-lab.html?share=<token>`) that opens it without login;
+links are generated/revoked from Gaussian Avatar Studio. See [Private avatar links](#private-avatar-links).
 
 ## Camera face following & expression copying
 
@@ -111,13 +117,13 @@ hands-free on-device conversation:
   Turning Live off ends the conversation: the model history is cleared and the left speech/chat
   panel is hidden until the next Live session.
 - **Streaming TTS reply:** streamed tokens are accumulated into sentence-boundary (or 180-character
-  whitespace) `tts` segments and queued to the active `MediaPipePlayer` or cloned
-  `PocketWebGpuPlayer`. Pressing Live starts preloading the active TTS model in parallel with the
-  LLM, so the first reply does not wait for TTS download/init; preload failure retries on speak
-  with the existing procedural fallback. Segments synthesize sequentially while audio is scheduled
-  gaplessly; the player fires `onEnd` only after every queued segment finishes playing. With TTS
-  **Off**, the avatar uses its silent procedural mouth fallback while the reply streams. Existing
-  avatar TTS engine/voice configuration and manual Talk behavior are unchanged.
+  whitespace) `tts` segments and queued to the active PocketTTS player (WebGPU or CPU; one of the
+  8 built-in voices or a cloned `.safetensors` voice). Pressing Live starts preloading the active
+  PocketTTS model in parallel with the LLM, so the first reply does not wait for TTS download/init; preload failure
+  retries on speak with the existing procedural fallback. Segments synthesize sequentially while
+  audio is scheduled gaplessly; the player fires `onEnd` only after every queued segment finishes
+  playing. With TTS **Off**, the avatar uses its silent procedural mouth fallback while the reply
+  streams. Existing avatar TTS engine/voice configuration and manual Talk behavior are unchanged.
 - **Full-duplex barge-in + browser echo cancellation:** Live keeps the microphone listening while
   the model is thinking or TTS is speaking. Capture starts in processed mode with
   `echoCancellation: true`, `noiseSuppression: true` and `autoGainControl: true`; a fast RMS speech
@@ -143,9 +149,10 @@ hands-free on-device conversation:
 - **Model assets:** TinyASR models are gitignored under `my_avatars/tinyasr/` for local dev
   (served at `/__local-models/tinyasr/`): `en-ru-uk.tzf.gz` (~32 MiB), `hu-fi-et.tzf.gz` (~36 MiB),
   `tinylid.bin.gz` (~3.7 MiB), `silero_vad.onnx.gz` (~1.9 MiB) and optional `tinypar.tpar.gz`
-  (~0.7 MiB punctuation); copy them from the TinyASR `models/` directory. Production builds read
-  `VITE_TINYASR_MODEL_BASE` (GitHub repository variable, pointing at the public `tts-models`
-  bucket's `tinyasr/` folder).
+  (~0.7 MiB punctuation); copy them from the TinyASR `models/` directory. Production builds
+  download them on demand from the pinned Hugging Face `TelegramMessenger/TinyASR` revision
+  (`models/` folder) and cache them in the browser Cache API (`avatar-studio-models-v1`);
+  `VITE_TINYASR_MODEL_BASE` remains an optional self-hosted override.
 - **LFM models (Liquid AI official ONNX exports):**
   - **LFM3-1.7B** (`LiquidAI/LFM3-1.7B-ONNX`) — primary, ~1.4 GB q4f16 on WebGPU (or q4 fallback on adapters without `shader-f16`). Recommended on a 4 GB GPU.
   - **LFM2.5-1.2B** (`LiquidAI/LFM2.5-1.2B-Instruct-ONNX`) — medium fallback, ~855 MB q4 on WebGPU.
@@ -162,8 +169,8 @@ hands-free on-device conversation:
   state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
   blendshape presets; streaming TTS queue items carry each sentence's emotion and the players
   sample the active segment against the Web Audio output timeline (`currentTime - outputLatency`),
-  so the avatar expression switches when that sentence's audio actually starts (MediaPipe and
-  cloned PocketTTS; TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter
+  so the avatar expression switches when that sentence's audio actually starts (PocketTTS
+  WebGPU/CPU; TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter
   also strip defensively so tags are never spoken. Real local CPU q4 checks of the improved
   instruction: LFM2.5-1.2B and LFM3-1.7B mostly follow the sentence-start format with no invalid
   tags (continuation sentences are still occasionally untagged); the tiny LFM2.5-350M model remains
@@ -188,42 +195,55 @@ hands-free on-device conversation:
 
 ## Voice (TTS)
 
-Each avatar can select a **MediaPipe TTS engine and voice** in the Studio **Editor**
-(`/editor.html?avatar=<id>`) and click **Test voice** to hear the unsaved selection on the live
+Each avatar selects a **PocketTTS engine and voice** in the Studio **Editor**
+(`/editor.html?avatar=<id>`) and can click **Test voice** to hear the unsaved selection on the live
 preview:
 
 | Engine | Runtime | Voices |
 |---|---|---|
-| **PocketTTS-100M** | MediaPipe CPU | 8 built-in English voices (`alba` default) + uploaded cloned `.safetensors` voices |
-| **Phonon-31M** | MediaPipe CPU | 5 English voices (`freya`, `claire`, `lukas`, `sofia`, `lucas`) |
-| **Kokoro-82M** | MediaPipe WebGPU/CPU | 54 voices across 9 languages (`am_michael` default) |
+| **PocketTTS-100M (WebGPU)** | ONNX Runtime Web WebGPU Worker | 8 hosted built-in voices (`alba` default) + uploaded cloned `.safetensors` voices |
+| **PocketTTS-100M (CPU)** | ONNX Runtime Web WASM Worker (split int8 graph) | 8 hosted built-in voices (`alba` default) + uploaded cloned `.safetensors` voices |
 | **Off** | — | procedural silent mouth motion |
 
-MediaPipe TTS runs its WASM model and streaming synthesis in a dedicated Worker
-(`src/lib/mediapipe/mediapipeWorker.ts`) so the main thread stays free for the avatar render
-loop (60 fps default, 30 fps optional); the lab schedules the returned 24 kHz PCM chunks gaplessly on Web Audio and drives the
-avatar's non-native (audio-envelope) mouth animation. Per-avatar `tts: { engine, voice }` settings
-come from the Supabase manifest; local dev without a Studio setting falls back to
-`VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|phonon|kokoro|off` and `?voice=` override for
-testing.
+Both engines share the streaming player in `src/lib/pocketWebgpuTts.ts`; model loading and
+synthesis run in dedicated module Workers (`src/lib/pocket/pocketWebgpuWorker.ts` for WebGPU and
+`src/lib/pocket/pocketCpuWorker.ts` for CPU/WASM). The WebGPU worker runs the 4-bit
+`danyalmalik/Pocket-TTS-ONNX-WebGPU` export; the CPU worker runs the split int8
+`KevinAHM/pocket-tts-onnx` English bundle (`flow_lm_main_int8`, `flow_lm_flow_int8`,
+`mimi_decoder_int8`, `text_conditioner`) on ONNX Runtime Web's WASM provider. Both stream 24 kHz /
+80 ms PCM frames gaplessly through Web Audio and drive the avatar's non-native (audio-envelope)
+mouth animation. Built-in voices are Kyutai `pocket-tts-without-voice-cloning`
+`languages/english_2026-04/embeddings/*.safetensors` voice states: `alba`, `azelma`, `cosette`,
+`eponine`, `fantine`, `javert`, `jean` and `marius`.
+
+Per-avatar `tts: { engine, voice }` settings come from the Supabase manifest; local dev without a
+Studio setting falls back to `VITE_TTS_ENGINE` / `VITE_TTS_VOICE`. `?tts=pocket|pocket-cpu|off`
+and `?voice=` override for testing. The CPU engine can be selected explicitly as `pocket-cpu`; it
+needs no WebGPU adapter.
 
 PocketTTS cloned voices use the current Kyutai `pocket-tts export-voice` voice-state `.safetensors`
 format (`transformer.layers.*.self_attn/cache`, float32 KV cache). Upload them in the Editor's
 **PocketTTS cloned voices** sidebar (`/editor.html?avatar=<id>`; stored in the public
 `pocket-voices` bucket, max 25 MB); they appear as `clone:<id>` voices in the **Avatar voice**
-selector for PocketTTS avatars. Use **Refresh cloned voices** if the Editor was already open while
-uploading. Built-in MediaPipe PocketTTS voices run on CPU; cloned voices are synthesized locally by
-the 65 MB 4-bit ONNX WebGPU Pocket runner in a Worker.
+selector and are synthesized locally by either PocketTTS Worker. Use **Refresh cloned voices** if
+the Editor was already open while uploading.
 
 Local model assets stay gitignored under `my_avatars/` and are served in dev via
-`/__local-models/...` (`mediapipe-tts/`, `pocket-tts-webgpu/`). Production builds point
-`VITE_MEDIAPIPE_MODEL_BASE` / `VITE_POCKET_WEBGPU_MODEL_BASE` at a self-hosted/CDN location;
-the GitHub Pages workflow reads those repository variables (plus `VITE_TINYASR_MODEL_BASE`) and the
-deployed models live in the public `tts-models` Supabase bucket. Files over the 50 MB bucket limit are stored as
-`<file>.part000…` chunks plus a `<file>.parts.json` manifest, which both TTS workers fetch and
-reassemble transparently.
-MediaPipe audio WASM is synced into `public/mediapipe/audio/` (gitignored, generated by
-`scripts/copy-mediapipe-assets.mjs`) so the TTS runtime ships with the static build.
+`/__local-models/...` (`pocket-tts-webgpu/`, `pocket-tts-cpu/`). Production builds download the
+WebGPU model on demand from pinned Hugging Face `danyalmalik/Pocket-TTS-ONNX-WebGPU` and the CPU
+model from pinned Hugging Face `KevinAHM/pocket-tts-onnx` (`onnx/english_2026-04/`), caching both
+in the browser Cache API (`avatar-studio-models-v1`); `VITE_POCKET_WEBGPU_MODEL_BASE` /
+`VITE_POCKET_CPU_MODEL_BASE` remain optional self-hosted overrides. Built-in and cloned voices
+stay on Supabase Storage: the 8 built-in voice states live under
+`tts-models/pocket-tts-cpu/voices/<name>.safetensors` (derived from `VITE_SUPABASE_URL`, override
+with `VITE_POCKET_VOICES_BASE`) and are fetched on demand per selected voice; uploaded cloned
+voices use the `pocket-voices` bucket as before. The GitHub Pages workflow only needs the Supabase
+URL/key. Voice files are cached in the same Cache API bucket. The CPU Worker reads the bundle's
+`tokenizer.model` directly (SentencePiece parser in `PocketTokenizer`). MediaPipe TTS is not used;
+only the face-tracking vision WASM is synced into `public/mediapipe/wasm/` (gitignored, generated by
+`scripts/copy-mediapipe-assets.mjs`). For local dev, place the English split int8 ONNX bundle files
+(including `tokenizer.model`) in `my_avatars/pocket-tts-cpu/` and the 8
+`languages/english_2026-04/embeddings/*.safetensors` files in `my_avatars/pocket-tts-cpu/voices/`.
 
 ### Adding more avatars
 
@@ -242,12 +262,34 @@ or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius
 `lighting` is `{ color, intensity, brightness, x, y, z }`, optional `transform` is
 `{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll } }` (positions in scene metres,
 orientation in degrees, applied around the head centre), and optional `tts` is
-`{ engine: "pocket", voice: "alba" }` (or `phonon`/`kokoro`/`off`; Pocket cloned voices use
-`voice: "clone:<pocket-voice-id>"`). `pocketVoices` lists uploaded cloned voices
+`{ engine: "pocket" | "pocket-cpu" | "off", voice: "alba" }` (the 8 built-in voices are
+`alba`, `azelma`, `cosette`, `eponine`, `fantine`, `javert`, `jean`, `marius`; Pocket cloned voices
+use `voice: "clone:<pocket-voice-id>"`). `pocketVoices` lists uploaded cloned voices
 `[{ id, label, url }]`. It first asks Supabase for the published manifest (`get_avatar_manifest` RPC)
 and falls back to the static `public/avatars/manifest.json` when Supabase is not configured, empty,
 or unreachable. Absolute `https://` URLs are accepted for `url` and `pocketVoices[].url`, so assets
 can live in Supabase Storage or any CDN.
+
+### Private avatar links
+
+The **publish** toggle controls public visibility:
+
+- **Published** avatars appear in `get_avatar_manifest()` and the public **Avatar** selector; their
+  ZIP, background image and thumbnail live in the public `avatars`, `backgrounds` and `thumbnails`
+  buckets.
+- **Unpublished** avatars are hidden from the manifest/selector. Their files are copied to the
+  private `avatar-private` Supabase Storage bucket under `<share_token>/…` and removed from the public
+  buckets. The **Unlisted** card in Studio shows a link icon to copy or generate
+  `gaussian-lab.html?share=<token>`, and a revoke icon to invalidate it. Revoking clears the token
+  without changing the public/private state; clicking the link icon again generates a new token and
+  moves the private objects to the new path. Anyone with the link can open the avatar without an
+  account.
+- Opening a private link calls the `get_shared_avatar` RPC, then mints 15-minute signed URLs for the
+  exact private objects (Storage RLS checks the token in the object path). The private page stops
+  requesting new URLs as soon as the token is revoked/rotated; already-issued signed URLs expire
+  within 15 minutes. Private pages send `noindex,nofollow` / `no-referrer`.
+- Publishing an unpublished avatar copies the private files back to the public buckets (with new
+  `?v=` cache-busters), clears the share token and deletes the private copies.
 
 ## Gaussian Avatar Studio (Supabase admin)
 
@@ -263,8 +305,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   portrait in the private `portraits` bucket and inserts a queued row into `public.avatar_jobs`.
   Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM/UIKA
   Python environments and a `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` (never `VITE_`): it claims the
-  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket,
-  upserts the avatar row and marks the job done/error. The Studio polls job status, shows only queued/running
+  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket
+  (or the private `avatar-private` bucket when the job is unpublished), upserts the avatar row and
+  marks the job done/error. The Studio polls job status, shows only queued/running
   jobs, and refreshes the thumbnail when a published job completes. Source portraits are removed from
   the private bucket after a successful build;
 - **Avatar cards grid:** each existing avatar is shown as a card with a **512×512 thumbnail**
@@ -275,11 +318,14 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   **PocketTTS cloned voices** upload/delete and **Set as default** (previews through the real lab
   renderer; no ZIP extraction or editable splat mesh); a **favorite star** (multiple avatars can be
   favorites — stored as `is_favorite`, exposed as `favorite` in the manifest for a future favorites
-  shelf); plus open-in-Avatar-Live, publish/unpublish, reorder and delete actions;
-- upload pre-built avatar ZIPs to the public `avatars` storage bucket (validated for
-  `offset.ply`, `skin.glb`, `animation.glb`, `vertex_order.json`, max 25 MB);
-- in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M`, `Phonon-31M`,
-  `Kokoro-82M` or `Off`) and **Voice** (built-in or cloned), optionally set the **Talk text** phrase
+  shelf); plus open-in-Avatar-Live, publish/unpublish, reorder, private-link copy/revoke (for
+  unpublished avatars) and delete actions;
+- upload pre-built avatar ZIPs (validated for `offset.ply`, `skin.glb`, `animation.glb`,
+  `vertex_order.json`, max 25 MB): published uploads go to the public `avatars` bucket, unpublished
+  uploads go directly to the private `avatar-private` bucket with a generated share token;
+- in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M (WebGPU)`,
+  `PocketTTS-100M (CPU)` or `Off`) and **Voice** (one of the 8 built-in voices or cloned),
+  optionally set the **Talk text** phrase
   spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
   **Test voice** to synthesize the current phrase on the embedded live preview before saving
   `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`); the
@@ -291,8 +337,8 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   public `pocket-voices` bucket; uploaded voices are listed and deletable, and appear as
   `clone:<id>` choices in the **Avatar voice** selector for PocketTTS avatars;
 - in the Editor, configure **per-avatar default background and lighting presets**: Studio,
-  Gradient (From/To + swatches) or **uploaded background image** (stored in the public `backgrounds`
-  bucket, max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
+  Gradient (From/To + swatches) or **uploaded background image** (stored in the public
+  `backgrounds` bucket — or `avatar-private` for unpublished avatars — max 10 MB) — optionally with **Ghost edges** (radius, blur, margin) that fade the image
   edges to transparency like the avatar's Gaussian splat silhouette — plus light color, brightness,
   intensity and X/Y/Z position; also set the avatar's **position** (X/Y/Z scene metres), **size**
   (scale 30–200%) and **orientation** (yaw/pitch/roll) around the head centre; use **Set as default**
@@ -327,14 +373,16 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   editing controls: visitors only interact with the avatar. URL params (`?bg=...&lightColor=...`)
   can still override the preset for shared links, and the static `manifest.json` stays as a fallback.
 
-Setup (already applied to the `avatar-studio` project, documented for reproductions):
+Setup (apply new migrations to the `avatar-studio` project; documented for reproductions):
 
 1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` through
-   `0011_tts_models_bucket.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
-   presets, `is_favorite`, `thumbnail_url`, `tts_engine` and `tts_voice`), `public.pocket_voices`,
-   `public.avatar_jobs` and `public.admins`, RLS policies, the `get_avatar_manifest()` and
-   `set_default_avatar()` RPCs, the public `avatars`, `backgrounds`, `thumbnails` and `pocket-voices`
-   buckets with admin-only writes, and the private `portraits` bucket for queued creation jobs.
+   `0012_private_avatar_links.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
+   presets, `is_favorite`, `thumbnail_url`, `tts_engine`, `tts_voice`, `background_path`,
+   `thumbnail_path` and `share_token`), `public.pocket_voices`, `public.avatar_jobs` and
+   `public.admins`, RLS policies, the `get_avatar_manifest()`, `get_shared_avatar(text)`,
+   `set_default_avatar()` and `can_read_shared_avatar_asset()` functions, the public `avatars`,
+   `backgrounds`, `thumbnails` and `pocket-voices` buckets with admin-only writes, and the private
+   `portraits` and `avatar-private` buckets.
 2. Create the admin user in **Authentication → Users** and grant admin access:
    ```sql
    insert into public.admins (user_id)
@@ -352,9 +400,11 @@ Setup (already applied to the `avatar-studio` project, documented for reproducti
 
 Security notes: the publishable key is public by design; RLS restricts avatar writes and storage
 uploads to users listed in `public.admins`. Portrait creation stores source photos temporarily in the
-private `portraits` bucket for the local worker and removes them after a successful build; generated
-avatar ZIPs, background images and thumbnails are stored in public buckets because the app is public —
-keep the non-commercial/AI-generated notices.
+private `portraits` bucket for the local worker and removes them after a successful build. Published
+avatar ZIPs, background images and thumbnails are public because the app is public; unpublished avatar
+assets live in the private `avatar-private` bucket and are reachable only through a revocable bearer
+link and short-lived signed URLs. A private link is a capability URL: anyone who receives it can open
+that avatar until it is revoked. Keep the non-commercial/AI-generated notices.
 If Supabase env vars are missing, `/admin.html` shows a setup message and Avatar Live uses the static
 manifest.
 
@@ -384,14 +434,16 @@ expressions, hands-free on-device speech with a synthetic fake microphone (TinyA
 Silero VAD + tinylid auto language correction; skipped with a warning when the gitignored local
 models are absent), VAD end-of-utterance auto-send to a deterministic mocked local-LLM worker,
 streamed assistant bubbles in the left chat log, half-duplex STT pause/resume, sentence
-segmentation into deterministic mocked MediaPipe/PocketTTS workers, ARKit expression presets and
-TTS segment-start emotion synchronization, the Live row model
+segmentation into deterministic mocked PocketTTS WebGPU/CPU workers (8 built-in voices including
+Marius and cloned voices), ARKit expression presets and TTS segment-start emotion synchronization,
+the Live row model
 selector/download indicator (mocked WebGPU primary and WASM/no-WebGPU fallback), head-turn drag
 with fixed camera/body, wheel zoom/reset, absence of main-page scene editing controls, fake-camera
 face-position following (moving-face feed + direction signs + Recenter), independent Copy face
 emotion sharing the camera, and mobile layout. `pnpm test:pages` builds with
 `PAGES_BASE=/avatar-studio/`, stages `dist-pages/`, serves it under that subpath and verifies the
-lab root, mocked Supabase manifest, avatar ZIP, notices, admin login/config state,
+lab root, mocked Supabase manifest, published-avatar selector, private `?share=<token>` pages,
+admin unpublish/share/revoke controls, avatar ZIP, notices, admin login/config state,
 watermark/disclosure and MediaPipe/model subpath requests. `pnpm test:editor` mocks Supabase
 auth/storage and verifies brush edits, undo/redo/reset, rig-preserving ZIP repack and save.
 
@@ -468,19 +520,19 @@ src/
   backgroundGhost.ts           shared ghost-edge background image mask + studio backdrop renderer
   avatarGhost.ts               shared per-avatar transparency/ghost-edge preset schema + normalization
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
+  lib/avatarStorage.ts         private avatar bucket helpers, share tokens, signed URLs and object copy/remove
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)
-  lib/mediapipeTts.ts          MediaPipe TTS main-thread player (Kokoro-82M / Phonon-31M / PocketTTS-100M), chunk scheduler + envelope mouth
-  lib/mediapipe/               MediaPipe TTS module Worker (model/WASM load + streaming synthesis off main thread)
-  lib/pocketWebgpuTts.ts       ONNX WebGPU PocketTTS runner used for cloned `.safetensors` voices
-  lib/pocket/                  PocketTTS worker, pure-JS Unigram tokenizer, safetensors KV-cache parser
+  lib/pocketWebgpuTts.ts       PocketTTS streaming player for WebGPU/CPU workers (built-in + cloned voices), chunk scheduler + envelope mouth
+  lib/pocket/                  PocketTTS WebGPU/CPU workers, model base resolver, pure-JS Unigram tokenizer, safetensors parser
+  lib/ttsPlayback.ts           shared TTS stream types + audio-envelope mouth animation helpers
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
   lib/llm/                     local LLM client + Transformers.js worker for Live replies (LFM3-1.7B / LFM2.5 models from Hugging Face)
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
 scripts/
   stage-pages.mjs              minimal Pages artifact + avatar allowlist guard
   avatar-worker.mjs            local Option-A worker polling Supabase avatar_jobs (OMG/LAM/UIKA builds)
-  copy-mediapipe-assets.mjs    asset sync for dev/build
+  copy-mediapipe-assets.mjs    syncs MediaPipe face-tracking vision WASM for dev/build
   copy-llm-assets.mjs          syncs ONNX Runtime Web WASM for Transformers.js into gitignored public/llm/
   create_avatar.sh             offline builder (LAM-20K default, OMG optional)
   export_lam_bundle.py         LAM ZIP exporter (local-only Python, gitignored)
@@ -506,7 +558,8 @@ supabase/migrations/0007_avatar_job_modes.sql  allow OMG-only 20k/80k job modes
 supabase/migrations/0008_avatar_job_uika_mode.sql  allow UIKA 82k job mode
 supabase/migrations/0009_avatar_job_lam80k_mode.sql  allow LAM 80k job mode
 supabase/migrations/0010_avatar_job_morph_modes.sql  allow full/reduced 30-morph variants
-supabase/migrations/0011_tts_models_bucket.sql  public tts-models storage bucket for deployed TTS models
+supabase/migrations/0011_tts_models_bucket.sql  public tts-models storage bucket (hosted PocketTTS voices)
+supabase/migrations/0012_private_avatar_links.sql  private avatar bucket, share tokens/RPC and signed-URL policies
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        GNU GPL v3.0 or later (combined app; third-party components remain under their own licenses)
@@ -531,9 +584,12 @@ THIRD_PARTY_NOTICES.md
 - **Runtime components:** `@myned-ai/gsplat-flame-avatar-renderer` (MIT), Three.js (MIT), JSZip
   (MIT), MediaPipe (Apache-2.0), ONNX Runtime Web (MIT), `@huggingface/transformers` (Apache-2.0),
   Inter/JetBrains Mono fonts (OFL 1.1). These are compatible with GPL-3.0-or-later and remain under
-  their own licenses. Local TTS model bundles are downloaded under their own licences
-  (PocketTTS/Kokoro/Phonon CC-BY-4.0 / Apache-2.0; see the upstream model cards) and are gitignored,
-  not committed.
+  their own licenses. The local PocketTTS-100M model bundles are downloaded under their own
+  CC-BY-4.0 licences (`danyalmalik/Pocket-TTS-ONNX-WebGPU` and `KevinAHM/pocket-tts-onnx`, both
+  derived from Kyutai PocketTTS; attribution required) and are gitignored, not committed. Built-in
+  voice states come from `kyutai/pocket-tts-without-voice-cloning` (CC-BY-4.0 with per-voice
+  CC0 / CC-BY-4.0 / CC-BY-NC-4.0 source recordings; see `THIRD_PARTY_NOTICES.md`). User-uploaded
+  cloned voice `.safetensors` files are not part of the repository.
 - **Local LLM models (Live voice conversation):** Liquid AI **LFM3-1.7B**, **LFM2.5-1.2B** and **LFM2.5-350M** ONNX
   exports are downloaded from their official Hugging Face repositories on demand and are not
   committed or redistributed by this repository. They are licensed under the **LFM Open License

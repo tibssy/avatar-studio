@@ -6,6 +6,12 @@ import * as THREE from 'three';
 import { MOUSE, TOUCH } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { generateAvatarThumbnail } from './thumbnails';
+import {
+  PRIVATE_AVATAR_BUCKET,
+  privateAvatarAssetPath,
+  publicStorageUrl,
+  signAvatarAsset,
+} from './lib/avatarStorage';
 import './editor.css';
 
 /* ------------------------------------------------------------------- types */
@@ -16,6 +22,7 @@ interface AvatarRow {
   subtitle: string;
   url: string;
   storage_path: string | null;
+  share_token?: string | null;
   published: boolean;
   is_default: boolean;
   thumbnail_url?: string | null;
@@ -1491,10 +1498,22 @@ async function loadAvatar(): Promise<void> {
     if (!data) throw new Error(`Avatar "${avatarId}" was not found in the database.`);
     row = data as AvatarRow;
     subtitleEl.textContent = `${row.label} · ${row.id}`;
-    labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
+    if (row.published) {
+      labLink.href = `./gaussian-lab.html?avatar=${encodeURIComponent(row.id)}`;
+    } else if (row.share_token) {
+      labLink.href = `./gaussian-lab.html?share=${encodeURIComponent(row.share_token)}`;
+    } else {
+      labLink.href = '#';
+      labLink.setAttribute('aria-disabled', 'true');
+    }
     document.title = `${row.id} — Avatar Sculpt Editor — Gaussian Avatar Studio`;
 
-    const response = await fetch(row.url);
+    let downloadUrl = row.url;
+    if (!row.published) {
+      if (!row.storage_path) throw new Error('Private avatar ZIP path is missing.');
+      downloadUrl = await signAvatarAsset(supabase, PRIVATE_AVATAR_BUCKET, row.storage_path);
+    }
+    const response = await fetch(downloadUrl);
     if (!response.ok) throw new Error(`Avatar ZIP download failed (HTTP ${response.status}).`);
     const zipBuffer = await response.arrayBuffer();
     if (zipBuffer.byteLength > MAX_ZIP_BYTES) throw new Error('Avatar ZIP is larger than 25 MB.');
@@ -1544,7 +1563,11 @@ async function loadAvatar(): Promise<void> {
     neighbors = [];
     neighborsReady = false;
 
-    storagePath = row.storage_path ?? `${row.id}.zip`;
+    storagePath =
+      row.storage_path ??
+      (row.published
+        ? `${row.id}.zip`
+        : privateAvatarAssetPath(row.share_token ?? 'private', `${row.id}.zip`));
     const storageFileName = storagePath.split('/').pop() || `${row.id}.zip`;
     folderName = storageFileName.replace(/\.zip$/i, '') || row.id;
     factSplats.textContent = vertexCount.toLocaleString('en-US');
@@ -1635,8 +1658,7 @@ async function refreshAvatarThumbnail(): Promise<void> {
       .from('thumbnails')
       .upload(path, blob, { upsert: true, contentType: 'image/jpeg' });
     if (uploadError) throw uploadError;
-    const { data } = supabase.storage.from('thumbnails').getPublicUrl(path);
-    const thumbnailUrl = `${data.publicUrl}?v=${Date.now()}`;
+    const thumbnailUrl = publicStorageUrl(supabase, 'thumbnails', path);
     const { error } = await supabase.from('avatars').update({ thumbnail_url: thumbnailUrl }).eq('id', row.id);
     if (error) throw error;
     row.thumbnail_url = thumbnailUrl;
@@ -1658,21 +1680,27 @@ async function saveToDatabase(): Promise<void> {
     setMessage('Building edited ZIP…');
     const { blob, ply } = await buildEditedZip();
     if (blob.size > MAX_ZIP_BYTES) throw new Error('Edited ZIP is larger than 25 MB.');
-    const path = storagePath || `${row.id}.zip`;
+    const path =
+      storagePath ||
+      (row.published
+        ? `${row.id}.zip`
+        : privateAvatarAssetPath(row.share_token ?? 'private', `${row.id}.zip`));
     setMessage('Uploading edited ZIP to Supabase Storage…');
+    const bucket = row.published ? 'avatars' : PRIVATE_AVATAR_BUCKET;
     const { error: uploadError } = await supabase.storage
-      .from('avatars')
+      .from(bucket)
       .upload(path, blob, { upsert: true, contentType: 'application/zip' });
     if (uploadError) throw uploadError;
-    const { data: publicData } = supabase.storage.from('avatars').getPublicUrl(path);
-    // Same storage path is overwritten on save; version the URL so the live
-    // lab and its HTTP cache fetch the replaced ZIP immediately.
-    const url = `${publicData.publicUrl}?v=${Date.now()}`;
     const updates: Record<string, unknown> = {
-      url,
       storage_path: path,
     };
-    row.url = url;
+    if (row.published) {
+      // Same storage path is overwritten on save; version the URL so the live
+      // lab and its HTTP cache fetch the replaced ZIP immediately.
+      const url = publicStorageUrl(supabase, 'avatars', path);
+      updates.url = url;
+      row.url = url;
+    }
     row.storage_path = path;
     storagePath = path;
     factPath.textContent = path;

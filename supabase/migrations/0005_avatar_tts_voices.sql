@@ -1,4 +1,4 @@
--- Per-avatar MediaPipe TTS engine/voice selection and PocketTTS cloned voices.
+-- Per-avatar PocketTTS engine/voice selection and cloned voices.
 -- Run after 0001..0004.
 
 alter table public.avatars

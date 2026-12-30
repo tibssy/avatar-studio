@@ -210,7 +210,7 @@ try {
               talkText: 'Remote hello from the avatar.',
               llmSystemPrompt: 'You are a helpful starlit guide.',
             },
-            tts: { engine: 'phonon', voice: 'claire' },
+            tts: { engine: 'pocket-cpu', voice: 'marius' },
           },
         ],
         pocketVoices: [
@@ -315,7 +315,7 @@ try {
   assert(info.watermark === 'AI Generated' && info.watermarkVisible, 'AI Generated badge missing on Pages build.');
   assert(info.disclosureVisible, 'Non-commercial disclosure missing on Pages build.');
   assert(
-    info.tts?.configuredEngine === 'phonon' && info.tts?.voice === 'claire' && info.tts?.ttsSource === 'avatar',
+    info.tts?.configuredEngine === 'pocket-cpu' && info.tts?.voice === 'marius' && info.tts?.ttsSource === 'avatar',
     `Per-avatar TTS config from manifest was not applied: ${JSON.stringify(info.tts)}`,
   );
   assert(
@@ -329,6 +329,7 @@ try {
     statusInFooter: Boolean(document.getElementById('lab-status')?.closest('.lab-footer')),
     progressInBrand: Boolean(document.getElementById('lab-progress')?.closest('.lab-brand')),
     trackInRow: Boolean(document.getElementById('lab-track-face-btn')?.closest('.lab-dock-live')),
+    avatarInRow: Boolean(document.getElementById('lab-avatar-select')?.closest('.lab-dock-live')),
     unloadInRow: Boolean(document.getElementById('lab-llm-unload-btn')?.closest('.lab-dock-live')),
     hasSplatsPill: document.getElementById('lab-splats') !== null,
     hasIdleButton: document.getElementById('lab-idle-btn') !== null,
@@ -343,7 +344,7 @@ try {
   }));
   assert(
     pagesLiveRow.liveText === 'Live' && pagesLiveRow.statusInFooter && pagesLiveRow.progressInBrand &&
-      pagesLiveRow.trackInRow && pagesLiveRow.unloadInRow &&
+      pagesLiveRow.trackInRow && pagesLiveRow.avatarInRow && pagesLiveRow.unloadInRow &&
       !pagesLiveRow.hasSplatsPill && !pagesLiveRow.hasIdleButton &&
       pagesLiveRow.resetInMain && pagesLiveRow.liveInRow &&
       pagesLiveRow.modelInRow && pagesLiveRow.downloadInRow && pagesLiveRow.downloadText === 'Idle' &&
@@ -407,7 +408,7 @@ try {
     'Pages Live icon button label mismatch.',
   );
   if (sttModelServer) {
-    await page.evaluate(installFakeLabWorkers, { mediapipeTts: true, readyDelay: 300 });
+    await page.evaluate(installFakeLabWorkers, { pocketTts: true, readyDelay: 300 });
     await page.click('#lab-live-btn');
     await page.waitForFunction(
       () => {
@@ -573,6 +574,235 @@ try {
     );
   }
 
+  await page.close();
+
+  // Published avatar selector + private share link (unlisted bearer token).
+  const shareContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const shareToken = 'P' + 'r'.repeat(42);
+  const shareErrors = [];
+  let shareManifestCalls = 0;
+  let shareSignedRequests = 0;
+  await shareContext.route('https://test.supabase.co/**', async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname;
+    const cors = { 'access-control-allow-origin': '*' };
+    if (path.endsWith('/rest/v1/rpc/get_avatar_manifest')) {
+      shareManifestCalls += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: cors,
+        body: JSON.stringify({
+          default: 'elf-me-01-refined',
+          avatars: [
+            {
+              id: 'elf-me-01-refined',
+              label: 'Elf me 01',
+              subtitle: 'Default public avatar',
+              url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+            },
+            {
+              id: 'second-avatar',
+              label: 'Second Avatar',
+              subtitle: 'Second public avatar',
+              url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+            },
+          ],
+          pocketVoices: [],
+        }),
+      });
+      return;
+    }
+    if (path.endsWith('/rest/v1/rpc/get_shared_avatar')) {
+      const body = JSON.parse(request.postData() || '{}');
+      const valid = body.share_token_input === shareToken;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: cors,
+        body: valid
+          ? JSON.stringify({
+              default: 'private-avatar',
+              avatars: [
+                {
+                  id: 'private-avatar',
+                  label: 'Private Avatar',
+                  subtitle: 'Unlisted private avatar',
+                  url: '',
+                  assetPath: `${shareToken}/private.zip`,
+                  backgroundPath: `${shareToken}/private-bg.jpg`,
+                  background: { mode: 'image', url: 'private-bg.jpg' },
+                  lighting: { color: '#ffb36b', intensity: 0.6, brightness: 1.1, x: 70, y: 30, z: 75 },
+                  tts: { engine: 'pocket', voice: 'alba' },
+                },
+              ],
+              pocketVoices: [],
+            })
+          : 'null',
+      });
+      return;
+    }
+    if (path.includes('/storage/v1/object/sign/avatar-private/')) {
+      shareSignedRequests += 1;
+      if (request.method() === 'POST') {
+        const storedPath = path.split('/storage/v1/object/sign/avatar-private/')[1] || '';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          headers: cors,
+          body: JSON.stringify({ signedURL: `/object/sign/avatar-private/${storedPath}?token=share-test` }),
+        });
+        return;
+      }
+      if (path.endsWith('.zip')) {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/zip',
+          headers: cors,
+          body: readFileSync(resolve(root, 'public/avatars/elf-me-01-refined.zip')),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'image/jpeg',
+        headers: cors,
+        body: readFileSync(resolve(root, 'tests/fixtures/source-portrait.jpg')),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: '{}' });
+  });
+  const selectorPage = await shareContext.newPage();
+  selectorPage.on('pageerror', (error) => shareErrors.push(`[selector] ${error.message}`));
+  selectorPage.on('console', (message) => {
+    if (message.type() === 'error') shareErrors.push(`[selector] ${message.text()}`);
+  });
+  await selectorPage.goto(`${origin}${BASE}gaussian-lab.html`, { waitUntil: 'domcontentloaded' });
+  await selectorPage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  const selectorState = await selectorPage.evaluate(() => ({
+    visible: document.getElementById('lab-avatar-picker')?.hidden === false,
+    value: document.getElementById('lab-avatar-select')?.value ?? '',
+    options: Array.from(document.querySelectorAll('#lab-avatar-select option')).map((option) => ({
+      value: option.value,
+      label: option.textContent ?? '',
+    })),
+    avatar: window.__gaussianLab?.avatar,
+  }));
+  assert(
+    selectorState.visible &&
+      selectorState.avatar === 'elf-me-01-refined' &&
+      selectorState.value === 'elf-me-01-refined' &&
+      selectorState.options.length === 2 &&
+      selectorState.options[1].value === 'second-avatar' &&
+      selectorState.options[1].label === 'Second Avatar',
+    `Published avatar selector mismatch: ${JSON.stringify(selectorState)}`,
+  );
+  await selectorPage.selectOption('#lab-avatar-select', 'second-avatar');
+  await selectorPage.waitForFunction(
+    () =>
+      new URL(window.location.href).searchParams.get('avatar') === 'second-avatar' &&
+      window.__gaussianLab?.avatar === 'second-avatar' &&
+      /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+
+  // Private share link: no public manifest call, locked selector, noindex.
+  const manifestCallsBeforeShare = shareManifestCalls;
+  const sharePage = await shareContext.newPage();
+  sharePage.on('pageerror', (error) => shareErrors.push(`[share] ${error.message}`));
+  sharePage.on('console', (message) => {
+    if (message.type() === 'error') shareErrors.push(`[share] ${message.text()}`);
+  });
+  await sharePage.goto(`${origin}${BASE}gaussian-lab.html?share=${shareToken}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await sharePage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  await sharePage.waitForFunction(
+    () => {
+      const bg = window.__gaussianLab?.getBackground?.();
+      return bg?.mode === 'image' && bg?.textureReady === true;
+    },
+    null,
+    { timeout: 15000 },
+  );
+  const shareState = await sharePage.evaluate(() => ({
+    avatar: window.__gaussianLab?.avatar,
+    manifestSource: window.__gaussianLab?.manifestSource,
+    shared: window.__gaussianLab?.shared,
+    pickerHidden: document.getElementById('lab-avatar-picker')?.hidden,
+    robots: document.querySelector('meta[name="robots"]')?.getAttribute('content') ?? '',
+    referrer: document.querySelector('meta[name="referrer"]')?.getAttribute('content') ?? '',
+    background: window.__gaussianLab?.getBackground?.(),
+    title: document.title,
+  }));
+  assert(
+    shareState.avatar === 'private-avatar' &&
+      shareState.manifestSource === 'share' &&
+      shareState.shared === true &&
+      shareState.pickerHidden === true &&
+      shareState.robots === 'noindex,nofollow' &&
+      shareState.referrer === 'no-referrer' &&
+      shareState.background?.mode === 'image' &&
+      shareState.background?.textureReady === true,
+    `Private share page mismatch: ${JSON.stringify(shareState)}`,
+  );
+  assert(
+    shareManifestCalls === manifestCallsBeforeShare,
+    `Private share page must not call the public manifest (calls: ${shareManifestCalls}).`,
+  );
+  assert(
+    shareSignedRequests >= 2,
+    `Private share page did not request signed URLs for ZIP/background (requests: ${shareSignedRequests}).`,
+  );
+
+  // Revoked/invalid share token must not fall back to the default avatar.
+  const invalidSharePage = await shareContext.newPage();
+  invalidSharePage.on('pageerror', (error) => shareErrors.push(`[invalid-share] ${error.message}`));
+  invalidSharePage.on('console', (message) => {
+    if (message.type() === 'error' && !/Private avatar link could not be resolved/.test(message.text())) {
+      shareErrors.push(`[invalid-share] ${message.text()}`);
+    }
+  });
+  await invalidSharePage.goto(`${origin}${BASE}gaussian-lab.html?share=N${'x'.repeat(42)}`, {
+    waitUntil: 'domcontentloaded',
+  });
+  await invalidSharePage.waitForFunction(
+    () => document.getElementById('lab-progress')?.textContent === 'Link unavailable',
+    null,
+    { timeout: 10000 },
+  );
+  const invalidShareState = await invalidSharePage.evaluate(() => ({
+    lab: Boolean(window.__gaussianLab),
+    errorHidden: document.getElementById('lab-error')?.hidden,
+    errorText: document.getElementById('lab-error')?.textContent ?? '',
+    subtitle: document.getElementById('lab-subtitle')?.textContent ?? '',
+    status: document.getElementById('lab-status')?.textContent ?? '',
+  }));
+  assert(
+    !invalidShareState.lab &&
+      invalidShareState.errorHidden === false &&
+      /invalid or has been revoked/i.test(invalidShareState.errorText) &&
+      invalidShareState.subtitle === 'Private avatar unavailable' &&
+      /invalid or has been revoked/i.test(invalidShareState.status),
+    `Invalid private share page should not fall back to default: ${JSON.stringify(invalidShareState)}`,
+  );
+  assert(shareErrors.length === 0, `Selector/share page errors: ${shareErrors.join(' | ')}`);
+  await invalidSharePage.close();
+  await sharePage.close();
+  await selectorPage.close();
+  await shareContext.close();
+
   // Admin page must load under the Pages base path (login form when Supabase
   // env vars are present, setup message otherwise) and must not expose the app
   // shell before authentication.
@@ -621,7 +851,10 @@ try {
       label: 'Elf me 01',
       subtitle: 'LAM-20K · elf-me-01 refined · 20,018 Gaussians · 4.1 MB ZIP',
       url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
-      storage_path: null,
+      storage_path: 'elf-me-01-refined.zip',
+      background_path: null,
+      thumbnail_path: null,
+      share_token: null,
       is_default: false,
       published: true,
       sort_order: 0,
@@ -680,6 +913,9 @@ try {
   const uploadedVoices = [];
   const uploadedPortraits = [];
   const deletedVoices = [];
+  const uploadedPrivate = [];
+  const deletedPrivate = [];
+  const deletedPublic = [];
   await adminContext.route('https://test.supabase.co/**', async (route) => {
     const request = route.request();
     const url = new URL(request.url());
@@ -704,6 +940,80 @@ try {
         contentType: 'application/json',
         body: JSON.stringify({ default: 'elf-me-01-refined', avatars: [] }),
       });
+      return;
+    }
+    if (path.includes('/storage/v1/object/sign/avatar-private/')) {
+      if (request.method() === 'POST') {
+        const storedPath = path.split('/storage/v1/object/sign/avatar-private/')[1] || '';
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/json',
+          body: JSON.stringify({ signedURL: `/object/sign/avatar-private/${storedPath}?token=admin-test` }),
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/zip',
+        body: readFileSync(resolve(root, 'public/avatars/elf-me-01-refined.zip')),
+      });
+      return;
+    }
+    if (path.endsWith('/storage/v1/object/avatar-private') && request.method() === 'DELETE') {
+      const body = JSON.parse(request.postData() || '{}');
+      deletedPrivate.push(...(body.prefixes ?? []));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.endsWith('/storage/v1/object/avatars') && request.method() === 'DELETE') {
+      const body = JSON.parse(request.postData() || '{}');
+      deletedPublic.push(...(body.prefixes ?? []));
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.includes('/storage/v1/object/avatar-private/')) {
+      if (request.method() === 'DELETE') {
+        deletedPrivate.push(path);
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        return;
+      }
+      if (request.method() === 'GET') {
+        const storedPath = path.split('/storage/v1/object/avatar-private/')[1] || '';
+        if (storedPath.endsWith('.zip')) {
+          await route.fulfill({
+            status: 200,
+            contentType: 'application/zip',
+            body: readFileSync(resolve(root, 'public/avatars/elf-me-01-refined.zip')),
+          });
+        } else {
+          await route.fulfill({
+            status: 200,
+            contentType: 'image/jpeg',
+            body: readFileSync(resolve(root, 'tests/fixtures/source-portrait.jpg')),
+          });
+        }
+        return;
+      }
+      uploadedPrivate.push({ path, body: Buffer.from(request.postDataBuffer() ?? []) });
+      uploadedBackgrounds.push({ path, data: Buffer.from(request.postDataBuffer() ?? []) });
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+      return;
+    }
+    if (path.includes('/storage/v1/object/avatars/')) {
+      if (request.method() === 'DELETE') {
+        deletedPublic.push(path);
+        await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
+        return;
+      }
+      if (request.method() === 'GET') {
+        await route.fulfill({
+          status: 200,
+          contentType: 'application/zip',
+          body: readFileSync(resolve(root, 'public/avatars/elf-me-01-refined.zip')),
+        });
+        return;
+      }
+      await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
       return;
     }
     if (path.includes('/storage/v1/object/public/backgrounds/')) {
@@ -915,6 +1225,69 @@ try {
   await adminAppPage.waitForFunction(() => document.querySelector('.admin-avatar-card')?.classList.contains('is-favorite'), null, { timeout: 5000 });
   assert(adminPatches.some((patch) => patch.body.is_favorite === true), `Favorite PATCH missing: ${JSON.stringify(adminPatches)}`);
 
+  // Unpublish moves the published files into the private bucket, issues a
+  // bearer token, and exposes copy/revoke controls; revoking invalidates it and
+  // a later share action rotates to a fresh token.
+  await adminAppPage.click('button[data-action="publish"]');
+  await adminAppPage.waitForFunction(
+    () => /unpublished — private link ready/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 15000 },
+  );
+  const unpublishedRow = adminRows.find((row) => row.id === 'elf-me-01-refined');
+  assert(
+    unpublishedRow &&
+      unpublishedRow.published === false &&
+      /^[A-Za-z0-9_-]{32,}$/.test(unpublishedRow.share_token ?? '') &&
+      unpublishedRow.storage_path === `${unpublishedRow.share_token}/elf-me-01-refined.zip` &&
+      unpublishedRow.url === '',
+    `Unpublish did not switch to a private token path: ${JSON.stringify(unpublishedRow)}`,
+  );
+  const firstToken = unpublishedRow.share_token;
+  assert(
+    uploadedPrivate.some((upload) => upload.path.includes(`/avatar-private/${firstToken}/elf-me-01-refined.zip`)) &&
+      deletedPublic.includes('elf-me-01-refined.zip'),
+    `Unpublish did not copy to private and delete public: ${JSON.stringify({ uploadedPrivate: uploadedPrivate.map((item) => item.path), deletedPublic })}`,
+  );
+  await adminAppPage.waitForFunction(
+    () => Boolean(document.querySelector('.admin-avatar-card [data-action="share"]') && document.querySelector('.admin-avatar-card [data-action="revoke-share"]')),
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.click('button[data-action="share"]');
+  await adminAppPage.waitForFunction(
+    () => /Copied private link|Private link for/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.click('button[data-action="revoke-share"]');
+  await adminAppPage.waitForFunction(
+    () => /Revoked private link/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  const revokedRow = adminRows.find((row) => row.id === 'elf-me-01-refined');
+  assert(revokedRow && revokedRow.share_token === null, `Revoke did not clear share token: ${JSON.stringify(revokedRow)}`);
+  await adminAppPage.waitForFunction(
+    () => Boolean(document.querySelector('.admin-avatar-card [data-action="share"]')) &&
+      !document.querySelector('.admin-avatar-card [data-action="revoke-share"]'),
+    null,
+    { timeout: 5000 },
+  );
+  await adminAppPage.click('button[data-action="share"]');
+  await adminAppPage.waitForFunction(
+    () => /Copied private link|Private link for/.test(document.getElementById('admin-message')?.textContent ?? ''),
+    null,
+    { timeout: 5000 },
+  );
+  const rotatedRow = adminRows.find((row) => row.id === 'elf-me-01-refined');
+  assert(
+    rotatedRow && rotatedRow.share_token && rotatedRow.share_token !== firstToken &&
+      rotatedRow.storage_path === `${rotatedRow.share_token}/elf-me-01-refined.zip` &&
+      uploadedPrivate.some((upload) => upload.path.includes(`/avatar-private/${rotatedRow.share_token}/elf-me-01-refined.zip`)),
+    `Generating a new link after revoke did not rotate the private asset paths: ${JSON.stringify({ rotatedRow, uploadedPrivate: uploadedPrivate.map((item) => item.path) })}`,
+  );
+
   const nameInput = adminAppPage.locator('.admin-name-input');
   await nameInput.fill('Elf Renamed');
   await nameInput.press('Enter');
@@ -1013,7 +1386,16 @@ try {
   const voiceFixturePath = join(artifactsDir, 'cloned-voice-test.safetensors');
   writeFileSync(voiceFixturePath, voiceFixture);
 
-  adminRows = adminRows.map((row) => ({ ...row, published: false }));
+  const privateToken = 'S'.repeat(43);
+  adminRows = adminRows.map((row) => ({
+    ...row,
+    published: false,
+    share_token: privateToken,
+    storage_path: `${privateToken}/elf-me-01-refined.zip`,
+    url: '',
+    background_path: null,
+    thumbnail_path: null,
+  }));
   const scenePage = await adminContext.newPage();
   scenePage.on('pageerror', (error) => pageErrors.push(`[editor] ${error.message}`));
   scenePage.on('console', (message) => {
@@ -1097,15 +1479,19 @@ try {
     const test = document.getElementById('sc-tts-test');
     return {
       engine: engine?.value ?? '',
+      engineOptions: Array.from(engine?.options ?? []).map((option) => option.value),
       voice: voice?.value ?? '',
       options: Array.from(voice?.options ?? []).map((option) => option.value),
       testDisabled: test?.disabled ?? true,
       testText: test?.textContent ?? '',
     };
   });
+  const builtInVoices = ['alba', 'azelma', 'cosette', 'eponine', 'fantine', 'javert', 'jean', 'marius'];
   assert(
     sceneTtsState.engine === 'pocket' &&
+      sceneTtsState.engineOptions.join(',') === 'pocket,pocket-cpu,off' &&
       sceneTtsState.voice === 'alba' &&
+      builtInVoices.every((voice) => sceneTtsState.options.includes(voice)) &&
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
@@ -1124,13 +1510,31 @@ try {
     `Editor default RPC missing: ${JSON.stringify(defaultCalls)}`,
   );
   assert(await scenePage.locator('#sc-set-default').isDisabled(), 'Default button should disable after the avatar becomes default.');
-  await scenePage.selectOption('#sc-tts-engine', 'phonon');
-  const phononOptions = await scenePage.locator('#sc-tts-voice option').evaluateAll(
-    (options) => options.map((option) => option.value),
-  );
+  await scenePage.selectOption('#sc-tts-engine', 'off');
+  const offTtsState = await scenePage.evaluate(() => ({
+    engine: document.getElementById('sc-tts-engine')?.value ?? '',
+    voice: document.getElementById('sc-tts-voice')?.value ?? '',
+    voiceDisabled: document.getElementById('sc-tts-voice')?.disabled ?? false,
+    voiceOptions: Array.from(document.getElementById('sc-tts-voice')?.options ?? []).map((option) => option.value),
+    testDisabled: document.getElementById('sc-tts-test')?.disabled ?? false,
+  }));
   assert(
-    phononOptions.includes('lukas') && !phononOptions.includes('clone:cloned-test'),
-    `Changing scene editor TTS engine did not refresh voices: ${JSON.stringify(phononOptions)}`,
+    offTtsState.engine === 'off' && offTtsState.voice === '' &&
+      offTtsState.voiceDisabled && offTtsState.voiceOptions.join(',') === '' &&
+      offTtsState.testDisabled,
+    `Disabling TTS in the scene editor did not clear the voice controls: ${JSON.stringify(offTtsState)}`,
+  );
+  await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
+  const pocketCpuState = await scenePage.evaluate(() => ({
+    engine: document.getElementById('sc-tts-engine')?.value ?? '',
+    voice: document.getElementById('sc-tts-voice')?.value ?? '',
+    options: Array.from(document.getElementById('sc-tts-voice')?.options ?? []).map((option) => option.value),
+  }));
+  assert(
+    pocketCpuState.engine === 'pocket-cpu' && pocketCpuState.voice === 'alba' &&
+      builtInVoices.every((voice) => pocketCpuState.options.includes(voice)) &&
+      pocketCpuState.options.includes('clone:cloned-test'),
+    `Changing scene editor TTS engine to CPU did not refresh voices: ${JSON.stringify(pocketCpuState)}`,
   );
   await scenePage.fill('#sc-talk-text', 'Hello from the ghost avatar!');
   await scenePage.fill('#sc-system-prompt', '  Act like a cheerful pirate captain.  ');
@@ -1147,7 +1551,7 @@ try {
     null,
     { timeout: 10000 },
   );
-  await scenePage.selectOption('#sc-tts-engine', 'pocket');
+  await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
   await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
   await scenePage.evaluate(() => document.getElementById('sc-tts-refresh-voices')?.click());
   await scenePage.waitForFunction(
@@ -1289,19 +1693,21 @@ try {
     null,
     { timeout: 15000 },
   );
-  const scenePatch = adminPatches.find((patch) => 'background' in patch.body);
+  const scenePatch = adminPatches.find((patch) => 'background' in patch.body && 'lighting' in patch.body);
   assert(scenePatch, `Scene editor did not PATCH background/lighting: ${JSON.stringify(adminPatches)}`);
   assert(
     !('storage_path' in scenePatch.body) && !('url' in scenePatch.body) && !('label' in scenePatch.body),
     `Scene editor should only update appearance fields: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(
-    scenePatch.body.tts_engine === 'pocket' && scenePatch.body.tts_voice === 'clone:cloned-test',
+    scenePatch.body.tts_engine === 'pocket-cpu' && scenePatch.body.tts_voice === 'clone:cloned-test',
     `Scene editor did not save the selected TTS engine/voice: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(
     scenePatch.body.background?.mode === 'image' &&
-      String(scenePatch.body.background?.url).includes('/storage/v1/object/public/backgrounds/') &&
+      typeof scenePatch.body.background_path === 'string' &&
+      scenePatch.body.background_path.startsWith(`${privateToken}/`) &&
+      scenePatch.body.background?.url === scenePatch.body.background_path &&
       scenePatch.body.background?.ghost?.enabled === true &&
       Math.round(scenePatch.body.background?.ghost?.radius) === 24 &&
       Math.round(scenePatch.body.background?.ghost?.blur) === 14 &&

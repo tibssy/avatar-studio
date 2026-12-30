@@ -194,9 +194,6 @@ importers:
       '@huggingface/transformers':
         specifier: 4.3.2
         version: 4.3.2(@types/node@26.6.12)
-      '@mediapipe/tasks-audio':
-        specifier: 1.5.0
-        version: 1.5.0
       '@mediapipe/tasks-vision':
         specifier: 1.5.0
         version: 1.5.0
@@ -417,9 +414,6 @@ packages:
     engines: {node: '>=20.9.0'}
     cpu: [x64]
     os: [win32]
-
-  '@mediapipe/tasks-audio@1.5.0':
-    resolution: {integrity: sha512-/Iyc9Qp+oQi/b0dFjDreBuM2gFbLlcHSeq0PuvkHGc3DTSfMMeuIYxCnFptkszP/BV6V20e7na7/bjYgbLvnrQ==}
 
   '@mediapipe/tasks-vision@1.5.0':
     resolution: {integrity: sha512-xO/MMBsBGxJAdFMWOh4B95tPC4sP1p7qIYL3M3Is69r/h7/Vc0dfYAj4+MQRXQDG8TwwPzflgldiH/2FGrX6EQ==}
@@ -1213,8 +1207,6 @@ snapshots:
 
   '@img/sharp-win32-x64@0.35.6':
     optional: true
-
-  '@mediapipe/tasks-audio@1.5.0': {}
 
   '@mediapipe/tasks-vision@1.5.0': {}
 

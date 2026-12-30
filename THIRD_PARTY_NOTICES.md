@@ -24,11 +24,14 @@ research terms, or third-party components, which remain under the licenses below
 | `@fontsource-variable/inter` 5.3.2 | Inter variable font | SIL OFL 1.1 | https://github.com/rsms/inter |
 | `@fontsource-variable/jetbrains-mono` 5.3.1 | JetBrains Mono variable font | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
 | `public/tinyasr/tinyasr.wasm`, `public/tinyasr/tinyasr-relaxed.wasm` | TinyASR on-device streaming speech-recognition runtime (loaded in a module Worker by the optional Live button); corresponding source in `public/tinyasr/SOURCE.md` | **GPL-3.0-or-later** (license text at `public/tinyasr/LICENSE`) | https://github.com/dkaraush/tinyasr (commit `39021c5372df3d311c9968583c60331e03ab097b`) |
-| `tts-models/tinyasr/en-ru-uk.tzf.gz`, `tts-models/tinyasr/hu-fi-et.tzf.gz`, `tts-models/tinyasr/tinypar.tpar.gz` | TinyASR speech models (English/Russian/Ukrainian and Hungarian/Finnish/Estonian) + punctuation model, fetched on demand from the public Supabase `tts-models` bucket while Live is used (not committed; exact upstream paths + checksums in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
-| `tts-models/tinyasr/tinylid.bin.gz` | TinyASR tinylid spoken-language identification model, fetched on demand from the public `tts-models` bucket for automatic language detection/correction (not committed; checksum in `public/tinyasr/SOURCE.md`) | **GPL-3.0-or-later** | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
-| `tts-models/tinyasr/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from the public Supabase `tts-models` bucket at runtime (not committed) | MIT | https://github.com/snakers4/silero-vad |
+| Hugging Face `TelegramMessenger/TinyASR` `models/en-ru-uk.tzf.gz`, `models/hu-fi-et.tzf.gz`, `models/tinypar.tpar.gz` | TinyASR speech models (English/Russian/Ukrainian and Hungarian/Finnish/Estonian) + punctuation model, fetched on demand from Hugging Face (pinned revision, cached in the browser Cache API; not committed; upstream paths + checksums in `public/tinyasr/SOURCE.md`) | Upstream TinyASR **GPL-3.0-or-later** (HF model-card metadata declares Apache-2.0) | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| Hugging Face `TelegramMessenger/TinyASR` `models/tinylid.bin.gz` | TinyASR tinylid spoken-language identification model, fetched on demand from Hugging Face (pinned revision, cached) for automatic language detection/correction (not committed; checksum in `public/tinyasr/SOURCE.md`) | Upstream TinyASR **GPL-3.0-or-later** (HF model-card metadata declares Apache-2.0) | https://github.com/dkaraush/tinyasr / https://huggingface.co/TelegramMessenger/TinyASR |
+| Hugging Face `TelegramMessenger/TinyASR` `models/silero_vad.onnx.gz` | Silero VAD v5/v6 speech-activity detector, required by TinyASR; fetched from Hugging Face at runtime (pinned revision, cached; not committed) | MIT | https://github.com/snakers4/silero-vad |
 | `@huggingface/transformers` 4.3.2 | Browser inference runtime for Live's local LLM replies (loaded in a module Worker) | Apache-2.0 | https://github.com/huggingface/transformers.js |
 | `onnxruntime-web` 1.31.0-dev (via Transformers.js; 1.30.0 direct) + `public/llm/ort-wasm-simd-threaded.asyncify.{wasm,mjs}` (build-generated, gitignored) | ONNX inference runtime for local LLMs and PocketTTS | MIT | https://github.com/microsoft/onnxruntime |
+| Hugging Face `danyalmalik/Pocket-TTS-ONNX-WebGPU` (4-bit ONNX export, tokenizer/config, built-in `voice_alba.bin`) | PocketTTS-100M local voice for Talk/Live on the WebGPU engine (built-in **Alba** + hosted voice states + user-uploaded cloned `.safetensors` voices), fetched on demand from Hugging Face (pinned revision, cached; not committed) | **CC-BY-4.0** (Kyutai PocketTTS / `danyalmalik/Pocket-TTS-ONNX-WebGPU`; attribution required) | https://huggingface.co/danyalmalik/Pocket-TTS-ONNX-WebGPU · https://huggingface.co/kyutai/pocket-tts |
+| Hugging Face `KevinAHM/pocket-tts-onnx` `onnx/english_2026-04/*` (`bundle.json`, `tokenizer.model`, `flow_lm_main_int8.onnx`, `flow_lm_flow_int8.onnx`, `mimi_decoder_int8.onnx`, `text_conditioner.onnx`) | PocketTTS-100M local voice for Talk/Live on the CPU/WASM engine (split int8 ONNX export; fetched on demand from Hugging Face, pinned revision, cached; not committed) | **CC-BY-4.0** (Kyutai PocketTTS / `KevinAHM/pocket-tts-onnx`; attribution required) | https://huggingface.co/KevinAHM/pocket-tts-onnx · https://huggingface.co/kyutai/pocket-tts |
+| Supabase `tts-models/pocket-tts-cpu/voices/{alba,azelma,cosette,eponine,fantine,javert,jean,marius}.safetensors` (from `kyutai/pocket-tts-without-voice-cloning`) | 8 hosted built-in PocketTTS voice states used by both engines (fetched from Supabase Storage on demand, cached; not committed) | **CC-BY-4.0** voice-state repo; recordings: **CC0** (javert, marius), **CC-BY-4.0** (alba, azelma, eponine, fantine), **CC-BY-NC-4.0** (cosette, jean) — see voice attribution note below | https://huggingface.co/kyutai/pocket-tts-without-voice-cloning · https://huggingface.co/kyutai/tts-voices |
 | Hugging Face `LiquidAI/LFM3-1.7B-ONNX`, `LiquidAI/LFM2.5-1.2B-Instruct-ONNX`, `LiquidAI/LFM2.5-350M-ONNX` | Local LLM models for Live voice replies (LFM3-1.7B primary; LFM2.5-1.2B / LFM2.5-350M fallbacks), fetched on demand from Hugging Face and cached in the browser; not committed or proxied by this site | **LFM Open License v1.0** (free under $10M annual revenue; commercial licence required above; weights not covered by project GPL) | https://huggingface.co/LiquidAI/LFM3-1.7B-ONNX · https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-ONNX · https://huggingface.co/LiquidAI/LFM2.5-350M-ONNX |
 
 ## Development-only tools (not part of the deployed site)
@@ -57,6 +60,27 @@ fixtures are not loaded by the deployed application.
   commercial license. If you redistribute the weights, include the LFM license and attribution.
   These models are downloaded from Hugging Face at runtime and are not bundled in this repository;
   they are not covered by the project's GPL-3.0-or-later license.
+
+- **PocketTTS (Talk/Live TTS).** Local speech synthesis uses the 4-bit ONNX WebGPU export
+  `danyalmalik/Pocket-TTS-ONNX-WebGPU` and the split int8 CPU ONNX export
+  `KevinAHM/pocket-tts-onnx`, both derived from Kyutai's PocketTTS-100M. The model files are
+  fetched on demand from pinned Hugging Face revisions and cached in the browser Cache API; they
+  are not committed to this repository. They are licensed under **CC-BY-4.0** and require
+  attribution to Kyutai and the respective ONNX export authors. The 8 built-in voice states are from
+  `kyutai/pocket-tts-without-voice-cloning` (`languages/english_2026-04/embeddings/`):
+  - **alba** — Alba MacKenna, "casual" (Alba MacKenna voice act, **CC-BY-4.0**)
+  - **azelma** — VCTK `p303_023_enhanced.wav` (**CC-BY-4.0**; VCTK, https://datashare.ed.ac.uk/handle/10283/3443)
+  - **cosette** — Expresso `ex04-ex02_confused_001_channel1_499s.wav` (**CC-BY-NC-4.0**; https://speechbot.github.io/expresso/)
+  - **eponine** — VCTK `p262_023_enhanced.wav` (**CC-BY-4.0**)
+  - **fantine** — VCTK `p244_023_enhanced.wav` (**CC-BY-4.0**)
+  - **javert** — Unmute Voice Donation "Butter.wav" (**CC0**; https://unmute.sh/voice-donation)
+  - **jean** — EARS `p010/freeform_speech_01_enhanced.wav` (**CC-BY-NC-4.0**; https://sp-uhh.github.io/ears_dataset/)
+  - **marius** — Unmute Voice Donation "Selfie.wav" (**CC0**)
+  The voice files stay hosted on Supabase Storage under `tts-models/pocket-tts-cpu/voices/`
+  and are fetched on demand and cached in the browser Cache API. Because cosette and jean are **CC-BY-NC-4.0** (non-commercial), this
+  hosting is appropriate only for this non-commercial research demo; replace those voice files
+  with commercial-compatible voices before commercial use. Cloned voices are user-uploaded
+  `.safetensors` files and are not distributed with this project.
 
 - **Non-commercial research demo.** LAM-20K weights are CC BY-NC 4.0 per the repository's
   `LICENSE_WEIGHT` (the Hugging Face model-card metadata lists CC BY 4.0; treat as non-commercial

@@ -14,12 +14,11 @@ import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.wasm?url
 import ortMjsUrl from 'onnxruntime-web/ort-wasm-simd-threaded.asyncify.mjs?url';
 import { PocketTokenizer, preparePocketChunks, type PocketTokenizerData } from './tokenizer';
 import { parseSafetensorsHeader } from './safetensors';
+import { pocketVoiceUrl, pocketWebGpuModelBase, resolvePocketBase } from './modelConfig';
+import { bytesToArrayBuffer, fetchModelBytes, ModelFetchError } from '../modelCache';
 
 const scope = self as unknown as DedicatedWorkerGlobalScope;
-const MODEL_BASE = (
-  (import.meta.env.VITE_POCKET_WEBGPU_MODEL_BASE as string | undefined) ??
-  '/__local-models/pocket-tts-webgpu/'
-).replace(/\/?$/, '/');
+const MODEL_BASE = resolvePocketBase(pocketWebGpuModelBase(), scope.location.href);
 
 const SERVER_FILES = [
   { key: 'config', path: 'pocket_tts.json', bytes: 2_362 },
@@ -57,7 +56,8 @@ interface LoadMessage {
 }
 
 interface GenerateVoice {
-  kind: 'alba' | 'safetensors';
+  kind: 'alba' | 'builtin' | 'safetensors';
+  name?: string;
   url?: string;
   label?: string;
 }
@@ -99,50 +99,19 @@ let loading: Promise<void> | null = null;
 let backend: 'webgpu' | 'wasm' = 'wasm';
 let loadMetrics: Record<string, number> = {};
 
-async function readStreamBytes(
-  res: Response,
-  total: number,
-  onProgress: (loaded: number, total: number) => void,
-): Promise<Uint8Array> {
-  if (!res.body) {
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    onProgress(bytes.byteLength, total);
-    return bytes;
-  }
-  const reader = res.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let received = 0;
-  let lastAt = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    received += value.length;
-    const now = performance.now();
-    if (now - lastAt > 80) {
-      lastAt = now;
-      onProgress(received, total);
-    }
-  }
-  onProgress(received, total);
-  const out = new Uint8Array(received);
-  let offset = 0;
-  for (const chunk of chunks) {
-    out.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return out;
-}
-
 async function fetchChunkedModel(
   path: string,
   fallbackBytes: number,
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array | null> {
-  const manifestUrl = new URL(`${MODEL_BASE}${path}.parts.json?v=1`, scope.location.href).href;
-  const manifestRes = await fetch(manifestUrl);
-  if (!manifestRes.ok) return null;
-  const manifest = (await manifestRes.json()) as { bytes?: number; parts?: string[] };
+  const manifestUrl = new URL(`${path}.parts.json?v=1`, MODEL_BASE).href;
+  let manifest: { bytes?: number; parts?: string[] };
+  try {
+    const bytes = await fetchModelBytes(manifestUrl, { cache: false });
+    manifest = JSON.parse(new TextDecoder().decode(bytes)) as { bytes?: number; parts?: string[] };
+  } catch {
+    return null;
+  }
   const parts = Array.isArray(manifest.parts) ? manifest.parts : [];
   if (parts.length === 0) throw new Error(`Empty model parts manifest: ${path}`);
   const total = Number(manifest.bytes) || fallbackBytes;
@@ -150,13 +119,14 @@ async function fetchChunkedModel(
   const chunks: Uint8Array[] = [];
   let received = 0;
   for (const part of parts) {
-    const partRes = await fetch(new URL(MODEL_BASE + part, scope.location.href).href);
-    if (!partRes.ok) throw new Error(`Failed to fetch ${part}: HTTP ${partRes.status}`);
-    const bytes = new Uint8Array(await partRes.arrayBuffer());
+    const partUrl = new URL(part, MODEL_BASE).href;
+    const bytes = await fetchModelBytes(partUrl, {
+      onProgress: (loadedPart) => onProgress(received + loadedPart, total),
+    });
     chunks.push(bytes);
     received += bytes.length;
-    onProgress(received, total);
   }
+  onProgress(received, total);
   const out = new Uint8Array(received);
   let offset = 0;
   for (const chunk of chunks) {
@@ -170,21 +140,22 @@ async function fetchWithProgress(
   file: (typeof SERVER_FILES)[number],
   onProgress: (loaded: number, total: number) => void,
 ): Promise<Uint8Array> {
-  const url = new URL(MODEL_BASE + file.path, scope.location.href).href;
-  const res = await fetch(url);
-  if (!res.ok) {
-    try {
-      const chunked = await fetchChunkedModel(file.path, file.bytes, onProgress);
-      if (chunked) return chunked;
-    } catch (error) {
-      throw new Error(
-        `Failed to fetch ${file.path}: ${error instanceof Error ? error.message : String(error)}`,
-      );
+  const url = new URL(file.path, MODEL_BASE).href;
+  try {
+    return await fetchModelBytes(url, { fallbackBytes: file.bytes, onProgress });
+  } catch (error) {
+    if (error instanceof ModelFetchError) {
+      try {
+        const chunked = await fetchChunkedModel(file.path, file.bytes, onProgress);
+        if (chunked) return chunked;
+      } catch (fallbackError) {
+        throw new Error(
+          `Failed to fetch ${file.path}: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`,
+        );
+      }
     }
-    throw new Error(`Failed to fetch ${file.path}: HTTP ${res.status}`);
+    throw new Error(`Failed to fetch ${file.path}: ${error instanceof Error ? error.message : String(error)}`);
   }
-  const total = Number(res.headers.get('content-length') || file.bytes);
-  return readStreamBytes(res, total, onProgress);
 }
 
 async function hardwareWebGpuAvailable(): Promise<boolean> {
@@ -459,9 +430,7 @@ async function loadSafetensorsVoiceCaches(
   url: string,
   cfg: PocketConfig,
 ): Promise<Record<string, ort.Tensor>> {
-  const res = await fetch(url, { cache: 'no-store' });
-  if (!res.ok) throw new Error(`Failed to fetch cloned voice: HTTP ${res.status}`);
-  const buffer = await res.arrayBuffer();
+  const buffer = bytesToArrayBuffer(await fetchModelBytes(url));
   const { dataOffset, entries } = parseSafetensorsHeader(buffer);
   const heads = cfg.num_heads;
   const dim = cfg.head_dim;
@@ -524,22 +493,48 @@ async function generate(message: GenerateMessage): Promise<void> {
   const seed = Number.isFinite(message.seed) ? Number(message.seed) : 7;
   const rng = mulberry32(seed);
   const voice = message.voice ?? { kind: 'alba' as const };
-  const voiceLabel = voice.label || (voice.kind === 'safetensors' ? 'cloned' : cfg.default_voice);
+  const builtinName = voice.kind === 'builtin' ? voice.name || 'alba' : 'alba';
+  const isBakedAlba = voice.kind === 'alba' || (voice.kind === 'builtin' && builtinName === 'alba');
+  const voiceLabel = voice.kind === 'safetensors' ? voice.label || 'cloned' : builtinName;
   let activeVoiceCaches: Record<string, ort.Tensor> = voiceCaches;
   let customVoiceCaches: Record<string, ort.Tensor> | null = null;
-  if (voice.kind === 'safetensors') {
-    if (!voice.url) throw new Error('Cloned voice URL is missing.');
-    send({ type: 'status', id: message.id, phase: 'loading', text: 'loading cloned voice…' });
-    customVoiceCaches = await loadSafetensorsVoiceCaches(voice.url, cfg);
-    activeVoiceCaches = customVoiceCaches;
-  }
-  const chunks = preparePocketChunks(tokenizer, message.text, cfg.max_tokens_per_chunk);
-  if (!chunks.length) {
+  try {
+    if (!isBakedAlba) {
+      const url = voice.kind === 'safetensors'
+        ? voice.url
+        : pocketVoiceUrl(builtinName, scope.location.href);
+      if (!url) throw new Error(voice.kind === 'safetensors' ? 'Cloned voice URL is missing.' : 'Built-in voice name is missing.');
+      send({
+        type: 'status',
+        id: message.id,
+        phase: 'loading',
+        text: voice.kind === 'safetensors' ? 'loading cloned voice…' : `loading ${builtinName} voice…`,
+      });
+      customVoiceCaches = await loadSafetensorsVoiceCaches(url, cfg);
+      activeVoiceCaches = customVoiceCaches;
+    }
+    const chunks = preparePocketChunks(tokenizer, message.text, cfg.max_tokens_per_chunk);
+    if (!chunks.length) throw new Error('No speakable text was produced.');
+    await generateChunks(message, cfg, chunks, activeVoiceCaches, voiceLabel, rng, startedAt);
+  } finally {
     if (customVoiceCaches) disposeTensors(customVoiceCaches);
-    throw new Error('No speakable text was produced.');
   }
-  const noiseStd = Math.sqrt(cfg.temperature);
+}
+
+async function generateChunks(
+  message: GenerateMessage,
+  cfg: PocketConfig,
+  chunks: ReturnType<typeof preparePocketChunks>,
+  activeVoiceCaches: Record<string, ort.Tensor>,
+  voiceLabel: string,
+  rng: () => number,
+  startedAt: number,
+): Promise<void> {
+  if (!flowSession || !mimiSession || !textEmbedSession || !bosTensor || !zeroNoise) {
+    throw new Error('PocketTTS WebGPU model is not ready yet.');
+  }
   const frameCountBudget = chunks.reduce((sum, chunk) => sum + chunk.budget, 0);
+  const noiseStd = Math.sqrt(cfg.temperature);
   send({
     type: 'status',
     id: message.id,
@@ -672,7 +667,6 @@ async function generate(message: GenerateMessage): Promise<void> {
     if (totalFrames === 0) throw new Error('PocketTTS generated no audio frames.');
   }
 
-  if (customVoiceCaches) disposeTensors(customVoiceCaches);
   const elapsedMs = Math.round(performance.now() - startedAt);
   const audioSeconds = (totalFrames * cfg.samples_per_frame) / cfg.sample_rate;
   send({

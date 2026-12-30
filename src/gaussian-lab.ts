@@ -29,22 +29,23 @@ import type {
   HeadPose,
 } from './lib/avatarTracking';
 import {
-  MediaPipePlayer,
-  type MediaPipeDelegate,
-  type MediaPipeModel,
-  type MediaPipeProgress,
-  type TtsMouthShape,
-  type TtsStreamHandle,
-} from './lib/mediapipeTts';
-import {
   PocketWebGpuPlayer,
   type PocketWebGpuBackendRequest,
   type PocketWebGpuProgress,
+  type PocketWebGpuVoice,
 } from './lib/pocketWebgpuTts';
+import type { TtsMouthShape, TtsStreamHandle } from './lib/ttsPlayback';
+import { resolvePocketBase, tinyAsrModelBase } from './lib/pocket/modelConfig';
+import {
+  PRIVATE_AVATAR_BUCKET,
+  isShareToken,
+  signAvatarAssetWithAnonKey,
+} from './lib/avatarStorage';
 import {
   CLONED_VOICE_PREFIX,
   defaultVoiceFor,
   isClonedVoice,
+  isPocketEngine,
   normalizeAvatarTts,
   normalizeBuiltinVoice,
   normalizePocketVoiceAssets,
@@ -118,6 +119,8 @@ interface AvatarManifestEntry {
   label?: string;
   url: string;
   subtitle: string;
+  assetPath?: string;
+  backgroundPath?: string;
   background?: AvatarBackgroundPreset;
   lighting?: AvatarLightingPreset;
   transform?: AvatarTransform;
@@ -152,7 +155,7 @@ const resolvePublicUrl = (path: string): string =>
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, '');
 const SUPABASE_ANON_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY ?? '').trim();
-let manifestSource: 'static' | 'supabase' = 'static';
+let manifestSource: 'static' | 'supabase' | 'share' = 'static';
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 
@@ -221,11 +224,16 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     undefined;
   const tts = normalizeAvatarTts(raw.tts);
   if (tts && talkText) tts.text = talkText;
+  const assetPath = typeof raw.assetPath === 'string' && raw.assetPath.trim() ? raw.assetPath.trim() : undefined;
+  const backgroundPath =
+    typeof raw.backgroundPath === 'string' && raw.backgroundPath.trim() ? raw.backgroundPath.trim() : undefined;
   return {
     id: raw.id,
     label: typeof raw.label === 'string' ? raw.label : undefined,
     url: raw.url,
     subtitle: raw.subtitle,
+    ...(assetPath ? { assetPath } : {}),
+    ...(backgroundPath ? { backgroundPath } : {}),
     ...(background ? { background } : {}),
     ...(lighting ? { lighting } : {}),
     ...(transform ? { transform } : {}),
@@ -297,6 +305,33 @@ async function loadAvatarManifest(): Promise<AvatarManifest> {
   } catch (error) {
     console.warn('[lab] Could not load avatars/manifest.json; using the built-in default.', error);
     return FALLBACK_MANIFEST;
+  }
+}
+
+async function loadSharedAvatarManifest(token: string): Promise<AvatarManifest | null> {
+  if (!SUPABASE_URL || !SUPABASE_ANON_KEY || !isShareToken(token)) return null;
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(`${SUPABASE_URL}/rest/v1/rpc/get_shared_avatar`, {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ share_token_input: token }),
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = normalizeManifest(await response.json());
+    return manifest && manifest.avatars.length === 1 ? manifest : null;
+  } catch (error) {
+    console.warn('[lab] Private avatar link could not be resolved.', error);
+    return null;
+  } finally {
+    window.clearTimeout(timeout);
   }
 }
 
@@ -441,6 +476,8 @@ function need<T extends HTMLElement>(id: string): T {
 const stage = need<HTMLDivElement>('avatar-stage');
 const subtitle = need<HTMLSpanElement>('lab-subtitle');
 const progressPill = need<HTMLSpanElement>('lab-progress');
+const avatarPicker = need<HTMLLabelElement>('lab-avatar-picker');
+const avatarSelect = need<HTMLSelectElement>('lab-avatar-select');
 const loader = need<HTMLDivElement>('lab-loader');
 const loaderText = need<HTMLSpanElement>('lab-loader-text');
 const errorBox = need<HTMLDivElement>('lab-error');
@@ -537,42 +574,30 @@ let activeTalkText = TTS_MAGIC_TEXT;
 const TTS_QUERY_ENGINE = parseTtsEngine(params.get('tts'));
 const TTS_VOICE_QUERY = (params.get('voice') ?? '').trim();
 const TTS_ENV_ENGINE = import.meta.env.DEV
-  ? (parseTtsEngine(import.meta.env.VITE_TTS_ENGINE as string | undefined) ??
-    parseTtsEngine(import.meta.env.VITE_MEDIAPIPE_MODEL as string | undefined) ??
-    'pocket')
+  ? (parseTtsEngine(import.meta.env.VITE_TTS_ENGINE as string | undefined) ?? 'pocket')
   : null;
 const TTS_ENV_VOICE = import.meta.env.DEV
-  ? (
-      (import.meta.env.VITE_TTS_VOICE as string | undefined) ??
-      (import.meta.env.VITE_MEDIAPIPE_VOICE as string | undefined) ??
-      ''
-    ).trim()
+  ? ((import.meta.env.VITE_TTS_VOICE as string | undefined) ?? '').trim()
   : '';
 const parseBackend = (value: string | null | undefined): 'auto' | 'webgpu' | 'wasm' => {
   const normalized = (value ?? '').trim().toLowerCase();
   return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
 };
-const MEDIAPIPE_DELEGATE_QUERY = (
+const POCKET_WEBGPU_BACKEND: PocketWebGpuBackendRequest = parseBackend(
+  params.get('pocketBackend') ?? (import.meta.env.VITE_POCKET_WEBGPU_BACKEND as string | undefined) ?? 'auto',
+);
+const MEDIAPIPE_DELEGATE_RAW = (
   params.get('mediapipeDelegate') ??
   params.get('mpDelegate') ??
-  params.get('ttsDelegate') ??
   (import.meta.env.VITE_MEDIAPIPE_DELEGATE as string | undefined) ??
   'auto'
 )
   .trim()
   .toLowerCase();
-const MEDIAPIPE_DELEGATE: MediaPipeDelegate =
-  MEDIAPIPE_DELEGATE_QUERY === 'gpu' || MEDIAPIPE_DELEGATE_QUERY === 'cpu' ? MEDIAPIPE_DELEGATE_QUERY : 'auto';
-const POCKET_WEBGPU_BACKEND: PocketWebGpuBackendRequest = parseBackend(
-  params.get('pocketBackend') ?? (import.meta.env.VITE_POCKET_WEBGPU_BACKEND as string | undefined) ?? 'auto',
-);
+const MEDIAPIPE_DELEGATE: FaceDelegatePreference =
+  MEDIAPIPE_DELEGATE_RAW === 'gpu' ? 'GPU' : MEDIAPIPE_DELEGATE_RAW === 'cpu' ? 'CPU' : 'auto';
 const TINYASR_WASM_BASE = new URL(`${import.meta.env.BASE_URL}tinyasr/`, window.location.href).href;
-const TINYASR_MODEL_BASE_RAW =
-  (import.meta.env.VITE_TINYASR_MODEL_BASE as string | undefined)?.trim() ||
-  '/__local-models/tinyasr/';
-const TINYASR_MODEL_BASE = /^https?:\/\//i.test(TINYASR_MODEL_BASE_RAW)
-  ? TINYASR_MODEL_BASE_RAW
-  : new URL(TINYASR_MODEL_BASE_RAW, window.location.href).href;
+const TINYASR_MODEL_BASE = resolvePocketBase(tinyAsrModelBase(), window.location.href);
 const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest => {
   const normalized = (value ?? '').trim().toLowerCase();
   return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
@@ -599,7 +624,103 @@ let avatar: AvatarManifestEntry = {
 };
 watermark.hidden = false;
 
+class SharedAvatarLinkError extends Error {
+  constructor() {
+    super('This private avatar link is invalid or has been revoked.');
+    this.name = 'SharedAvatarLinkError';
+  }
+}
+
+function ensureSharePageMeta(): void {
+  let robots = document.querySelector<HTMLMetaElement>('meta[name="robots"]');
+  if (!robots) {
+    robots = document.createElement('meta');
+    robots.name = 'robots';
+    document.head.appendChild(robots);
+  }
+  robots.content = 'noindex,nofollow';
+  let referrer = document.querySelector<HTMLMetaElement>('meta[name="referrer"]');
+  if (!referrer) {
+    referrer = document.createElement('meta');
+    referrer.name = 'referrer';
+    document.head.appendChild(referrer);
+  }
+  referrer.content = 'no-referrer';
+}
+
+function renderAvatarPicker(manifest: AvatarManifest, selectedId: string): void {
+  if (EMBEDDED || manifestSource === 'share' || manifest.avatars.length <= 1) {
+    avatarPicker.hidden = true;
+    return;
+  }
+  avatarSelect.innerHTML = '';
+  for (const entry of manifest.avatars) {
+    const option = document.createElement('option');
+    option.value = entry.id;
+    option.textContent = entry.label || entry.id;
+    avatarSelect.appendChild(option);
+  }
+  avatarSelect.value = selectedId;
+  avatarSelect.onchange = () => {
+    const next = new URL(window.location.href);
+    next.searchParams.set('avatar', avatarSelect.value);
+    next.searchParams.delete('share');
+    window.location.assign(next.href);
+  };
+  avatarPicker.hidden = false;
+}
+
+async function resolveSharedAvatar(token: string): Promise<void> {
+  const manifest = await loadSharedAvatarManifest(token);
+  if (!manifest) throw new SharedAvatarLinkError();
+  const entry = manifest.avatars[0];
+  if (!entry.assetPath) throw new SharedAvatarLinkError();
+  let signedZipUrl: string;
+  try {
+    signedZipUrl = await signAvatarAssetWithAnonKey(
+      SUPABASE_URL,
+      SUPABASE_ANON_KEY,
+      PRIVATE_AVATAR_BUCKET,
+      entry.assetPath,
+    );
+  } catch {
+    throw new SharedAvatarLinkError();
+  }
+  let signedBackgroundUrl: string | undefined;
+  if (entry.backgroundPath) {
+    try {
+      signedBackgroundUrl = await signAvatarAssetWithAnonKey(
+        SUPABASE_URL,
+        SUPABASE_ANON_KEY,
+        PRIVATE_AVATAR_BUCKET,
+        entry.backgroundPath,
+      );
+    } catch (error) {
+      console.warn('[lab] Shared avatar background could not be signed.', error);
+    }
+  }
+  avatarManifest = manifest;
+  manifestSource = 'share';
+  avatarId = entry.id;
+  avatar = {
+    ...entry,
+    url: signedZipUrl,
+    ...(signedBackgroundUrl
+      ? { background: { ...(entry.background ?? { mode: 'image' }), url: signedBackgroundUrl } }
+      : {}),
+  };
+  ensureSharePageMeta();
+  avatarPicker.hidden = true;
+  subtitle.textContent = avatar.subtitle;
+  document.title = avatar.label ? `Gaussian Avatar Live — ${avatar.label}` : 'Gaussian Avatar Live — 3DGS';
+}
+
 async function resolveAvatar(): Promise<void> {
+  const shareToken = (params.get('share') ?? '').trim();
+  if (shareToken) {
+    await resolveSharedAvatar(shareToken);
+    return;
+  }
   const manifest = await loadAvatarManifest();
   avatarManifest = manifest;
   const requestedId = params.get('avatar');
@@ -627,6 +748,7 @@ async function resolveAvatar(): Promise<void> {
     avatarId = entry.id;
     avatar = { ...entry, url: resolvePublicUrl(entry.url) };
   }
+  renderAvatarPicker(manifest, avatarId);
   subtitle.textContent = avatar.subtitle;
   document.title = avatar.label ? `Gaussian Avatar Live — ${avatar.label}` : 'Gaussian Avatar Live — 3DGS';
 }
@@ -666,51 +788,39 @@ let activeTtsEngine: TtsEngineId = 'off';
 let activeTtsVoice = '';
 let clonedVoiceAsset: PocketVoiceAsset | null = null;
 let ttsSource: 'query' | 'avatar' | 'env' | 'off' | 'override' = 'off';
-let mediaPipePlayer: MediaPipePlayer | null = null;
-let mediaPipePlayerKey = '';
-const pocketWebGpuPlayer = new PocketWebGpuPlayer(POCKET_WEBGPU_BACKEND);
+const pocketWebGpuPlayer = new PocketWebGpuPlayer(POCKET_WEBGPU_BACKEND, 'webgpu');
+const pocketCpuPlayer = new PocketWebGpuPlayer('auto', 'cpu');
 let ttsMode: TtsMode = 'off';
 let ttsProgressText = '';
 let proceduralTalkActive = false;
 let ttsFallbackNotice = '';
 let ttsRequestToken = 0;
 
+function activePocketPlayer(): PocketWebGpuPlayer {
+  return activeTtsEngine === 'pocket-cpu' ? pocketCpuPlayer : pocketWebGpuPlayer;
+}
+
+function activePocketBackend(): PocketWebGpuBackendRequest {
+  return activeTtsEngine === 'pocket-cpu' ? 'auto' : POCKET_WEBGPU_BACKEND;
+}
+
 function usesClonedPocket(): boolean {
-  return activeTtsEngine === 'pocket' && Boolean(clonedVoiceAsset);
+  return isPocketEngine(activeTtsEngine) && Boolean(clonedVoiceAsset);
 }
 
-function attachMediaPipeHooks(player: MediaPipePlayer): void {
-  player.onStart = () => {
-    if (!talking || ttsMode !== 'loading' || !player || usesClonedPocket()) return;
-    ttsProgressText = '';
-    ttsMode = 'playing';
-    statusDirty = true;
-    if (liveEnabled) renderSttUi();
-  };
-  player.onEnd = finishTtsSpeech;
-}
-
-function disposeMediaPipePlayer(): void {
-  if (!mediaPipePlayer) return;
-  mediaPipePlayer.stop();
-  mediaPipePlayer.dispose();
-  mediaPipePlayer = null;
-  mediaPipePlayerKey = '';
-}
-
-function ensureMediaPipePlayer(): MediaPipePlayer | null {
-  if (activeTtsEngine === 'off' || usesClonedPocket()) {
-    disposeMediaPipePlayer();
-    return null;
+function activePocketVoice(): PocketWebGpuVoice {
+  if (clonedVoiceAsset) {
+    return { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label };
   }
-  const key = `${activeTtsEngine}|${activeTtsVoice}|${MEDIAPIPE_DELEGATE}`;
-  if (mediaPipePlayer && mediaPipePlayerKey === key) return mediaPipePlayer;
-  disposeMediaPipePlayer();
-  const player = new MediaPipePlayer(activeTtsEngine as MediaPipeModel, MEDIAPIPE_DELEGATE, activeTtsVoice);
-  attachMediaPipeHooks(player);
-  mediaPipePlayer = player;
-  mediaPipePlayerKey = key;
-  return player;
+  if (activeTtsEngine === 'pocket' && activeTtsVoice === 'alba') return { kind: 'alba' };
+  return { kind: 'builtin', name: activeTtsVoice || 'alba' };
+}
+
+function pocketBackendLabel(player: PocketWebGpuPlayer): string {
+  const backend = player.getBackend();
+  if (backend === 'cpu') return 'CPU';
+  if (backend === 'webgpu') return 'WebGPU';
+  return 'WASM';
 }
 
 interface TtsConfigOverride {
@@ -752,7 +862,6 @@ function configureTtsForAvatar(override?: TtsConfigOverride): void {
     activeTtsVoice = '';
     clonedVoiceAsset = null;
     ttsSource = source;
-    disposeMediaPipePlayer();
     return;
   }
   clonedVoiceAsset = null;
@@ -771,8 +880,6 @@ function configureTtsForAvatar(override?: TtsConfigOverride): void {
   }
   activeTtsEngine = engine;
   ttsSource = source;
-  if (usesClonedPocket()) disposeMediaPipePlayer();
-  else ensureMediaPipePlayer();
 }
 
 let cameraOn = false;
@@ -1076,51 +1183,30 @@ function talkStatusSuffix(): string {
   if (ttsMode === 'loading') {
     if (ttsProgressText) return ttsProgressText;
     if (usesClonedPocket() && clonedVoiceAsset) return `loading PocketTTS clone ${clonedVoiceAsset.label}…`;
-    if (mediaPipePlayer) return `summoning ${mediaPipePlayer.getModelLabel()}…`;
     return 'summoning voice…';
   }
   if (ttsMode === 'playing') {
-    if (usesClonedPocket() && clonedVoiceAsset) {
-      return `${verb} · PocketTTS clone ${clonedVoiceAsset.label} · ${pocketWebGpuPlayer.getBackend() === 'webgpu' ? 'WebGPU' : 'WASM'}`;
-    }
-    if (mediaPipePlayer) {
-      return `${verb} · MediaPipe ${mediaPipePlayer.getModelLabel()} · ${mediaPipePlayer.getBackend() === 'mediapipe-gpu' ? 'GPU' : 'CPU'} · ${activeVoiceLabel()}`;
-    }
-    return verb;
+    const voiceLabel = usesClonedPocket() && clonedVoiceAsset
+      ? `PocketTTS clone ${clonedVoiceAsset.label}`
+      : `PocketTTS ${activeVoiceLabel()}`;
+    return `${verb} · ${voiceLabel} · ${pocketBackendLabel(activePocketPlayer())}`;
   }
   if (ttsFallbackNotice) return `talking (${ttsFallbackNotice})`;
   return liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'talking';
 }
 
-function updateMediaPipeProgress(progress: MediaPipeProgress): void {
-  if (!talking || ttsMode !== 'loading' || !mediaPipePlayer || usesClonedPocket()) return;
+function updatePocketTtsProgress(progress: PocketWebGpuProgress): void {
+  if (!talking || ttsMode !== 'loading') return;
+  const label = activeTtsEngine === 'pocket-cpu' ? 'CPU' : 'WebGPU';
   if (progress.phase === 'download') {
     const loaded = progress.loaded ?? 0;
     const total = progress.total ?? 0;
     const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
     const loadedMb = (loaded / 1_000_000).toFixed(0);
     const totalMb = (total / 1_000_000).toFixed(0);
-    ttsProgressText = `loading MediaPipe ${mediaPipePlayer.getModelLabel()} ${percent}% (${loadedMb}/${totalMb} MB)`;
+    ttsProgressText = `loading PocketTTS ${label} ${percent}% (${loadedMb}/${totalMb} MB)`;
   } else if (progress.phase === 'loading') {
-    ttsProgressText = progress.text ?? 'starting MediaPipe…';
-  } else {
-    ttsProgressText = progress.text ?? 'rendering speech…';
-  }
-  statusDirty = true;
-  if (liveEnabled) renderSttUi();
-}
-
-function updatePocketWebGpuProgress(progress: PocketWebGpuProgress): void {
-  if (!talking || ttsMode !== 'loading' || !usesClonedPocket()) return;
-  if (progress.phase === 'download') {
-    const loaded = progress.loaded ?? 0;
-    const total = progress.total ?? 0;
-    const percent = total > 0 ? Math.min(100, Math.round((loaded / total) * 100)) : 0;
-    const loadedMb = (loaded / 1_000_000).toFixed(0);
-    const totalMb = (total / 1_000_000).toFixed(0);
-    ttsProgressText = `loading PocketTTS WebGPU ${percent}% (${loadedMb}/${totalMb} MB)`;
-  } else if (progress.phase === 'loading') {
-    ttsProgressText = progress.text ?? 'starting PocketTTS WebGPU…';
+    ttsProgressText = progress.text ?? `starting PocketTTS ${label}…`;
   } else {
     ttsProgressText = progress.text ?? 'rendering speech…';
   }
@@ -1136,29 +1222,19 @@ async function startMagicSpeech(text: string = activeTalkText): Promise<void> {
   statusDirty = true;
   try {
     if (activeTtsEngine === 'off') return;
-    if (usesClonedPocket() && clonedVoiceAsset) {
-      await pocketWebGpuPlayer.speak(text, {
-        backend: POCKET_WEBGPU_BACKEND,
-        seed: TTS_SEED,
-        voice: { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label },
-        onProgress: updatePocketWebGpuProgress,
-      });
-    } else {
-      const player = mediaPipePlayer ?? ensureMediaPipePlayer();
-      if (!player) return;
-      await player.speak(text, {
-        voice: activeTtsVoice,
-        delegate: MEDIAPIPE_DELEGATE,
-        onProgress: updateMediaPipeProgress,
-      });
-    }
+    await activePocketPlayer().speak(text, {
+      backend: activePocketBackend(),
+      seed: TTS_SEED,
+      voice: activePocketVoice(),
+      onProgress: updatePocketTtsProgress,
+    });
   } catch (error) {
     if (token !== ttsRequestToken || !talking) return;
     console.warn('[lab] Local TTS unavailable; using silent procedural talk.', error);
     ttsMode = 'off';
     ttsProgressText = '';
     proceduralTalkActive = true;
-    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'local TTS voice failed';
+    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'PocketTTS voice failed';
     statusDirty = true;
   }
 }
@@ -1167,8 +1243,8 @@ function stopTtsSpeech(): void {
   ttsRequestToken += 1;
   liveTtsStream?.cancel();
   liveTtsStream = null;
-  mediaPipePlayer?.stop();
   pocketWebGpuPlayer.stop();
+  pocketCpuPlayer.stop();
   liveTextEmotion = null;
   ttsMode = 'off';
   ttsProgressText = '';
@@ -1191,11 +1267,7 @@ function finishTtsSpeech(): void {
 /* ------------------------------------------------------------- face engine */
 
 function faceDelegatePreference(): FaceDelegatePreference {
-  return MEDIAPIPE_DELEGATE === 'gpu'
-    ? 'GPU'
-    : MEDIAPIPE_DELEGATE === 'cpu'
-      ? 'CPU'
-      : 'auto';
+  return MEDIAPIPE_DELEGATE;
 }
 
 function resetDetectionState(): void {
@@ -1663,10 +1735,7 @@ function updateAnimation(now: number): void {
     if (activeTtsEngine === 'off' || proceduralTalkActive) {
       activeEmotion = liveTextEmotion ?? 'neutral';
     } else {
-      const sampled = usesClonedPocket()
-        ? pocketWebGpuPlayer.sampleEmotion()
-        : mediaPipePlayer?.sampleEmotion() ?? null;
-      activeEmotion = sampled ?? 'neutral';
+      activeEmotion = activePocketPlayer().sampleEmotion() ?? 'neutral';
     }
   }
   if (activeEmotion !== liveEmotion) {
@@ -1711,8 +1780,7 @@ function updateAnimation(now: number): void {
   // a local TTS clip is actually speaking.
   if (proceduralTalkActive && talkLevel > 0.001) applyProceduralTalk(t, target, talkLevel);
   if (ttsMode === 'playing') {
-    if (usesClonedPocket()) applyTtsMouthShape(pocketWebGpuPlayer.sampleMouth(), target);
-    else if (mediaPipePlayer) applyTtsMouthShape(mediaPipePlayer.sampleMouth(), target);
+    applyTtsMouthShape(activePocketPlayer().sampleMouth(), target);
   }
 
   // Smooth every channel so button toggles never pop.
@@ -2639,22 +2707,12 @@ function ensureLiveTts(): Promise<boolean> {
   if (liveTtsLoadPromise) return liveTtsLoadPromise;
   let load: Promise<void>;
   try {
-    if (usesClonedPocket() && clonedVoiceAsset) {
-      load = pocketWebGpuPlayer.preload({
-        backend: POCKET_WEBGPU_BACKEND,
-        seed: TTS_SEED,
-        voice: { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label },
-        onProgress: updatePocketWebGpuProgress,
-      });
-    } else {
-      const player = mediaPipePlayer ?? ensureMediaPipePlayer();
-      if (!player) return Promise.resolve(false);
-      load = player.preload({
-        voice: activeTtsVoice,
-        delegate: MEDIAPIPE_DELEGATE,
-        onProgress: updateMediaPipeProgress,
-      });
-    }
+    load = activePocketPlayer().preload({
+      backend: activePocketBackend(),
+      seed: TTS_SEED,
+      voice: activePocketVoice(),
+      onProgress: updatePocketTtsProgress,
+    });
   } catch (error) {
     console.warn('[lab] TTS preload could not start.', error);
     return Promise.resolve(false);
@@ -2873,28 +2931,18 @@ function startLiveVoice(turn: number): LiveVoice {
   statusDirty = true;
   let handle: TtsStreamHandle;
   try {
-    if (usesClonedPocket() && clonedVoiceAsset) {
-      handle = pocketWebGpuPlayer.startSpeechStream({
-        backend: POCKET_WEBGPU_BACKEND,
-        seed: TTS_SEED,
-        voice: { kind: 'safetensors', url: clonedVoiceAsset.url, label: clonedVoiceAsset.label },
-        onProgress: updatePocketWebGpuProgress,
-      });
-    } else {
-      const player = mediaPipePlayer ?? ensureMediaPipePlayer();
-      if (!player) throw new Error('No local TTS player is available.');
-      handle = player.startSpeechStream({
-        voice: activeTtsVoice,
-        delegate: MEDIAPIPE_DELEGATE,
-        onProgress: updateMediaPipeProgress,
-      });
-    }
+    handle = activePocketPlayer().startSpeechStream({
+      backend: activePocketBackend(),
+      seed: TTS_SEED,
+      voice: activePocketVoice(),
+      onProgress: updatePocketTtsProgress,
+    });
   } catch (error) {
     console.warn('[lab] Local TTS stream unavailable; using silent procedural talk.', error);
     talking = true;
     ttsMode = 'off';
     proceduralTalkActive = true;
-    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'local TTS voice failed';
+    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'PocketTTS voice failed';
     ttsProgressText = '';
     statusDirty = true;
     let ended = false;
@@ -2938,7 +2986,7 @@ function startLiveVoice(turn: number): LiveVoice {
     talking = true;
     ttsMode = 'off';
     proceduralTalkActive = true;
-    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'local TTS voice failed';
+    ttsFallbackNotice = usesClonedPocket() ? 'PocketTTS cloned voice failed' : 'PocketTTS voice failed';
     ttsProgressText = '';
     updateToggle(talkBtn, true);
     statusDirty = true;
@@ -3276,14 +3324,18 @@ function bindControls(): void {
       setManualEmotion(manualEmotion === emotion ? null : emotion);
     });
   }
-  pocketWebGpuPlayer.onStart = () => {
-    if (!talking || ttsMode !== 'loading' || !usesClonedPocket()) return;
-    ttsProgressText = '';
-    ttsMode = 'playing';
-    statusDirty = true;
-    if (liveEnabled) renderSttUi();
+  const attachPocketHooks = (player: PocketWebGpuPlayer): void => {
+    player.onStart = () => {
+      if (player !== activePocketPlayer() || !talking || ttsMode !== 'loading') return;
+      ttsProgressText = '';
+      ttsMode = 'playing';
+      statusDirty = true;
+      if (liveEnabled) renderSttUi();
+    };
+    player.onEnd = finishTtsSpeech;
   };
-  pocketWebGpuPlayer.onEnd = finishTtsSpeech;
+  attachPocketHooks(pocketWebGpuPlayer);
+  attachPocketHooks(pocketCpuPlayer);
   talkBtn.addEventListener('click', () => {
     if (liveEnabled) stopLiveStt();
     if (talking) {
@@ -3351,8 +3403,8 @@ async function cleanup(): Promise<void> {
   sttClient = null;
   llmClient?.dispose();
   llmClient = null;
-  disposeMediaPipePlayer();
   pocketWebGpuPlayer.dispose();
+  pocketCpuPlayer.dispose();
   stopCamera();
   if (backgroundRaf) cancelAnimationFrame(backgroundRaf);
   disposeBackgroundTexture();
@@ -3519,11 +3571,12 @@ async function loadAvatar(): Promise<void> {
       readyMs,
       avatar: avatarId,
       manifestSource,
+      shared: manifestSource === 'share',
       avatars: avatarManifest.avatars.map((item) => ({
         id: item.id,
         label: item.label ?? item.id,
         subtitle: item.subtitle,
-        url: resolvePublicUrl(item.url),
+        url: manifestSource === 'share' && item.id === avatarId ? avatar.url : resolvePublicUrl(item.url),
         background: item.background ?? null,
         lighting: item.lighting ?? null,
         transform: item.transform ?? null,
@@ -3644,10 +3697,8 @@ async function loadAvatar(): Promise<void> {
           clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
           fallbackNotice: ttsFallbackNotice,
           mode: ttsMode,
-          backend: usesClonedPocket()
-            ? pocketWebGpuPlayer.getBackend()
-            : mediaPipePlayer?.getBackend() ?? 'none',
-          model: usesClonedPocket() ? 'pocket-clone' : mediaPipePlayer?.getModelLabel() ?? '',
+          backend: activePocketPlayer().getBackend(),
+          model: activeTtsEngine === 'pocket-cpu' ? 'pocket-tts-cpu' : 'pocket-tts-webgpu',
         };
       },
       stopTtsVoice: () => {
@@ -3669,14 +3720,11 @@ async function loadAvatar(): Promise<void> {
         talking,
         progressText: ttsProgressText,
         fallbackNotice: ttsFallbackNotice,
-        mediapipe: mediaPipePlayer?.getDebugState() ?? null,
         pocketWebGpu: pocketWebGpuPlayer.getDebugState(),
+        pocketCpu: pocketCpuPlayer.getDebugState(),
+        pocket: activePocketPlayer().getDebugState(),
       }),
-      getLastTtsAudio: () => {
-        if (usesClonedPocket()) return pocketWebGpuPlayer.getLastAudio();
-        if (mediaPipePlayer) return mediaPipePlayer.getLastAudio();
-        return null;
-      },
+      getLastTtsAudio: () => activePocketPlayer().getLastAudio(),
       isTracking: () => cameraOn && trackFaceEnabled && trackingFace && trackingReady,
       isCopyingEmotion: () => cameraOn && copyEmotionEnabled && trackingFace && emotionReady,
       recenterTracking,
@@ -3772,6 +3820,15 @@ async function loadAvatar(): Promise<void> {
     };
     requestAnimationFrame(frame);
   } catch (error) {
+    if (error instanceof SharedAvatarLinkError) {
+      loader.hidden = true;
+      progressPill.textContent = 'Link unavailable';
+      progressPill.classList.add('lab-pill-error');
+      subtitle.textContent = 'Private avatar unavailable';
+      setStatus('This private avatar link is invalid or has been revoked.', true);
+      setError('This private avatar link is invalid or has been revoked. Ask the owner for a new link.');
+      return;
+    }
     console.error('[lab] Failed to initialize the Gaussian renderer.', error);
     loader.hidden = true;
     progressPill.textContent = 'Renderer failed';
