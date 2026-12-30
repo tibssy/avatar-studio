@@ -1972,6 +1972,41 @@ try {
   await llmWasmContext.close();
   console.log('[lab-smoke] local LLM Live row selector/download indicator/left chat log work with mocked WebGPU and WASM fallback workers.');
 
+  // 1e. Optional llama.cpp (wllama) WebGPU backend query/label wiring. The
+  // real model/WASM load is covered by manual GPU testing, not this offline
+  // smoke test; verify the selector, sizes and initial backend status here.
+  const llamacppPage = await context.newPage();
+  llamacppPage.on('pageerror', (error) => pageErrors.push(`[llamacpp] ${error.message}`));
+  await llamacppPage.goto(
+    `${baseUrl}/gaussian-lab.html?llmBackend=wllama&llmModel=lfm2.5-350m`,
+    { waitUntil: 'domcontentloaded' },
+  );
+  await llamacppPage.waitForFunction(
+    () => /^Ready in /.test(document.querySelector('#lab-progress')?.textContent ?? ''),
+    null,
+    { timeout: 60000 },
+  );
+  const llamacppInfo = await llamacppPage.evaluate(() => ({
+    options: Array.from(document.querySelectorAll('#lab-llm-model option')).map((option) => ({
+      value: option.value,
+      label: option.textContent?.trim() ?? '',
+    })),
+    selected: document.getElementById('lab-llm-model')?.value ?? '',
+    title: document.getElementById('lab-llm-download')?.title ?? '',
+    state: window.__gaussianLab.getLlmState(),
+  }));
+  assert(
+    llamacppInfo.options.map((option) => option.value).join(',') === 'lfm3-1.7b,lfm2.5-1.2b,lfm2.5-350m' &&
+      llamacppInfo.options[0].label.includes('1.05 GB') &&
+      llamacppInfo.options[1].label.includes('697 MB') &&
+      llamacppInfo.options[2].label.includes('219 MB') &&
+      llamacppInfo.selected === 'lfm2.5-350m' &&
+      /llama\.cpp WebGPU/.test(llamacppInfo.title) &&
+      /llama\.cpp WebGPU/.test(llamacppInfo.state.status),
+    `llama.cpp WebGPU backend labels/status mismatch: ${JSON.stringify(llamacppInfo)}`,
+  );
+  await llamacppPage.close();
+
   // 2. Smile button drives the happy ARKit preset and auto-clears.
   await page.click('#lab-smile-btn');
   await page.waitForFunction(

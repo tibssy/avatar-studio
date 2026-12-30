@@ -36,4 +36,11 @@ try {
 mkdirSync(destination, { recursive: true });
 copyFileSync(files.wasm, resolve(destination, 'ort-wasm-simd-threaded.asyncify.wasm'));
 copyFileSync(files.mjs, resolve(destination, 'ort-wasm-simd-threaded.asyncify.mjs'));
-console.log('[assets] Synced ONNX Runtime Web (Transformers.js) WASM runtime to public/llm/');
+
+const wllamaWasm = resolve(root, 'node_modules/@wllama/wllama/esm/wasm/wllama.wasm');
+if (!existsSync(wllamaWasm)) {
+  console.error('[llm-assets] @wllama/wllama is not installed yet.');
+  process.exit(1);
+}
+copyFileSync(wllamaWasm, resolve(destination, 'wllama.wasm'));
+console.log('[assets] Synced ONNX Runtime Web and llama.cpp/wllama WASM runtimes to public/llm/');

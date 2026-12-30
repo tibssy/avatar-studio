@@ -764,11 +764,28 @@ const TINYASR_WASM_BASE = new URL(`${import.meta.env.BASE_URL}tinyasr/`, window.
 const TINYASR_MODEL_BASE = resolvePocketBase(tinyAsrModelBase(), window.location.href);
 const parseLlmBackend = (value: string | null | undefined): LlmBackendRequest => {
   const normalized = (value ?? '').trim().toLowerCase();
+  if (normalized === 'wllama' || normalized === 'llama.cpp' || normalized === 'llamacpp') {
+    return 'llamacpp';
+  }
   return normalized === 'webgpu' || normalized === 'wasm' ? normalized : 'auto';
 };
 const LLM_BACKEND: LlmBackendRequest = parseLlmBackend(
   params.get('llmBackend') ?? (import.meta.env.VITE_LLM_BACKEND as string | undefined),
 );
+const LLM_LLAMACPP = LLM_BACKEND === 'llamacpp';
+const parseOptionalIntParam = (name: string, min = 0): number | undefined => {
+  const raw = params.get(name);
+  if (raw === null || raw.trim() === '') return undefined;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return undefined;
+  return Math.max(min, Math.floor(parsed));
+};
+const LLAMA_GPU_LAYERS = parseOptionalIntParam('llamaGpuLayers', 0);
+const LLAMA_BATCH = parseOptionalIntParam('llamaBatch', 1);
+const LLAMA_UBATCH = parseOptionalIntParam('llamaUbatch', 1);
+const LLAMA_CONTEXT = parseOptionalIntParam('llamaContext', 512);
+const LLAMA_VERBOSE = params.get('llamaVerbose') === '1' || params.get('llamaVerbose') === 'true';
+const LLAMA_WARMUP = params.get('llamaWarmup') !== '0' && params.get('llamaWarmup') !== 'false';
 const LLM_MODEL_RAW = (params.get('llmModel') ?? (import.meta.env.VITE_LLM_MODEL as string | undefined) ?? '').trim();
 const LLM_MODEL_OVERRIDE: LlmModelId | undefined = isLlmModelId(LLM_MODEL_RAW) ? LLM_MODEL_RAW : undefined;
 const LLM_MODEL_HOST = (
@@ -1141,6 +1158,12 @@ interface LiveVoice {
 
 let llmClient: LocalLlmClient | null = null;
 let llmState: LlmState = createEmptyLlmState(LLM_MODEL_OVERRIDE ?? DEFAULT_LLM_MODEL_ID);
+if (LLM_LLAMACPP) {
+  llmState = {
+    ...llmState,
+    status: 'Downloads a GGUF model from Hugging Face and runs on llama.cpp WebGPU.',
+  };
+}
 let liveEnabled = false;
 let livePhase: LivePhase = 'idle';
 let liveTurn = 0;
@@ -3374,7 +3397,7 @@ function populateLlmModels(): void {
   for (const spec of LLM_MODELS) {
     const option = document.createElement('option');
     option.value = spec.id;
-    option.textContent = `${spec.label} · ~${formatLlmDownloadSize(spec, 'webgpu')}`;
+    option.textContent = `${spec.label} · ~${formatLlmDownloadSize(spec, LLM_LLAMACPP ? 'llamacpp' : 'webgpu')}`;
     option.title = `${spec.summary} — ${spec.note}`;
     llmModelSelect.append(option);
   }
@@ -3539,7 +3562,7 @@ function renderLlmUi(): void {
     llmUiFrame = 0;
   }
   if (llmModelSelect.value !== llmState.modelId) llmModelSelect.value = llmState.modelId;
-  const backend = llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
+  const backend = LLM_LLAMACPP ? 'llamacpp' : llmState.hasWebGpu === false ? 'wasm' : 'webgpu';
   for (const option of Array.from(llmModelSelect.options)) {
     const spec = getLlmModel(option.value);
     if (!spec) continue;
@@ -3591,6 +3614,12 @@ function getLlmClient(): LocalLlmClient {
       remoteHost: LLM_MODEL_HOST || undefined,
       modelId: LLM_MODEL_OVERRIDE,
       backend: LLM_BACKEND,
+      llamaGpuLayers: LLAMA_GPU_LAYERS,
+      llamaBatch: LLAMA_BATCH,
+      llamaUbatch: LLAMA_UBATCH,
+      llamaContext: LLAMA_CONTEXT,
+      llamaVerbose: LLAMA_VERBOSE,
+      llamaWarmup: LLAMA_WARMUP,
       systemPrompt: avatar.llmSystemPrompt,
       onUpdate: (state) => {
         const wasGenerating = llmState.generating;
@@ -4000,6 +4029,7 @@ async function loadAvatar(): Promise<void> {
         renderLlmUi();
       },
       sendLlmMessage: (text: unknown) => getLlmClient().generate(String(text ?? '')),
+      cancelLlmGeneration: () => llmClient?.cancelGeneration() ?? Promise.resolve(),
       clearLlmMessages: () => {
         llmClient?.clearMessages();
         renderLlmUi();

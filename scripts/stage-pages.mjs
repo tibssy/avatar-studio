@@ -101,6 +101,7 @@ for (const file of [
   'tinyasr/SOURCE.md',
   'llm/ort-wasm-simd-threaded.asyncify.wasm',
   'llm/ort-wasm-simd-threaded.asyncify.mjs',
+  'llm/wllama.wasm',
 ]) {
   if (!existsSync(join(out, file))) {
     console.error(`[pages] dist/${file} is missing.`);
