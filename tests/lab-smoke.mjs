@@ -1923,6 +1923,9 @@ try {
       llmFallbackLoaded.bubbles[1] === 'Mock lfm2.5-350m: Fallback' &&
       llmFallbackLoaded.systemPrompts.length === 1 &&
       /on-device assistant inside Gaussian Avatar Live/.test(llmFallbackLoaded.systemPrompts[0]) &&
+      /Reply with only the words to speak aloud\. Never include stage directions/.test(
+        llmFallbackLoaded.systemPrompts[0],
+      ) &&
       !/Start every sentence with exactly one tag/.test(llmFallbackLoaded.systemPrompts[0]) &&
       !llmFallbackLoaded.systemPrompts[0].includes('[happy]'),
     `No-WebGPU Live LLM fallback load/reply/system prompt mismatch: ${JSON.stringify(llmFallbackLoaded)}`,
@@ -1966,6 +1969,45 @@ try {
       markdownBubble.linkHref === 'https://example.com' && markdownBubble.listItems === 2 &&
       markdownBubble.scripts === 0 && markdownBubble.text.includes('<script>alert(1)</script>'),
     `Markdown chat rendering mismatch: ${JSON.stringify(markdownBubble)}`,
+  );
+  await llmWasmPage.evaluate(() => {
+    void window.__gaussianLab.sendLlmMessage('Show stage directions');
+  });
+  await llmWasmPage.waitForFunction(
+    () => {
+      const state = window.__gaussianLab?.getLlmState?.();
+      return (
+        state?.generating === false &&
+        state?.messages.some(
+          (message) =>
+            message.role === 'assistant' &&
+            message.content.includes('Fair enough. Let us keep refining together.'),
+        )
+      );
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const llmStageDirections = await llmWasmPage.evaluate(() => {
+    const state = window.__gaussianLab.getLlmState();
+    const last = state.messages.at(-1);
+    const bubbles = Array.from(document.querySelectorAll('#lab-llm-log .lab-llm-msg.is-assistant'));
+    const lastBubble = bubbles.at(-1)?.querySelector('.lab-llm-body')?.textContent ?? '';
+    return {
+      content: last?.role === 'assistant' ? last.content : '',
+      log: document.getElementById('lab-llm-log')?.textContent ?? '',
+      lastBubble,
+      emotions: last?.emotions ?? [],
+    };
+  });
+  assert(
+    !/\(leans slightly|softly, almost a pause\)/.test(llmStageDirections.content) &&
+      !/\(leans slightly|softly, almost a pause\)/.test(llmStageDirections.log) &&
+      !/\(leans slightly|softly, almost a pause\)/.test(llmStageDirections.lastBubble) &&
+      llmStageDirections.content.includes('Hello! We are still in the early stages.') &&
+      llmStageDirections.content.includes('Fair enough. Let us keep refining together.') &&
+      llmStageDirections.emotions.length === 0,
+    `Smallest-model stage directions leaked into chat: ${JSON.stringify(llmStageDirections)}`,
   );
   await llmWasmPage.screenshot({ path: join(artifactsDir, 'lab-llm-live-row-wasm.png') });
   await llmWasmContext.close();

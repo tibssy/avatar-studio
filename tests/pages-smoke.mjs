@@ -491,7 +491,11 @@ try {
             pagesSystemPrompt.includes('Every sentence must have a tag, including later sentences') &&
             pagesSystemPrompt.includes('[happy]') &&
             pagesSystemPrompt.includes('[curious]')
-          : pagesSystemPrompt === 'You are a helpful starlit guide.'),
+          : pagesSystemPrompt.startsWith(
+              'You are a helpful starlit guide.\n\nReply with only the words to speak aloud.',
+            ) &&
+            pagesSystemPrompt.includes('Never include stage directions') &&
+            !pagesSystemPrompt.includes('[happy]')),
       `Pages Live reply / streaming TTS / avatar name / system prompt mismatch: ${JSON.stringify(pagesStt)}`,
     );
     for (const file of ['silero_vad.onnx.gz', 'tinylid.bin.gz', 'en-ru-uk.tzf.gz']) {

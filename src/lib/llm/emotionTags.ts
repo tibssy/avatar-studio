@@ -249,10 +249,128 @@ function splitEmotionSegments(text: string, emotions: LlmEmotionCue[]): LlmEmoti
   return segments;
 }
 
+const MAX_STAGE_DIRECTION_LENGTH = 140;
+const STAGE_DIRECTION_LINE = /^\(([^()\n]{1,140})\)[.!?…]*$/;
+
+/**
+ * Return true for a complete line that is a standalone parenthetical stage
+ * direction, e.g. "(leans slightly, eyes flickering with curiosity)".
+ * Conservative guards keep numeric/URL parentheticals and inline parentheses.
+ */
+export function isParentheticalStageDirection(line: string): boolean {
+  const match = STAGE_DIRECTION_LINE.exec(line.trim());
+  if (!match) return false;
+  const body = match[1].trim();
+  if (!body || body.length > MAX_STAGE_DIRECTION_LENGTH) return false;
+  if (!/\p{L}/u.test(body)) return false;
+  if (/\d/.test(body)) return false;
+  if (/https?:\/\/|www\.|@/i.test(body)) return false;
+  return true;
+}
+
+/**
+ * Incremental line filter for standalone parenthetical stage directions.
+ * Ordinary text is passed through immediately; only a line beginning with
+ * "(" is buffered until it can be accepted or rejected. This keeps streaming
+ * TTS/chat updates live while preventing partial stage directions from leaking.
+ */
+export class LlmStageDirectionFilter {
+  private lineStart = true;
+  private leading = '';
+  private candidate: string | null = null;
+  private candidateClosed = false;
+
+  push(delta: string): string {
+    let out = '';
+    for (const char of delta) {
+      if (this.candidate !== null) {
+        if (char === '\n') {
+          const full = this.leading + this.candidate;
+          if (!isParentheticalStageDirection(full)) out += full + '\n';
+          this.leading = '';
+          this.candidate = null;
+          this.candidateClosed = false;
+          this.lineStart = true;
+          continue;
+        }
+        this.candidate += char;
+        if (this.candidate.length > MAX_STAGE_DIRECTION_LENGTH + 16) {
+          out += this.leading + this.candidate;
+          this.leading = '';
+          this.candidate = null;
+          this.candidateClosed = false;
+          this.lineStart = false;
+          continue;
+        }
+        if (char === ')' && !this.candidateClosed) {
+          this.candidateClosed = true;
+        } else if (this.candidateClosed && char !== ' ' && char !== '\t' && char !== '\r') {
+          // Text follows the closing parenthesis on the same line: this is an
+          // inline parenthetical, not a standalone stage direction.
+          out += this.leading + this.candidate;
+          this.leading = '';
+          this.candidate = null;
+          this.candidateClosed = false;
+          this.lineStart = false;
+        }
+        continue;
+      }
+
+      if (this.lineStart) {
+        if (char === ' ' || char === '\t' || char === '\r') {
+          this.leading += char;
+          continue;
+        }
+        if (char === '(' && this.leading.length <= 8) {
+          this.candidate = char;
+          this.candidateClosed = false;
+          this.lineStart = false;
+          continue;
+        }
+        if (char === '\n') {
+          out += this.leading + '\n';
+          this.leading = '';
+          this.lineStart = true;
+          continue;
+        }
+        out += this.leading + char;
+        this.leading = '';
+        this.lineStart = false;
+        continue;
+      }
+
+      out += char;
+      if (char === '\n') this.lineStart = true;
+    }
+    return out;
+  }
+
+  finish(): string {
+    let out = '';
+    if (this.candidate !== null) {
+      const full = this.leading + this.candidate;
+      if (!isParentheticalStageDirection(full)) out += full;
+    } else if (this.leading) {
+      out += this.leading;
+    }
+    this.leading = '';
+    this.candidate = null;
+    this.candidateClosed = false;
+    this.lineStart = true;
+    return out;
+  }
+}
+
+/** Strip standalone parenthetical stage-direction lines from a complete reply. */
+export function stripStageDirections(source: string): string {
+  const filter = new LlmStageDirectionFilter();
+  return filter.push(String(source ?? '')) + filter.finish();
+}
+
 /** Parse a complete raw LLM reply into clean text, emotion cues and segments. */
 export function parseLlmEmotionReply(source: string): LlmEmotionParseResult {
   const parser = new LlmEmotionStreamParser();
-  parser.push(source);
+  parser.push(stripStageDirections(source));
   parser.finish();
   const rawText = parser.text;
   const leading = rawText.length - rawText.trimStart().length;

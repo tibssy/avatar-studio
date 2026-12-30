@@ -22,8 +22,11 @@ const markdown = await loadTsModule('src/lib/markdown.ts');
 const {
   LLM_EMOTION_TAGS,
   LlmEmotionStreamParser,
+  LlmStageDirectionFilter,
+  isParentheticalStageDirection,
   parseLlmEmotionReply,
   stripLlmEmotionTags,
+  stripStageDirections,
 } = emotionTags;
 const { EMOTION_ARKIT_WEIGHTS, emotionArkitWeights } = emotionExpression;
 
@@ -210,6 +213,51 @@ function streamParse(chunks) {
     assertEqual(streamed.text.trim(), expected.text, `link split at ${i}`);
     assertEqual(streamed.emotions, expected.emotions, `link cues split at ${i}`);
   }
+}
+
+// 8b. Standalone parenthetical stage directions from roleplay models are
+// stripped from streaming and final text, without touching inline or numeric
+// parentheticals.
+{
+  const sample = [
+    'Hello! We are still in the early stages, but I have a few ideas.',
+    '',
+    '(leans slightly, eyes flickering with curiosity)',
+    'Honestly, I think it is just a matter of refining the prototype.',
+    '',
+    '(softly, almost a pause)',
+    'Fair enough. Let us keep refining together.',
+  ].join('\n');
+  const expected =
+    'Hello! We are still in the early stages, but I have a few ideas.\n\n' +
+    'Honestly, I think it is just a matter of refining the prototype.\n\n' +
+    'Fair enough. Let us keep refining together.';
+  assertEqual(stripStageDirections(sample), expected, 'strip standalone stage directions');
+  assertEqual(parseLlmEmotionReply(sample).text, expected, 'parse strips standalone stage directions');
+  assertEqual(stripLlmEmotionTags(sample), expected, 'stripLlmEmotionTags strips stage directions');
+  assert(isParentheticalStageDirection('  (leans slightly, eyes flickering with curiosity)  '), 'stage line detection');
+  assert(!isParentheticalStageDirection('(2 eggs, 1 cup flour)'), 'numeric parenthetical preserved');
+  assert(!isParentheticalStageDirection('(softly) Hello'), 'inline parenthetical not a stage line');
+  assertEqual(
+    parseLlmEmotionReply('(2 eggs, 1 cup flour)\nMix well.').text,
+    '(2 eggs, 1 cup flour)\nMix well.',
+    'numeric parenthetical line preserved',
+  );
+  assertEqual(
+    parseLlmEmotionReply('He paused (softly) and smiled.').text,
+    'He paused (softly) and smiled.',
+    'inline parenthetical preserved',
+  );
+  const filter = new LlmStageDirectionFilter();
+  let streamed = '';
+  for (const chunk of [...sample]) streamed += filter.push(chunk);
+  streamed += filter.finish();
+  assertEqual(streamed, expected, 'streaming stage-direction filter');
+  const inlineFilter = new LlmStageDirectionFilter();
+  let inlineOut = '';
+  for (const chunk of ['(softly) Hello ', 'there!\n(Leans in.)\nNext.']) inlineOut += inlineFilter.push(chunk);
+  inlineOut += inlineFilter.finish();
+  assertEqual(inlineOut, '(softly) Hello there!\nNext.', 'streaming inline/stage mix');
 }
 
 // 9. Every speech emotion maps to bounded ARKit blendshape weights, with

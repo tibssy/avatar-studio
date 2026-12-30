@@ -5,7 +5,9 @@
  */
 import {
   LlmEmotionStreamParser,
+  LlmStageDirectionFilter,
   parseLlmEmotionReply,
+  stripStageDirections,
   type LlmEmotionCue,
 } from './emotionTags';
 import {
@@ -62,6 +64,7 @@ interface GenerateWaiter {
   spec: LlmModelSpec;
   onDelta?: (delta: string, fullText: string, emotions: LlmEmotionCue[]) => void;
   parser: LlmEmotionStreamParser;
+  stageFilter: LlmStageDirectionFilter;
   rawText: string;
   cancelled?: boolean;
   cancelSettled?: () => void;
@@ -532,19 +535,8 @@ export class LocalLlmClient {
       if (!waiter || waiter.id !== Number(message.id ?? 0)) return;
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
-        const delta = String(message.text ?? '');
-        waiter.rawText += delta;
-        const update = waiter.parser.push(delta);
-        if (update.emotions.length) {
-          last.emotions = [...(last.emotions ?? []), ...update.emotions];
-        }
-        if (update.text) {
-          last.content += update.text;
-          this.emit();
-          waiter.onDelta?.(update.text, last.content, last.emotions ?? []);
-        } else if (update.emotions.length) {
-          this.emit();
-        }
+        const filtered = waiter.stageFilter.push(String(message.text ?? ''));
+        if (filtered) this.appendAssistantText(waiter, last, filtered);
       }
       return;
     }
@@ -554,6 +546,8 @@ export class LocalLlmClient {
       this.generateWaiter = null;
       const last = this.messages[this.messages.length - 1];
       if (last?.role === 'assistant') {
+        const stageTail = waiter.stageFilter.finish();
+        if (stageTail) this.appendAssistantText(waiter, last, stageTail);
         const tail = waiter.parser.finish();
         if (tail.emotions.length) {
           last.emotions = [...(last.emotions ?? []), ...tail.emotions];
@@ -563,7 +557,7 @@ export class LocalLlmClient {
           this.emit();
           waiter.onDelta?.(tail.text, last.content, last.emotions ?? []);
         }
-        const rawFinal = String(message.text ?? '').trim();
+        const rawFinal = stripStageDirections(String(message.text ?? '')).trim();
         const rawForHistory = rawFinal || waiter.rawText.trim();
         const parsed = rawForHistory
           ? parseLlmEmotionReply(rawForHistory)
@@ -608,6 +602,26 @@ export class LocalLlmClient {
         return;
       }
       this.handleInitFailure(detail);
+    }
+  }
+
+  private appendAssistantText(
+    waiter: GenerateWaiter,
+    last: ConversationMessage,
+    text: string,
+  ): void {
+    if (!text) return;
+    waiter.rawText += text;
+    const update = waiter.parser.push(text);
+    if (update.emotions.length) {
+      last.emotions = [...(last.emotions ?? []), ...update.emotions];
+    }
+    if (update.text) {
+      last.content += update.text;
+      this.emit();
+      waiter.onDelta?.(update.text, last.content, last.emotions ?? []);
+    } else if (update.emotions.length) {
+      this.emit();
     }
   }
 
@@ -740,6 +754,7 @@ export class LocalLlmClient {
         spec,
         onDelta: options.onDelta,
         parser: new LlmEmotionStreamParser(),
+        stageFilter: new LlmStageDirectionFilter(),
         rawText: '',
       };
       if (this.backend === 'llamacpp') {
@@ -792,6 +807,11 @@ export class LocalLlmClient {
         if (chunk.usage?.completion_tokens) tokens = chunk.usage.completion_tokens;
       }
       if (this.generateWaiter !== waiter) return;
+      const stageTail = waiter.stageFilter.finish();
+      if (stageTail) {
+        const last = this.messages[this.messages.length - 1];
+        if (last?.role === 'assistant') this.appendAssistantText(waiter, last, stageTail);
+      }
       this.handleWorkerMessage({
         type: 'result',
         id,
@@ -802,6 +822,11 @@ export class LocalLlmClient {
     } catch (error) {
       if (this.generateWaiter !== waiter) return;
       if (waiter.cancelled || (error instanceof Error && error.name === 'AbortError')) {
+        const stageTail = waiter.stageFilter.finish();
+        if (stageTail) {
+          const last = this.messages[this.messages.length - 1];
+          if (last?.role === 'assistant') this.appendAssistantText(waiter, last, stageTail);
+        }
         this.handleWorkerMessage({
           type: 'result',
           id,

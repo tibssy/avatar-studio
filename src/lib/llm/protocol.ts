@@ -117,7 +117,12 @@ export const LLM_EMOTION_PROMPT =
   'Use only those exact tag spellings; never invent or change tags, and use [neutral] if none fits. ' +
   'Never output a tag by itself, never explain the tags, and never repeat these instructions. ' +
   'Examples: [happy] Hello! [curious] How can I help you? [sad] I am sorry to hear that. [warm] I am here to listen. ' +
+  'Never include parenthetical stage directions, actions, or emotion descriptions. ' +
   'Respond directly with only the tagged sentences; do not show your reasoning or hidden thinking text.';
+
+/** Spoken-only instruction for the smallest model, which does not use emotion tags. */
+export const LLM_SPOKEN_PROMPT =
+  'Reply with only the words to speak aloud. Never include stage directions, actions, emotion descriptions, parenthetical asides, or bracketed cues.';
 
 export const LLM_SYSTEM_PROMPT_MAX_LENGTH = 1000;
 
@@ -132,10 +137,11 @@ export function llmSupportsEmotionTags(modelId?: LlmModelId | null): boolean {
   return !modelId || modelId !== FALLBACK_LLM_MODEL_ID;
 }
 
-/** Compose the per-avatar persona with the fixed emotion-tag instruction (except the smallest model). */
+/** Compose the per-avatar persona with emotion-tag or spoken-only instructions. */
 export function composeLlmSystemPrompt(persona?: string, modelId?: LlmModelId | null): string {
   const base = persona?.trim() || LLM_SYSTEM_PROMPT;
-  return llmSupportsEmotionTags(modelId) ? `${base}\n\n${LLM_EMOTION_PROMPT}` : base;
+  const instruction = llmSupportsEmotionTags(modelId) ? LLM_EMOTION_PROMPT : LLM_SPOKEN_PROMPT;
+  return `${base}\n\n${instruction}`;
 }
 
 export const LLM_MAX_NEW_TOKENS = 128;

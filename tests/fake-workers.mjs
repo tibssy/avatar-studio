@@ -144,6 +144,24 @@ export function installFakeLabWorkers(options = {}) {
         }, liveReplyDelay);
         return;
       }
+      if (/stage directions/i.test(lastUser)) {
+        run.finalText = [
+          'Hello! We are still in the early stages.',
+          '',
+          '(leans slightly, eyes flickering with curiosity)',
+          'Honestly, I think it is just a matter of refining the prototype.',
+          '',
+          '(softly, almost a pause)',
+          'Fair enough. Let us keep refining together.',
+        ].join('\n');
+        emitDelta('Hello! We are still in the early stages.\n\n(leans sli');
+        schedule(() => emitDelta('ghtly, eyes flickering with curiosity)\nHonestly, I think '), 15);
+        schedule(() => {
+          emitDelta('it is just a matter of refining the prototype.\n\n(softly, almost a pause)\nFair enough.');
+          run.finish();
+        }, 30);
+        return;
+      }
       if (/markdown/i.test(lastUser)) {
         run.finalText = [
           '## Formatting',

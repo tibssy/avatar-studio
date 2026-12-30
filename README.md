@@ -164,11 +164,14 @@ hands-free on-device conversation:
   the model to start every sentence (including later sentences) with one tag from `[neutral]`,
   `[happy]`, `[sad]`, `[angry]`, `[surprised]`, `[curious]`, `[warm]`, followed by a complete
   sentence (with examples, exact-tag rules and a `[neutral]` fallback). **LFM2.5-350M** receives
-  only the per-avatar/default prompt because local checks showed it often emitted tags alone or
-  plain untagged sentences. The streaming parser (`src/lib/llm/emotionTags.ts`) strips valid and
-  invented tag-like tokens before chat/TTS, buffers partial `[tag]` tokens across deltas, handles
-  case/whitespace variants, preserves Markdown links, and exposes per-message parsed cues in LLM
-  state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
+  only a short spoken-only instruction (no emotion tags; forbid stage directions/actions) because
+  local checks showed it often emitted tags alone or plain untagged sentences. It also has its
+  standalone parenthetical stage-direction lines (for example `(softly, almost a pause)`) stripped
+  from streaming/final chat and TTS output; inline or numeric parentheticals are preserved. The
+  streaming parser (`src/lib/llm/emotionTags.ts`) strips valid and invented tag-like tokens before
+  chat/TTS, buffers partial `[tag]` tokens and candidate stage-direction lines across deltas,
+  handles case/whitespace variants, preserves Markdown links, and exposes per-message parsed cues
+  in LLM state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
   blendshape presets; streaming TTS queue items carry each sentence's emotion and the players
   sample the active segment against the Web Audio output timeline (`currentTime - outputLatency`),
   so the avatar expression switches when that sentence's audio actually starts (PocketTTS
