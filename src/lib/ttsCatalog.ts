@@ -1,6 +1,6 @@
-import { normalizeVoiceFx, type VoiceFxId } from './voiceFx';
+import { normalizeVoiceFx, normalizeVoiceFxParams, type VoiceFxId, type VoiceFxParams } from './voiceFx';
 
-export type { VoiceFxId } from './voiceFx';
+export type { VoiceFxId, VoiceFxParams } from './voiceFx';
 
 /**
  * Shared TTS catalog for Avatar Live and Avatar Studio.
@@ -22,6 +22,8 @@ export interface AvatarTtsConfig {
   text?: string;
   /** Optional Web Audio character effect applied to PocketTTS playback. */
   voiceFx?: VoiceFxId;
+  /** Slider parameters used when voiceFx is custom. */
+  voiceFxParams?: VoiceFxParams;
 }
 
 export const MAX_TALK_TEXT_LENGTH = 500;
@@ -121,11 +123,16 @@ export function normalizeAvatarTts(value: unknown): AvatarTtsConfig | undefined 
   const voice = typeof raw.voice === 'string' ? raw.voice.trim() : '';
   const text = normalizeTalkText(raw.text);
   const voiceFx = normalizeVoiceFx(raw.voiceFx);
+  const voiceFxParams =
+    voiceFx === 'custom' && raw.voiceFxParams && typeof raw.voiceFxParams === 'object'
+      ? normalizeVoiceFxParams(raw.voiceFxParams)
+      : undefined;
   return {
     engine,
     voice: engine === 'off' ? '' : normalizeBuiltinVoice(engine, voice),
     ...(text ? { text } : {}),
     ...(voiceFx !== 'none' ? { voiceFx } : {}),
+    ...(voiceFxParams ? { voiceFxParams } : {}),
   };
 }
 

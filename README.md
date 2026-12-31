@@ -283,9 +283,10 @@ The runtime needs `{ default, avatars: [{ id, label, url, subtitle, background?,
 where `background` is `{ "mode": "studio" }`, `{ "mode": "gradient", "from": "#...", "to": "#..." }`
 or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius": 16, "blur": 10, "margin": 0 } }`,
 `lighting` is `{ color, intensity, brightness, x, y, z }`, optional `transform` is
-`{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll }, voiceFx? }` (positions in scene
-metres, orientation in degrees, applied around the head centre; `voiceFx` is `none`, `glados` or
-`robot`), and optional `tts` is
+`{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll }, voiceFx?, voiceFxParams? }`
+(positions in scene metres, orientation in degrees, applied around the head centre; `voiceFx` is
+`none`, `glados`, `robot`, `elf` or `custom`, with slider parameters in `voiceFxParams` when custom),
+and optional `tts` is
 `{ engine: "pocket" | "pocket-cpu" | "off", voice: "alba" }` (the 8 built-in voices are
 `alba`, `azelma`, `cosette`, `eponine`, `fantine`, `javert`, `jean`, `marius`; Pocket cloned voices
 use `voice: "clone:<pocket-voice-id>"`). `pocketVoices` lists uploaded cloned voices
@@ -362,13 +363,16 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   uploads go directly to the private `avatar-private` bucket with a generated share token;
 - in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M (WebGPU)`,
   `PocketTTS-100M (CPU)` or `Off`), **Voice** (one of the 8 built-in voices or cloned) and
-  optional **Voice effect** (`None`, `GLaDOS-inspired` or `Robot`), optionally set the **Talk text**
-  phrase spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
-  **Test voice** to synthesize the current phrase on the embedded live preview before saving
-  `tts_engine`/`tts_voice` with the scene presets (`talkText`, `voiceFx` and `llmSystemPrompt` are
-  stored in `transform`); the voice effects are native Web Audio processing (ring modulation,
-  feedback comb, soft saturation/bit-crush, EQ, compression and a short synthetic room tail) applied
-  to PocketTTS playback with no external service; the
+  optional **Voice effect** (`None`, `GLaDOS-inspired`, `Robot`, `Elf` or `Custom`), optionally set
+  the **Talk text** phrase spoken when Talk is pressed (max 500 chars; leave blank for the neutral
+  default greeting), then use **Test voice** to synthesize the current phrase on the embedded live
+  preview before saving `tts_engine`/`tts_voice` with the scene presets (`talkText`, `voiceFx`,
+  `voiceFxParams` and `llmSystemPrompt` are stored in `transform`); the voice effects are native Web
+  Audio processing (ring modulation, feedback comb, soft saturation/bit-crush, EQ, compression and a
+  short synthetic room tail) applied to PocketTTS playback with no external service; the Custom
+  preset exposes sliders for ring mix/rate, comb mix/feedback/delay/motion, saturation, bit crush,
+  presence boost, room mix and low/high cut, with **Copy preset to Custom** to start from an
+  existing preset; the
   **Live assistant behavior** panel also has a per-avatar **System message** textarea (max 1000
   chars, stored in `transform.llmSystemPrompt`; blank uses the default prompt) that defines how the
   avatar acts during Live voice conversations;

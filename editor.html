@@ -100,11 +100,13 @@
                 <span>Voice effect</span>
                 <select id="sc-tts-voice-fx" aria-label="Voice effect"></select>
               </label>
-              <p class="ed-help">Robot and GLaDOS-inspired add a synthetic, metallic character to PocketTTS playback. Test voice previews the unsaved engine, voice and effect.</p>
+              <p class="ed-help">Robot, GLaDOS-inspired and Elf add synthetic/ethereal character to PocketTTS playback. Custom exposes manual sliders; Test voice previews the unsaved engine, voice and effect.</p>
               <div class="ed-voice-actions">
                 <button id="sc-tts-test" class="ed-btn ed-btn-small" type="button" disabled>Test voice</button>
                 <button id="sc-tts-refresh-voices" class="ed-btn ed-btn-small" type="button">Refresh cloned voices</button>
+                <button id="sc-tts-fx-copy" class="ed-btn ed-btn-small" type="button" hidden>Copy preset to Custom</button>
               </div>
+              <div id="sc-tts-fx-controls" class="ed-fx-grid" hidden></div>
               <label class="ed-voice-field ed-talk-text-field">
                 <span>Talk text</span>
                 <input id="sc-talk-text" type="text" maxlength="500" placeholder="Hello! It's good to see you. How can I help you today?" />

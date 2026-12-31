@@ -5,10 +5,124 @@
  * Audio nodes: parallel ring modulation and a short modulated feedback comb
  * feed a soft-saturating waveshaper, band-shaping filters, compressor and a
  * short synthetic room tail. No audio samples leave the browser or need to be
- * downloaded.
+ * downloaded. The Custom effect exposes the same parameters as editable
+ * sliders in Avatar Studio.
  */
 
-export type VoiceFxId = 'none' | 'glados' | 'robot';
+export type VoiceFxId = 'none' | 'glados' | 'robot' | 'elf' | 'custom';
+export type VoiceFxPresetId = Exclude<VoiceFxId, 'none' | 'custom'>;
+
+export interface VoiceFxParams {
+  highpassHz: number;
+  lowpassHz: number;
+  presenceHz: number;
+  presenceDb: number;
+  ringHz: number;
+  ringMix: number;
+  combMs: number;
+  combMix: number;
+  combFeedback: number;
+  lfoHz: number;
+  lfoDepthMs: number;
+  drive: number;
+  /** 0 = no bit-crushing; higher values quantize more coarsely. */
+  crush: number;
+  dryMix: number;
+  reverbMix: number;
+}
+
+export const VOICE_FX_PARAM_LIMITS: Record<
+  keyof VoiceFxParams,
+  { min: number; max: number; step: number }
+> = {
+  highpassHz: { min: 60, max: 500, step: 5 },
+  lowpassHz: { min: 2500, max: 12000, step: 100 },
+  presenceHz: { min: 1000, max: 5000, step: 100 },
+  presenceDb: { min: 0, max: 8, step: 0.1 },
+  ringHz: { min: 15, max: 120, step: 1 },
+  ringMix: { min: 0, max: 0.7, step: 0.01 },
+  combMs: { min: 0.5, max: 8, step: 0.1 },
+  combMix: { min: 0, max: 0.7, step: 0.01 },
+  combFeedback: { min: 0, max: 0.7, step: 0.01 },
+  lfoHz: { min: 0.05, max: 4, step: 0.01 },
+  lfoDepthMs: { min: 0, max: 1.5, step: 0.01 },
+  drive: { min: 1, max: 4, step: 0.05 },
+  crush: { min: 0, max: 1, step: 0.01 },
+  dryMix: { min: 0, max: 1, step: 0.01 },
+  reverbMix: { min: 0, max: 0.35, step: 0.01 },
+};
+
+export const VOICE_FX_PRESETS: Record<VoiceFxPresetId, Readonly<VoiceFxParams>> = {
+  glados: {
+    highpassHz: 150,
+    lowpassHz: 7200,
+    presenceHz: 2800,
+    presenceDb: 3.8,
+    ringHz: 52,
+    ringMix: 0.29,
+    combMs: 1.9,
+    combMix: 0.38,
+    combFeedback: 0.4,
+    lfoHz: 0.38,
+    lfoDepthMs: 0.22,
+    drive: 1.55,
+    crush: 0,
+    dryMix: 0.74,
+    reverbMix: 0.07,
+  },
+  robot: {
+    highpassHz: 200,
+    lowpassHz: 5200,
+    presenceHz: 2000,
+    presenceDb: 4.8,
+    ringHz: 64,
+    ringMix: 0.4,
+    combMs: 2.6,
+    combMix: 0.4,
+    combFeedback: 0.46,
+    lfoHz: 0.5,
+    lfoDepthMs: 0.34,
+    drive: 2.2,
+    crush: 0.72,
+    dryMix: 0.63,
+    reverbMix: 0.03,
+  },
+  elf: {
+    highpassHz: 110,
+    lowpassHz: 9500,
+    presenceHz: 3400,
+    presenceDb: 4.2,
+    ringHz: 29,
+    ringMix: 0.12,
+    combMs: 5.2,
+    combMix: 0.34,
+    combFeedback: 0.28,
+    lfoHz: 0.72,
+    lfoDepthMs: 0.6,
+    drive: 1.15,
+    crush: 0,
+    dryMix: 0.84,
+    reverbMix: 0.16,
+  },
+};
+
+export const DEFAULT_CUSTOM_VOICE_FX: Readonly<VoiceFxParams> = {
+  highpassHz: 140,
+  lowpassHz: 7000,
+  presenceHz: 2600,
+  presenceDb: 3,
+  ringHz: 48,
+  ringMix: 0.25,
+  combMs: 2.4,
+  combMix: 0.3,
+  combFeedback: 0.32,
+  lfoHz: 0.4,
+  lfoDepthMs: 0.22,
+  drive: 1.5,
+  crush: 0,
+  dryMix: 0.78,
+  reverbMix: 0.06,
+};
 
 export interface VoiceFxOption {
   id: VoiceFxId;
@@ -28,6 +142,16 @@ export const VOICE_FX_OPTIONS: readonly VoiceFxOption[] = [
     label: 'Robot (metallic synth)',
     description: 'More pronounced ring modulation, comb resonance and light bit-crushing.',
   },
+  {
+    id: 'elf',
+    label: 'Elf (ethereal shimmer)',
+    description: 'Bright, airy, shimmering voice with a gentle flanger-comb and room tail.',
+  },
+  {
+    id: 'custom',
+    label: 'Custom (manual sliders)',
+    description: 'Build your own effect with the sliders below.',
+  },
 ] as const;
 
 export const DEFAULT_VOICE_FX: VoiceFxId = 'none';
@@ -45,6 +169,13 @@ const VOICE_FX_ALIASES: Record<string, VoiceFxId> = {
   robot: 'robot',
   robotic: 'robot',
   machine: 'robot',
+  elf: 'elf',
+  elven: 'elf',
+  ethereal: 'elf',
+  shimmer: 'elf',
+  custom: 'custom',
+  manual: 'custom',
+  advanced: 'custom',
 };
 
 export function parseVoiceFx(value: unknown): VoiceFxId | null {
@@ -58,77 +189,53 @@ export function normalizeVoiceFx(value: unknown): VoiceFxId {
   return parseVoiceFx(value) ?? DEFAULT_VOICE_FX;
 }
 
-interface VoiceFxPreset {
-  highpassHz: number;
-  lowpassHz: number;
-  presenceHz: number;
-  presenceDb: number;
-  ringHz: number;
-  ringMix: number;
-  combMs: number;
-  combMix: number;
-  combFeedback: number;
-  lfoHz: number;
-  lfoDepthMs: number;
-  drive: number;
-  crushSteps: number;
-  dryMix: number;
-  reverbMix: number;
+function clampNumber(value: unknown, fallback: number, min: number, max: number): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Math.min(max, Math.max(min, parsed)) : fallback;
 }
 
-const PRESETS: Record<Exclude<VoiceFxId, 'none'>, VoiceFxPreset> = {
-  glados: {
-    highpassHz: 150,
-    lowpassHz: 7200,
-    presenceHz: 2800,
-    presenceDb: 3.8,
-    ringHz: 52,
-    ringMix: 0.29,
-    combMs: 1.9,
-    combMix: 0.38,
-    combFeedback: 0.4,
-    lfoHz: 0.38,
-    lfoDepthMs: 0.22,
-    drive: 1.55,
-    crushSteps: 0,
-    dryMix: 0.74,
-    reverbMix: 0.07,
-  },
-  robot: {
-    highpassHz: 200,
-    lowpassHz: 5200,
-    presenceHz: 2000,
-    presenceDb: 4.8,
-    ringHz: 64,
-    ringMix: 0.4,
-    combMs: 2.6,
-    combMix: 0.4,
-    combFeedback: 0.46,
-    lfoHz: 0.5,
-    lfoDepthMs: 0.34,
-    drive: 2.2,
-    crushSteps: 72,
-    dryMix: 0.63,
-    reverbMix: 0.03,
-  },
-};
+export function normalizeVoiceFxParams(
+  value: unknown,
+  base: Partial<VoiceFxParams> = DEFAULT_CUSTOM_VOICE_FX,
+): VoiceFxParams {
+  const raw = value && typeof value === 'object' ? (value as Record<string, unknown>) : {};
+  const out = {} as VoiceFxParams;
+  for (const key of Object.keys(VOICE_FX_PARAM_LIMITS) as Array<keyof VoiceFxParams>) {
+    const limits = VOICE_FX_PARAM_LIMITS[key];
+    const fallback = Number.isFinite(base[key]) ? Number(base[key]) : DEFAULT_CUSTOM_VOICE_FX[key];
+    out[key] = clampNumber(raw[key], fallback, limits.min, limits.max);
+  }
+  return out;
+}
+
+export function resolveVoiceFxParams(
+  effect: VoiceFxId,
+  customParams?: unknown,
+): VoiceFxParams | null {
+  const normalized = normalizeVoiceFx(effect);
+  if (normalized === 'none') return null;
+  if (normalized === 'custom') return normalizeVoiceFxParams(customParams);
+  return { ...VOICE_FX_PRESETS[normalized] };
+}
 
 export interface VoiceFxChain {
   effect: Exclude<VoiceFxId, 'none'>;
+  params: VoiceFxParams;
   input: GainNode;
   output: GainNode;
   nodeCount: number;
   disconnect(): void;
 }
 
-function makeShaperCurve(drive: number, crushSteps: number): Float32Array<ArrayBuffer> {
+function makeShaperCurve(drive: number, crush: number): Float32Array<ArrayBuffer> {
   const size = 2048;
   const curve = new Float32Array(new ArrayBuffer(size * 4));
   const norm = Math.tanh(drive) || 1;
+  const steps = crush > 0 ? Math.max(8, Math.round(256 - clampNumber(crush, 0, 0, 1) * 224)) : 0;
   for (let i = 0; i < size; i += 1) {
     const x = (i / (size - 1)) * 2 - 1;
     let y = Math.tanh(x * drive) / norm;
-    if (crushSteps > 0) y = Math.round(y * crushSteps) / crushSteps;
+    if (steps > 0) y = Math.round(y * steps) / steps;
     curve[i] = y;
   }
   return curve;
@@ -152,10 +259,11 @@ function createImpulseResponse(context: BaseAudioContext, seconds: number): Audi
 export function createVoiceFxChain(
   context: BaseAudioContext,
   effect: VoiceFxId,
+  customParams?: unknown,
 ): VoiceFxChain | null {
   const normalized = normalizeVoiceFx(effect);
-  if (normalized === 'none') return null;
-  const preset = PRESETS[normalized];
+  const preset = resolveVoiceFxParams(normalized, customParams);
+  if (normalized === 'none' || !preset) return null;
   const nodes: AudioNode[] = [];
   const oscillators: OscillatorNode[] = [];
   const track = <T extends AudioNode>(node: T): T => {
@@ -216,7 +324,7 @@ export function createVoiceFxChain(
   oscillators.push(lfo);
 
   const shaper = track(context.createWaveShaper());
-  shaper.curve = makeShaperCurve(preset.drive, preset.crushSteps);
+  shaper.curve = makeShaperCurve(preset.drive, preset.crush);
   shaper.oversample = '2x';
   mix.connect(shaper);
 
@@ -258,6 +366,7 @@ export function createVoiceFxChain(
 
   return {
     effect: normalized,
+    params: preset,
     input,
     output,
     nodeCount: nodes.length,

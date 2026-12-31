@@ -21,8 +21,11 @@ import type { LlmEmotionTag } from './llm/emotionTags';
 import {
   createVoiceFxChain,
   normalizeVoiceFx,
+  normalizeVoiceFxParams,
+  resolveVoiceFxParams,
   type VoiceFxChain,
   type VoiceFxId,
+  type VoiceFxParams,
 } from './voiceFx';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';
@@ -158,6 +161,7 @@ export class PocketWebGpuPlayer {
   private streamResolve: (() => void) | null = null;
   private streamReject: ((error: Error) => void) | null = null;
   private voiceFxId: VoiceFxId = 'none';
+  private voiceFxParams: VoiceFxParams | null = null;
   private voiceFxChain: VoiceFxChain | null = null;
   private voiceFxChunks = 0;
 
@@ -184,10 +188,14 @@ export class PocketWebGpuPlayer {
     return this.variant === 'cpu' ? 'PocketTTS-100M CPU' : 'PocketTTS-100M';
   }
 
-  setVoiceFx(effect: VoiceFxId | string): VoiceFxId {
+  setVoiceFx(effect: VoiceFxId | string, params?: unknown): VoiceFxId {
     const normalized = normalizeVoiceFx(effect);
-    if (normalized !== this.voiceFxId) {
+    const nextParams = normalized === 'custom' ? normalizeVoiceFxParams(params) : null;
+    const paramsChanged =
+      JSON.stringify(nextParams) !== JSON.stringify(this.voiceFxParams);
+    if (normalized !== this.voiceFxId || paramsChanged) {
       this.voiceFxId = normalized;
+      this.voiceFxParams = nextParams;
       this.voiceFxChunks = 0;
       if (!this.active && this.sources.length === 0) this.disposeVoiceFx();
     }
@@ -206,13 +214,19 @@ export class PocketWebGpuPlayer {
 
   private ensureVoiceFx(context: AudioContext): VoiceFxChain | null {
     if (this.voiceFxId === 'none') return null;
-    if (this.voiceFxChain && this.voiceFxChain.effect !== this.voiceFxId) {
+    const desired = resolveVoiceFxParams(this.voiceFxId, this.voiceFxParams ?? undefined);
+    if (!desired) return null;
+    if (
+      this.voiceFxChain &&
+      (this.voiceFxChain.effect !== this.voiceFxId ||
+        JSON.stringify(this.voiceFxChain.params) !== JSON.stringify(desired))
+    ) {
       // Keep an in-flight chain alive until its scheduled sources finish.
       if (this.active || this.sources.length > 0) return this.voiceFxChain;
       this.disposeVoiceFx();
     }
     if (!this.voiceFxChain) {
-      this.voiceFxChain = createVoiceFxChain(context, this.voiceFxId);
+      this.voiceFxChain = createVoiceFxChain(context, this.voiceFxId, this.voiceFxParams ?? undefined);
     }
     return this.voiceFxChain;
   }
@@ -746,6 +760,7 @@ export class PocketWebGpuPlayer {
       modelLabel: this.getModelLabel(),
       voice: this.voice,
       voiceFx: this.voiceFxId,
+      voiceFxParams: this.voiceFxParams ? { ...this.voiceFxParams } : null,
       voiceFxActive: this.voiceFxChain?.effect ?? 'none',
       voiceFxNodes: this.voiceFxChain?.nodeCount ?? 0,
       voiceFxChunks: this.voiceFxChunks,

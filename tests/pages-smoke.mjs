@@ -1657,7 +1657,7 @@ try {
       builtInVoices.every((voice) => sceneTtsState.options.includes(voice)) &&
       sceneTtsState.options.includes('clone:cloned-test') &&
       sceneTtsState.voiceFx === 'none' &&
-      sceneTtsState.voiceFxOptions.join(',') === 'none,glados,robot' &&
+      sceneTtsState.voiceFxOptions.join(',') === 'none,glados,robot,elf,custom' &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
     `Editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
@@ -1719,12 +1719,51 @@ try {
   );
   await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
   await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
-  await scenePage.selectOption('#sc-tts-voice-fx', 'glados');
+  await scenePage.selectOption('#sc-tts-voice-fx', 'elf');
   await scenePage.waitForFunction(
     () => {
       const state = window.__sceneEditor?.getState();
       const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
-      return state?.ttsVoiceFx === 'glados' && frameLab?.getTtsState?.().voiceFx === 'glados';
+      return state?.ttsVoiceFx === 'elf' && frameLab?.getTtsState?.().voiceFx === 'elf';
+    },
+    null,
+    { timeout: 10000 },
+  );
+  await scenePage.click('#sc-tts-fx-copy');
+  await scenePage.waitForFunction(
+    () => {
+      const state = window.__sceneEditor?.getState();
+      const controls = document.getElementById('sc-tts-fx-controls');
+      return state?.ttsVoiceFx === 'custom' && controls && controls.hidden === false;
+    },
+    null,
+    { timeout: 10000 },
+  );
+  const copiedParams = await scenePage.evaluate(() => {
+    const state = window.__sceneEditor?.getState();
+    const slider = document.querySelector('input[data-fx-key="ringMix"]');
+    return { params: state?.ttsVoiceFxParams, slider: slider?.value ?? '' };
+  });
+  assert(
+    copiedParams.params?.ringMix === 0.12 && copiedParams.slider === '0.12',
+    `Copy preset to Custom did not initialize sliders: ${JSON.stringify(copiedParams)}`,
+  );
+  await scenePage.evaluate(() => {
+    const slider = document.querySelector('input[data-fx-key="ringMix"]');
+    slider.value = '0.48';
+    slider.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await scenePage.waitForFunction(
+    () => {
+      const state = window.__sceneEditor?.getState();
+      const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
+      const tts = frameLab?.getTtsState?.();
+      return (
+        state?.ttsVoiceFx === 'custom' &&
+        Math.abs((state?.ttsVoiceFxParams?.ringMix ?? 0) - 0.48) < 0.001 &&
+        tts?.voiceFx === 'custom' &&
+        Math.abs((tts?.voiceFxParams?.ringMix ?? 0) - 0.48) < 0.001
+      );
     },
     null,
     { timeout: 10000 },
@@ -1906,7 +1945,8 @@ try {
       Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01 &&
       scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!' &&
       scenePatch.body.transform?.llmSystemPrompt === 'Act like a cheerful pirate captain.' &&
-      scenePatch.body.transform?.voiceFx === 'glados',
+      scenePatch.body.transform?.voiceFx === 'custom' &&
+      Math.abs((scenePatch.body.transform?.voiceFxParams?.ringMix ?? 0) - 0.48) < 0.001,
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

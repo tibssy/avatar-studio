@@ -56,7 +56,7 @@ import {
   type PocketVoiceAsset,
   type TtsEngineId,
 } from './lib/ttsCatalog';
-import { parseVoiceFx, type VoiceFxId } from './lib/voiceFx';
+import { normalizeVoiceFxParams, parseVoiceFx, type VoiceFxId, type VoiceFxParams } from './lib/voiceFx';
 import {
   drawStudioBackdrop,
   normalizeGhostEdges,
@@ -139,6 +139,7 @@ interface AvatarManifestEntry {
   talkText?: string;
   llmSystemPrompt?: string;
   voiceFx?: VoiceFxId;
+  voiceFxParams?: VoiceFxParams;
   tts?: AvatarTtsConfig;
   likes?: number;
   visitors?: number;
@@ -243,6 +244,11 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     normalizeLlmSystemPrompt(rawTransform?.llmSystemPrompt ?? raw.llmSystemPrompt ?? raw.llm_system_prompt) ||
     undefined;
   const voiceFx = parseVoiceFx(rawTransform?.voiceFx ?? raw.voiceFx);
+  const rawVoiceFxParams = rawTransform?.voiceFxParams ?? raw.voiceFxParams;
+  const voiceFxParams =
+    voiceFx === 'custom' && rawVoiceFxParams && typeof rawVoiceFxParams === 'object'
+      ? normalizeVoiceFxParams(rawVoiceFxParams)
+      : undefined;
   const tts = normalizeAvatarTts(raw.tts);
   if (tts && talkText) tts.text = talkText;
   const assetPath = typeof raw.assetPath === 'string' && raw.assetPath.trim() ? raw.assetPath.trim() : undefined;
@@ -268,6 +274,7 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ...(talkText ? { talkText } : {}),
     ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
     ...(voiceFx && voiceFx !== 'none' ? { voiceFx } : {}),
+    ...(voiceFxParams ? { voiceFxParams } : {}),
     ...(tts ? { tts } : {}),
   };
 }
@@ -1119,6 +1126,7 @@ type TtsMode = 'off' | 'loading' | 'playing';
 let activeTtsEngine: TtsEngineId = 'off';
 let activeTtsVoice = '';
 let activeVoiceFx: VoiceFxId = 'none';
+let activeVoiceFxParams: VoiceFxParams | null = null;
 let clonedVoiceAsset: PocketVoiceAsset | null = null;
 let ttsSource: 'query' | 'avatar' | 'env' | 'off' | 'override' = 'off';
 const pocketWebGpuPlayer = new PocketWebGpuPlayer(POCKET_WEBGPU_BACKEND, 'webgpu');
@@ -1170,9 +1178,14 @@ function configureTtsForAvatar(override?: TtsConfigOverride): void {
     TTS_VOICE_FX_QUERY ??
     (override ? override.tts.voiceFx : (avatar.voiceFx ?? avatar.tts?.voiceFx)) ??
     'none';
+  const configuredVoiceFxParams = override
+    ? override.tts.voiceFxParams
+    : avatar.voiceFxParams;
   activeVoiceFx = configuredVoiceFx;
-  pocketWebGpuPlayer.setVoiceFx(activeVoiceFx);
-  pocketCpuPlayer.setVoiceFx(activeVoiceFx);
+  activeVoiceFxParams =
+    activeVoiceFx === 'custom' ? normalizeVoiceFxParams(configuredVoiceFxParams) : null;
+  pocketWebGpuPlayer.setVoiceFx(activeVoiceFx, activeVoiceFxParams ?? undefined);
+  pocketCpuPlayer.setVoiceFx(activeVoiceFx, activeVoiceFxParams ?? undefined);
   let engine: TtsEngineId | null;
   let voice: string;
   let source: typeof ttsSource;
@@ -4272,6 +4285,7 @@ async function loadAvatar(): Promise<void> {
         talkText: item.talkText ?? null,
         llmSystemPrompt: item.llmSystemPrompt ?? null,
         voiceFx: item.voiceFx ?? null,
+        voiceFxParams: item.voiceFxParams ?? null,
         tts: item.tts ?? null,
         likes: item.likes ?? 0,
         visitors: item.visitors ?? 0,
@@ -4396,6 +4410,7 @@ async function loadAvatar(): Promise<void> {
           engine: activeTtsEngine,
           voice: activeTtsVoice,
           voiceFx: activeVoiceFx,
+          voiceFxParams: activeVoiceFxParams ? { ...activeVoiceFxParams } : null,
           clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
           source: ttsSource,
         };
@@ -4449,6 +4464,7 @@ async function loadAvatar(): Promise<void> {
         configuredVoice: activeTtsVoice,
         voice: activeTtsVoice,
         voiceFx: activeVoiceFx,
+        voiceFxParams: activeVoiceFxParams ? { ...activeVoiceFxParams } : null,
         text: activeTalkText,
         clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
         ttsSource,

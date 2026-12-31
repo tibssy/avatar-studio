@@ -143,20 +143,39 @@ class FakeContext {
 }
 
 const voiceFx = await loadTsModule('src/lib/voiceFx.ts');
-const { VOICE_FX_OPTIONS, parseVoiceFx, normalizeVoiceFx, createVoiceFxChain } = voiceFx;
+const {
+  VOICE_FX_OPTIONS,
+  VOICE_FX_PARAM_LIMITS,
+  DEFAULT_CUSTOM_VOICE_FX,
+  VOICE_FX_PRESETS,
+  parseVoiceFx,
+  normalizeVoiceFx,
+  normalizeVoiceFxParams,
+  resolveVoiceFxParams,
+  createVoiceFxChain,
+} = voiceFx;
 
 assert(
-  VOICE_FX_OPTIONS.map((item) => item.id).join(',') === 'none,glados,robot',
+  VOICE_FX_OPTIONS.map((item) => item.id).join(',') === 'none,glados,robot,elf,custom',
   'voice fx option vocabulary mismatch',
 );
 assert(parseVoiceFx('none') === 'none' && parseVoiceFx('off') === 'none', 'none aliases should parse');
 assert(parseVoiceFx('GLaDOS') === 'glados' && parseVoiceFx('robotic') === 'robot', 'effect aliases should parse');
+assert(parseVoiceFx('elf') === 'elf' && parseVoiceFx('ethereal') === 'elf', 'elf aliases should parse');
+assert(parseVoiceFx('custom') === 'custom' && parseVoiceFx('manual') === 'custom', 'custom aliases should parse');
 assert(parseVoiceFx('') === null && parseVoiceFx('nope') === null, 'unknown effects should be rejected');
 assert(normalizeVoiceFx(undefined) === 'none' && normalizeVoiceFx('nope') === 'none', 'normalize should default to none');
 
+const clamped = normalizeVoiceFxParams({ ringMix: 99, lowpassHz: 1, crush: -2, drive: 'bad' });
+assert(clamped.ringMix === VOICE_FX_PARAM_LIMITS.ringMix.max, 'custom ringMix should clamp high');
+assert(clamped.lowpassHz === VOICE_FX_PARAM_LIMITS.lowpassHz.min, 'custom lowpass should clamp low');
+assert(clamped.crush === 0, 'custom crush should clamp low');
+assert(clamped.drive === DEFAULT_CUSTOM_VOICE_FX.drive, 'custom invalid values should fall back to defaults');
+assert(resolveVoiceFxParams('elf')?.reverbMix === VOICE_FX_PRESETS.elf.reverbMix, 'elf preset resolution mismatch');
+assert(resolveVoiceFxParams('custom', { ringMix: 0.51 })?.ringMix === 0.51, 'custom params resolution mismatch');
 assert(createVoiceFxChain(new FakeContext(), 'none') === null, 'none effect should bypass the audio graph');
 
-for (const effect of ['glados', 'robot']) {
+for (const effect of ['glados', 'robot', 'elf']) {
   const ctx = new FakeContext();
   const chain = createVoiceFxChain(ctx, effect);
   assert(chain && chain.effect === effect, `${effect} chain missing`);
@@ -191,4 +210,36 @@ for (const effect of ['glados', 'robot']) {
   }
 }
 
-console.log('[voice-fx-smoke] PASS — robot/GLaDOS Web Audio chains, bypass, aliases and cleanup.');
+{
+  const ctx = new FakeContext();
+  const chain = createVoiceFxChain(ctx, 'custom', {
+    ringHz: 77,
+    ringMix: 0.5,
+    combMs: 4.5,
+    combMix: 0.42,
+    lowpassHz: 4200,
+    highpassHz: 220,
+    crush: 0.5,
+  });
+  assert(chain && chain.effect === 'custom', 'custom chain missing');
+  assert(chain.params.ringHz === 77 && chain.params.ringMix === 0.5, 'custom params not applied');
+  assert(chain.params.combMs === 4.5 && chain.params.combMix === 0.42, 'custom comb params not applied');
+  const ringOsc = ctx.oscillators[0];
+  assert(ringOsc && ringOsc.frequency.value === 77, 'custom ring frequency not wired');
+  const delay = ctx.nodes.find((node) => node instanceof FakeDelay);
+  assert(delay && Math.abs(delay.delayTime.value - 0.0045) < 1e-9, 'custom comb delay not wired');
+  const filters = ctx.nodes.filter((node) => node instanceof FakeBiquad);
+  assert(
+    filters.some((filter) => filter.type === 'lowpass' && filter.frequency.value === 4200) &&
+      filters.some((filter) => filter.type === 'highpass' && filter.frequency.value === 220),
+    'custom EQ filters not wired',
+  );
+  const shaper = ctx.nodes.find((node) => node instanceof FakeShaper);
+  assert(
+    shaper.curve.some((value, index, curve) => index > 0 && index < curve.length - 1 && Math.abs(value - shaper.curve[index - 1]) > 0.001),
+    'custom crush should quantize the waveshaper curve',
+  );
+  chain.disconnect();
+}
+
+console.log('[voice-fx-smoke] PASS — robot/GLaDOS/elf/custom Web Audio chains, bypass, aliases and cleanup.');
