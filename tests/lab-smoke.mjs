@@ -186,9 +186,15 @@ try {
       disclosureText: disclosure?.textContent?.trim() ?? '',
       disclosureVisible: Boolean(disclosure && disclosure.getBoundingClientRect().width > 0),
       noticesHref: noticesLink?.getAttribute('href') ?? '',
+      talkText: lab?.getTtsState?.().text ?? '',
     };
   });
   assert(labInfo.avatar === 'elf-me-01-refined', `Default avatar should be elf-me-01-refined, got ${labInfo.avatar}`);
+  assert(
+    labInfo.talkText === "Hello! It's good to see you. How can I help you today?" &&
+      !/magic|starlight|forest|elf/i.test(labInfo.talkText),
+    `Default Talk text should be avatar-neutral, got ${JSON.stringify(labInfo.talkText)}`,
+  );
   assert(labInfo.manifestSource === 'static', `Lab smoke should use the static manifest fallback, got ${labInfo.manifestSource}`);
   assert(
     Array.isArray(labInfo.avatars) && labInfo.avatars.length === 1 && labInfo.avatars[0].id === 'elf-me-01-refined',

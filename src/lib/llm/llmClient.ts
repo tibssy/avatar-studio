@@ -88,7 +88,7 @@ export class LocalLlmClient {
   private readonly assetBase: string;
   private readonly remoteHost?: string;
   private readonly backendRequest: LlmBackendRequest;
-  private readonly systemPrompt?: string;
+  private systemPrompt?: string;
   private readonly explicitModel: boolean;
   private readonly llamaGpuLayers?: number;
   private readonly llamaBatch?: number;
@@ -1041,6 +1041,15 @@ export class LocalLlmClient {
     waiter.cancelSettled = undefined;
     this.cancelPromise = null;
     settle();
+  }
+
+  /** Update the per-avatar persona; clears history if the persona changed. */
+  setSystemPrompt(systemPrompt?: string): void {
+    const next = systemPrompt?.trim() || undefined;
+    if (next === this.systemPrompt) return;
+    this.systemPrompt = next;
+    if (this.messages.length > 0) this.messages = [];
+    this.emit();
   }
 
   clearMessages(): void {

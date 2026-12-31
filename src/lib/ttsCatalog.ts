@@ -26,6 +26,9 @@ export interface AvatarTtsConfig {
 
 export const MAX_TALK_TEXT_LENGTH = 500;
 
+/** Neutral fallback phrase used when an avatar has no per-avatar Talk text. */
+export const DEFAULT_TALK_TEXT = "Hello! It's good to see you. How can I help you today?";
+
 export interface PocketVoiceAsset {
   id: string;
   label: string;

@@ -51,6 +51,7 @@ import {
   normalizePocketVoiceAssets,
   normalizeTalkText,
   parseTtsEngine,
+  DEFAULT_TALK_TEXT,
   type AvatarTtsConfig,
   type PocketVoiceAsset,
   type TtsEngineId,
@@ -763,9 +764,7 @@ function installFrameRateLimit(target: GaussianSplatRenderer): void {
 // Per-avatar TTS comes from the manifest (set in Avatar Studio). `?tts=` and
 // `?voice=` remain available as local overrides for experiments.
 const TTS_SEED = 7;
-const TTS_MAGIC_TEXT =
-  'By the starlight of the ancient forest, I summon a little magic just for you! Behold!';
-let activeTalkText = TTS_MAGIC_TEXT;
+let activeTalkText = DEFAULT_TALK_TEXT;
 const TTS_QUERY_ENGINE = parseTtsEngine(params.get('tts'));
 const TTS_VOICE_QUERY = (params.get('voice') ?? '').trim();
 const TTS_VOICE_FX_QUERY = parseVoiceFx(params.get('voiceFx'));
@@ -1166,7 +1165,7 @@ function configureTtsForAvatar(override?: TtsConfigOverride): void {
   const avatarTts = override ? override.tts : avatar.tts;
   const pocketVoiceList = override ? override.pocketVoices : avatarManifest.pocketVoices;
   const configuredTalkText = override ? override.tts.text : (avatar.tts?.text ?? avatar.talkText);
-  activeTalkText = normalizeTalkText(configuredTalkText) || TTS_MAGIC_TEXT;
+  activeTalkText = normalizeTalkText(configuredTalkText) || DEFAULT_TALK_TEXT;
   const configuredVoiceFx =
     TTS_VOICE_FX_QUERY ??
     (override ? override.tts.voiceFx : (avatar.voiceFx ?? avatar.tts?.voiceFx)) ??
@@ -1548,11 +1547,11 @@ function activeVoiceLabel(): string {
 
 function talkStatusSuffix(): string {
   if (!talking) return '';
-  const verb = liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'speaking magic';
+  const verb = liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'speaking voice';
   if (ttsMode === 'loading') {
     if (ttsProgressText) return ttsProgressText;
     if (usesClonedPocket() && clonedVoiceAsset) return `loading PocketTTS clone ${clonedVoiceAsset.label}…`;
-    return 'summoning voice…';
+    return 'preparing voice…';
   }
   if (ttsMode === 'playing') {
     const voiceLabel = usesClonedPocket() && clonedVoiceAsset
@@ -4151,6 +4150,9 @@ function applyAvatarAppearance(): void {
 async function loadAvatar(): Promise<void> {
   try {
     await resolveAvatar();
+    // Keep any already-created LLM client in sync in case the user interacted
+    // before the manifest finished resolving.
+    llmClient?.setSystemPrompt(avatar.llmSystemPrompt);
     configureTtsForAvatar();
     initializeAvatarEngagement();
     progressPill.textContent = 'Loading…';
