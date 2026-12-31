@@ -383,6 +383,11 @@ const CALIBRATION_MAX_FRAMES = 40;
 const TRACK_GAIN = 1.25;
 const WEIGHT_DEADZONE = 0.05;
 const EMOTION_SMOOTHING = 0.36;
+// Crossfade time constants for expression presets (attack ~0.18 s, release
+// ~0.31 s). Keeps Live sentence changes and manual toggles fluid without
+// slowing blinks or lip sync.
+const EMOTION_ATTACK_RATE = 5.5;
+const EMOTION_RELEASE_RATE = 3.2;
 const COPY_POSE_SMOOTHING = 0.24;
 const COPY_HEAD_GAIN_YAW = 0.85;
 const COPY_HEAD_GAIN_PITCH = 0.8;
@@ -1089,6 +1094,7 @@ let eyeRecolorTexture: DataTexture | null = null;
 let shellNormalTexture: DataTexture | null = null;
 
 const currentWeights = zeroWeights();
+const emotionBlendWeights = zeroWeights();
 let neckPose: Record<string, [number, number, number]> | null = null;
 
 const idleMotion = true;
@@ -2063,7 +2069,9 @@ async function startCameraStream(): Promise<void> {
 /* -------------------------------------------------------------- frame loop */
 
 function updateAnimation(now: number): void {
-  const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameAt) / 1000));
+  const rawDt = Math.max(0.001, (now - lastFrameAt) / 1000);
+  const dt = Math.min(0.1, rawDt);
+  const emotionDt = Math.min(0.5, rawDt);
   lastFrameAt = now;
   const t = (now - animStart) / 1000;
 
@@ -2092,14 +2100,27 @@ function updateAnimation(now: number): void {
     liveEmotion = activeEmotion;
     if (liveEnabled && livePhase === 'speaking') liveEmotionHistory.push(activeEmotion);
   }
+  const emotionGoal = zeroWeights();
   if (liveEmotion !== 'neutral' && liveEnabled && livePhase === 'speaking') {
     for (const [name, value] of Object.entries(emotionArkitWeights(liveEmotion))) {
-      target[name] = Math.max(target[name] ?? 0, value);
+      emotionGoal[name] = Math.max(emotionGoal[name] ?? 0, value);
     }
   }
   if (manualEmotion) {
     for (const [name, value] of Object.entries(emotionArkitWeights(manualEmotion))) {
-      target[name] = Math.max(target[name] ?? 0, value);
+      emotionGoal[name] = Math.max(emotionGoal[name] ?? 0, value);
+    }
+  }
+  // Crossfade preset weights separately from the fast expression blend so
+  // switching emotions eases out and in instead of snapping between poses.
+  for (const name of ARKIT_NAMES) {
+    const goal = emotionGoal[name] ?? 0;
+    const current = emotionBlendWeights[name];
+    const rate = goal > current ? EMOTION_ATTACK_RATE : EMOTION_RELEASE_RATE;
+    const next = current + (goal - current) * (1 - Math.exp(-emotionDt * rate));
+    emotionBlendWeights[name] = goal === 0 && next < 0.0005 ? 0 : next;
+    if (emotionBlendWeights[name] > 0) {
+      target[name] = Math.max(target[name] ?? 0, emotionBlendWeights[name]);
     }
   }
 

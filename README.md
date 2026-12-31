@@ -174,7 +174,10 @@ hands-free on-device conversation:
   chat/TTS, buffers partial `[tag]` tokens and candidate stage-direction lines across deltas,
   handles case/whitespace variants, preserves Markdown links, and exposes per-message parsed cues
   in LLM state plus sentence segments. `src/lib/llm/emotionExpression.ts` maps each tag to ARKit
-  blendshape presets; streaming TTS queue items carry each sentence's emotion and the players
+  blendshape presets (the angry preset combines lowered brows, narrowed eyes, nose sneer and a
+  pressed/frowning mouth); preset weights crossfade exponentially (attack 5.5/s, release 3.2/s)
+  so manual buttons and Live sentence changes ease between expressions instead of snapping.
+  Streaming TTS queue items carry each sentence's emotion and the players
   sample the active segment against the Web Audio output timeline (`currentTime - outputLatency`),
   so the avatar expression switches when that sentence's audio actually starts (PocketTTS
   WebGPU/CPU; TTS-off/fallback follows segment pushes). Chat rendering and the TTS segmenter

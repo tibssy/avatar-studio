@@ -276,7 +276,10 @@ function streamParse(chunks) {
   }
   assert(EMOTION_ARKIT_WEIGHTS.happy.mouthSmileLeft >= 0.5, 'happy preset should visibly smile');
   assert(EMOTION_ARKIT_WEIGHTS.sad.mouthFrownLeft >= 0.3, 'sad preset should visibly frown');
-  assert(EMOTION_ARKIT_WEIGHTS.angry.browDownLeft >= 0.5, 'angry preset should lower brows');
+  assert(EMOTION_ARKIT_WEIGHTS.angry.browDownLeft >= 0.8, 'angry preset should lower brows');
+  assert(EMOTION_ARKIT_WEIGHTS.angry.mouthFrownLeft >= 0.7, 'angry preset should frown');
+  assert(EMOTION_ARKIT_WEIGHTS.angry.eyeSquintLeft >= 0.3, 'angry preset should narrow eyes');
+  assert(EMOTION_ARKIT_WEIGHTS.angry.noseSneerLeft >= 0.5, 'angry preset should sneer');
   assert(EMOTION_ARKIT_WEIGHTS.surprised.eyeWideLeft >= 0.4, 'surprised preset should widen eyes');
   assert(
     EMOTION_ARKIT_WEIGHTS.curious.browOuterUpLeft > EMOTION_ARKIT_WEIGHTS.curious.browOuterUpRight,
