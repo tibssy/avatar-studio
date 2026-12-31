@@ -159,6 +159,7 @@ export class PocketWebGpuPlayer {
   private streamReject: ((error: Error) => void) | null = null;
   private voiceFxId: VoiceFxId = 'none';
   private voiceFxChain: VoiceFxChain | null = null;
+  private voiceFxChunks = 0;
 
   constructor(requestedBackend: PocketWebGpuBackendRequest = 'auto', variant: PocketTtsVariant = 'webgpu') {
     this.requestedBackend = requestedBackend;
@@ -187,6 +188,7 @@ export class PocketWebGpuPlayer {
     const normalized = normalizeVoiceFx(effect);
     if (normalized !== this.voiceFxId) {
       this.voiceFxId = normalized;
+      this.voiceFxChunks = 0;
       if (!this.active && this.sources.length === 0) this.disposeVoiceFx();
     }
     return this.voiceFxId;
@@ -385,7 +387,10 @@ export class PocketWebGpuPlayer {
     const source = context.createBufferSource();
     source.buffer = audioBuffer;
     const fx = this.ensureVoiceFx(context);
-    source.connect(fx?.output ?? context.destination);
+    // The chain's output already feeds context.destination; sources must enter
+    // through its input so they actually pass through the effect nodes.
+    source.connect(fx?.input ?? context.destination);
+    if (fx) this.voiceFxChunks += 1;
     const now = context.currentTime;
     const first = this.segments.length === 0;
     const when = first ? now + 0.04 : Math.max(this.nextStartAt, now + 0.025);
@@ -743,6 +748,7 @@ export class PocketWebGpuPlayer {
       voiceFx: this.voiceFxId,
       voiceFxActive: this.voiceFxChain?.effect ?? 'none',
       voiceFxNodes: this.voiceFxChain?.nodeCount ?? 0,
+      voiceFxChunks: this.voiceFxChunks,
       active: this.active,
       time,
       duration: Math.max(0, this.scheduledEndAt - this.playbackStartedAt),
@@ -775,6 +781,7 @@ export class PocketWebGpuPlayer {
   dispose(): void {
     this.stop();
     this.disposeVoiceFx();
+    this.voiceFxChunks = 0;
     this.worker?.terminate();
     this.worker = null;
     this.ready = false;

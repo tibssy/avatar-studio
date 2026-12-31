@@ -1274,8 +1274,9 @@ try {
     assert(
       robotTest.result?.ok === true &&
         robotTest.state.pocketCpu.voiceFxActive === 'robot' &&
-        robotTest.state.pocketCpu.voiceFxNodes >= 12,
-      `Robot voice chain did not run: ${JSON.stringify(robotTest)}`,
+        robotTest.state.pocketCpu.voiceFxNodes >= 12 &&
+        robotTest.state.pocketCpu.voiceFxChunks > 0,
+      `Robot voice chain did not process PCM chunks: ${JSON.stringify(robotTest)}`,
     );
     const dryConfig = await cpuPage.evaluate(() => {
       const lab = window.__gaussianLab;
@@ -1291,7 +1292,8 @@ try {
       dryConfig.voiceFx === 'none' &&
         dryConfig.pocketCpu.voiceFx === 'none' &&
         dryConfig.pocketCpu.voiceFxActive === 'none' &&
-        dryConfig.pocketCpu.voiceFxNodes === 0,
+        dryConfig.pocketCpu.voiceFxNodes === 0 &&
+        dryConfig.pocketCpu.voiceFxChunks === 0,
       `Dry voice did not bypass/dispose the effect chain: ${JSON.stringify(dryConfig)}`,
     );
     await cpuContext.close();

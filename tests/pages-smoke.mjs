@@ -577,7 +577,7 @@ try {
     );
     assert(
       pagesStt.tts.voiceFx === 'glados' && pagesStt.tts.pocketCpu.voiceFxActive === 'glados' &&
-        pagesStt.tts.pocketCpu.voiceFxNodes >= 12,
+        pagesStt.tts.pocketCpu.voiceFxNodes >= 12 && pagesStt.tts.pocketCpu.voiceFxChunks > 0,
       `Pages TTS voice effect chain was not active: ${JSON.stringify(pagesStt.tts)}`,
     );
     assert(
