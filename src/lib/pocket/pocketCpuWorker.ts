@@ -85,9 +85,11 @@ ort.env.wasm.wasmPaths = {
   mjs: new URL(ortMjsUrl, scope.location.href).href,
 };
 ort.env.logLevel = 'error';
+// Pocket TTS is optimized for 2 CPU cores (per the official Kyutai README);
+// extra threads add sync overhead and contend with the 60 fps render loop.
 ort.env.wasm.numThreads =
   (scope as unknown as { crossOriginIsolated?: boolean }).crossOriginIsolated === true
-    ? Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4))
+    ? Math.max(1, Math.min(2, navigator.hardwareConcurrency || 2))
     : 1;
 
 function send(message: unknown, transfer: Transferable[] = []): void {
