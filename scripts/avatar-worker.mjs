@@ -61,6 +61,27 @@ loadEnvFile(join(ROOT, '.env'));
 loadEnvFile(join(ROOT, '.env.local'));
 loadEnvFile(join(ROOT, '.env.worker.local'), true);
 
+// Run with the pipeline Python (which has Pillow) before tracking. Transparent
+// RGBA portraits can carry a different hidden RGB background; flattening onto
+// white gives the tracker the intended cutout, and EXIF orientation is applied.
+const FLATTEN_PORTRAIT_PY = `
+import sys
+from pathlib import Path
+from PIL import Image, ImageOps
+
+source_path, dest_path = map(Path, sys.argv[1:3])
+with Image.open(source_path) as source:
+    image = ImageOps.exif_transpose(source)
+    has_alpha = image.mode in ('RGBA', 'LA', 'PA') or 'transparency' in image.info
+    if has_alpha:
+        rgba = image.convert('RGBA')
+        background = Image.new('RGBA', rgba.size, (255, 255, 255, 255))
+        image = Image.alpha_composite(background, rgba).convert('RGB')
+    elif image.mode != 'RGB':
+        image = image.convert('RGB')
+    image.save(dest_path, format='PNG')
+`;
+
 const MODES = {
   'hybrid-80k': { label: 'Hybrid 80k', mode: 'hybrid', verts: '80k', morphs: null },
   'lam-20k': { label: 'LAM 20k', mode: 'lam', verts: '20k', morphs: 'all' },
@@ -320,8 +341,10 @@ async function processJob(job, options, python) {
     }
     const sourceBuffer = Buffer.from(await sourceBlob.arrayBuffer());
     const ext = (job.source_path.split('.').pop() || 'jpg').toLowerCase().replace(/[^a-z0-9]/g, '') || 'jpg';
-    const imagePath = join(jobDir, `portrait.${ext}`);
-    writeFileSync(imagePath, sourceBuffer);
+    const sourceImagePath = join(jobDir, `portrait-source.${ext}`);
+    writeFileSync(sourceImagePath, sourceBuffer);
+    const imagePath = join(jobDir, 'portrait.png');
+    await runPipeline(python, ['-c', FLATTEN_PORTRAIT_PY, sourceImagePath, imagePath], job.id);
 
     const zipPath = join(jobDir, `${job.avatar_id}.zip`);
     const pipelineWorkDir = join(jobDir, 'work');

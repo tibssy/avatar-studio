@@ -336,7 +336,9 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   portrait in the private `portraits` bucket and inserts a queued row into `public.avatar_jobs`.
   Run the local worker (`npm run worker`, or `node scripts/avatar-worker.mjs --once`) with the OMG/LAM/UIKA
   Python environments and a `SUPABASE_SERVICE_ROLE_KEY` in `.env.local` (never `VITE_`): it claims the
-  job, runs `scripts/omg/test_omg_80k.py`, uploads the result ZIP to the public `avatars` bucket
+  job, runs `scripts/omg/test_omg_80k.py` (portraits with alpha are first flattened onto
+  white so transparent PNGs use the intended visible image and EXIF orientation),
+  uploads the result ZIP to the public `avatars` bucket
   (or the private `avatar-private` bucket when the job is unpublished), upserts the avatar row and
   marks the job done/error. The Studio polls job status, shows only queued/running
   jobs, and refreshes the thumbnail when a published job completes. Source portraits are removed from
