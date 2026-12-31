@@ -1,3 +1,7 @@
+import { normalizeVoiceFx, type VoiceFxId } from './voiceFx';
+
+export type { VoiceFxId } from './voiceFx';
+
 /**
  * Shared TTS catalog for Avatar Live and Avatar Studio.
  *
@@ -16,6 +20,8 @@ export interface AvatarTtsConfig {
   voice: string;
   /** Phrase spoken when the user presses Talk (falls back to the default). */
   text?: string;
+  /** Optional Web Audio character effect applied to PocketTTS playback. */
+  voiceFx?: VoiceFxId;
 }
 
 export const MAX_TALK_TEXT_LENGTH = 500;
@@ -111,10 +117,12 @@ export function normalizeAvatarTts(value: unknown): AvatarTtsConfig | undefined 
   if (!engine) return undefined;
   const voice = typeof raw.voice === 'string' ? raw.voice.trim() : '';
   const text = normalizeTalkText(raw.text);
+  const voiceFx = normalizeVoiceFx(raw.voiceFx);
   return {
     engine,
     voice: engine === 'off' ? '' : normalizeBuiltinVoice(engine, voice),
     ...(text ? { text } : {}),
+    ...(voiceFx !== 'none' ? { voiceFx } : {}),
   };
 }
 

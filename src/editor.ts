@@ -43,6 +43,11 @@ import {
   normalizeLlmSystemPrompt,
 } from './lib/llm/protocol';
 import {
+  VOICE_FX_OPTIONS,
+  normalizeVoiceFx,
+  type VoiceFxId,
+} from './lib/voiceFx';
+import {
   PRIVATE_AVATAR_BUCKET,
   backgroundBucketFor,
   privateAvatarAssetPath,
@@ -110,7 +115,7 @@ interface ScenePreviewLab {
   configurePreviewTts?: (
     tts: unknown,
     pocketVoices?: unknown,
-  ) => { engine?: string; voice?: string } | undefined;
+  ) => { engine?: string; voice?: string; voiceFx?: string } | undefined;
   testTtsVoice?: (text?: string) => Promise<ScenePreviewTtsResult>;
   stopTtsVoice?: () => void;
 }
@@ -223,6 +228,7 @@ const avatarTransparencyOut = need<HTMLOutputElement>('sc-avatar-transparency-ou
 
 const ttsEngineSelect = need<HTMLSelectElement>('sc-tts-engine');
 const ttsVoiceSelect = need<HTMLSelectElement>('sc-tts-voice');
+const ttsVoiceFxSelect = need<HTMLSelectElement>('sc-tts-voice-fx');
 const ttsTestBtn = need<HTMLButtonElement>('sc-tts-test');
 const ttsRefreshVoicesBtn = need<HTMLButtonElement>('sc-tts-refresh-voices');
 const ttsNote = need<HTMLElement>('sc-tts-note');
@@ -266,6 +272,7 @@ let previewApplyToken = 0;
 let previewError: string | null = null;
 let ttsEngine: TtsEngineId = 'pocket';
 let ttsVoice = 'alba';
+let ttsVoiceFx: VoiceFxId = 'none';
 let talkText = '';
 let llmSystemPrompt = '';
 let pocketVoices: PocketVoiceAsset[] = [];
@@ -508,6 +515,14 @@ function renderTtsEngineOptions(): void {
   ttsEngineSelect.value = ttsEngine;
 }
 
+function renderTtsVoiceFxOptions(): void {
+  ttsVoiceFxSelect.innerHTML = VOICE_FX_OPTIONS.map((item) => {
+    const selected = item.id === ttsVoiceFx ? 'selected' : '';
+    return `<option value="${item.id}" ${selected}>${item.label}</option>`;
+  }).join('');
+  ttsVoiceFxSelect.value = ttsVoiceFx;
+}
+
 function renderTtsVoiceOptions(): void {
   if (ttsEngine === 'off') {
     ttsVoiceSelect.innerHTML = '<option value="">—</option>';
@@ -562,6 +577,7 @@ function updateTtsUI(): void {
   if (document.activeElement !== systemPromptInput) systemPromptInput.value = llmSystemPrompt;
   ttsEngineSelect.disabled = ttsTesting;
   ttsVoiceSelect.disabled = ttsEngine === 'off' || ttsTesting;
+  ttsVoiceFxSelect.disabled = ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.disabled = !previewReady || ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.textContent = ttsTesting ? 'Testing…' : 'Test voice';
   ttsRefreshVoicesBtn.disabled = ttsTesting;
@@ -750,7 +766,10 @@ async function setAsDefault(): Promise<void> {
 function applyTtsToPreview(): void {
   if (!previewReady) return;
   const lab = getPreviewLab();
-  lab?.configurePreviewTts?.({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
+  lab?.configurePreviewTts?.(
+    { engine: ttsEngine, voice: ttsVoice, text: talkText, voiceFx: ttsVoiceFx },
+    pocketVoices,
+  );
 }
 
 async function testSelectedVoice(): Promise<void> {
@@ -772,7 +791,10 @@ async function testSelectedVoice(): Promise<void> {
   updateTtsUI();
   setMessage(`Testing ${engineLabel(ttsEngine)} · ${selectedVoiceLabel()}…`);
   try {
-    lab.configurePreviewTts({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
+    lab.configurePreviewTts(
+      { engine: ttsEngine, voice: ttsVoice, text: talkText, voiceFx: ttsVoiceFx },
+      pocketVoices,
+    );
     const result = await lab.testTtsVoice();
     if (!result.ok) {
       setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
@@ -1034,6 +1056,7 @@ async function saveScene(): Promise<void> {
       ghost: cloneAvatarGhost(avatarGhost),
       ...(talkText ? { talkText } : {}),
       ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
+      ...(ttsVoiceFx !== 'none' ? { voiceFx: ttsVoiceFx } : {}),
     };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
@@ -1063,7 +1086,7 @@ async function saveScene(): Promise<void> {
     applyAppearanceToPreview();
     applyTransformToPreview();
     applyTtsToPreview();
-    setMessage(`Saved background, lighting, transform, ghost effect, voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}) & live assistant behavior.`);
+    setMessage(`Saved background, lighting, transform, ghost effect, voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}${ttsVoiceFx !== 'none' ? ` · ${ttsVoiceFx}` : ''}) & live assistant behavior.`);
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[editor] save failed', error);
@@ -1138,6 +1161,9 @@ async function loadScene(): Promise<void> {
     const rawSystemPrompt =
       rawTransform?.llmSystemPrompt ?? (row as unknown as Record<string, unknown>).llmSystemPrompt;
     llmSystemPrompt = normalizeLlmSystemPrompt(rawSystemPrompt);
+    ttsVoiceFx = normalizeVoiceFx(
+      rawTransform?.voiceFx ?? (row as unknown as Record<string, unknown>).voiceFx,
+    );
     const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
@@ -1164,6 +1190,7 @@ async function loadScene(): Promise<void> {
     showView('app');
     renderTtsEngineOptions();
     renderTtsVoiceOptions();
+    renderTtsVoiceFxOptions();
     updateTtsUI();
     updateAppearanceUI();
     updateSaveButton();
@@ -1195,6 +1222,12 @@ function bindEvents(): void {
   ttsVoiceSelect.addEventListener('change', () => {
     ttsVoice = normalizeSceneVoice(ttsEngine, ttsVoiceSelect.value);
     renderTtsVoiceOptions();
+    updateTtsUI();
+    applyTtsToPreview();
+  });
+  ttsVoiceFxSelect.addEventListener('change', () => {
+    ttsVoiceFx = normalizeVoiceFx(ttsVoiceFxSelect.value);
+    renderTtsVoiceFxOptions();
     updateTtsUI();
     applyTtsToPreview();
   });
@@ -1542,6 +1575,7 @@ function exposeDebugApi(): void {
         transform: cloneAvatarTransform(transformPreset),
         ttsEngine,
         ttsVoice,
+        ttsVoiceFx,
         talkText,
         llmSystemPrompt,
         pocketVoices: pocketVoices.map((voice) => ({ ...voice })),

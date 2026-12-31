@@ -283,8 +283,9 @@ The runtime needs `{ default, avatars: [{ id, label, url, subtitle, background?,
 where `background` is `{ "mode": "studio" }`, `{ "mode": "gradient", "from": "#...", "to": "#..." }`
 or `{ "mode": "image", "url": "https://…", "ghost": { "enabled": true, "radius": 16, "blur": 10, "margin": 0 } }`,
 `lighting` is `{ color, intensity, brightness, x, y, z }`, optional `transform` is
-`{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll } }` (positions in scene metres,
-orientation in degrees, applied around the head centre), and optional `tts` is
+`{ position: { x, y, z }, scale, orientation: { yaw, pitch, roll }, voiceFx? }` (positions in scene
+metres, orientation in degrees, applied around the head centre; `voiceFx` is `none`, `glados` or
+`robot`), and optional `tts` is
 `{ engine: "pocket" | "pocket-cpu" | "off", voice: "alba" }` (the 8 built-in voices are
 `alba`, `azelma`, `cosette`, `eponine`, `fantine`, `javert`, `jean`, `marius`; Pocket cloned voices
 use `voice: "clone:<pocket-voice-id>"`). `pocketVoices` lists uploaded cloned voices
@@ -360,11 +361,14 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
   `vertex_order.json`, max 25 MB): published uploads go to the public `avatars` bucket, unpublished
   uploads go directly to the private `avatar-private` bucket with a generated share token;
 - in the **Editor**, choose the avatar's **TTS engine** (`PocketTTS-100M (WebGPU)`,
-  `PocketTTS-100M (CPU)` or `Off`) and **Voice** (one of the 8 built-in voices or cloned),
-  optionally set the **Talk text** phrase
-  spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
+  `PocketTTS-100M (CPU)` or `Off`), **Voice** (one of the 8 built-in voices or cloned) and
+  optional **Voice effect** (`None`, `GLaDOS-inspired` or `Robot`), optionally set the **Talk text**
+  phrase spoken when Talk is pressed (max 500 chars; leave blank for the default line), then use
   **Test voice** to synthesize the current phrase on the embedded live preview before saving
-  `tts_engine`/`tts_voice` with the scene presets (`talkText` is stored in `transform`); the
+  `tts_engine`/`tts_voice` with the scene presets (`talkText`, `voiceFx` and `llmSystemPrompt` are
+  stored in `transform`); the voice effects are native Web Audio processing (ring modulation,
+  feedback comb, soft saturation/bit-crush, EQ, compression and a short synthetic room tail) applied
+  to PocketTTS playback with no external service; the
   **Live assistant behavior** panel also has a per-avatar **System message** textarea (max 1000
   chars, stored in `transform.llmSystemPrompt`; blank uses the default prompt) that defines how the
   avatar acts during Live voice conversations;
@@ -563,6 +567,7 @@ src/
   lib/pocketWebgpuTts.ts       PocketTTS streaming player for WebGPU/CPU workers (built-in + cloned voices), chunk scheduler + envelope mouth
   lib/pocket/                  PocketTTS WebGPU/CPU workers, model base resolver, pure-JS Unigram tokenizer, safetensors parser
   lib/ttsPlayback.ts           shared TTS stream types + audio-envelope mouth animation helpers
+  lib/voiceFx.ts               native Web Audio robot/GLaDOS-inspired voice-effect chains + parser
   lib/tinyasr/                 live STT client (AudioWorklet 16 kHz resampler, tinylid language switch/replay), TinyASR WASM worker + protocol
   lib/llm/                     LLM client + Transformers.js worker, llama.cpp/wllama backend, Gemini BYOK and emotion parser (LFM3-1.7B / LFM2.5 models from Hugging Face)
   lib/ttsCatalog.ts            shared TTS engine/voice catalog for Avatar Live + Studio
@@ -580,6 +585,7 @@ scripts/
   refine/                      deterministic refinement renderer + landmarks
 tests/
   emotion-tags-smoke.mjs       emotion-tag parser/stripper, streaming chunk-split + ARKit preset tests
+  voice-fx-smoke.mjs           robot/GLaDOS Web Audio graph, filters, bypass and cleanup tests
   lab-smoke.mjs                full lab Playwright smoke test
   pages-smoke.mjs              subpath Pages staging smoke test
   editor-smoke.mjs             mock-Supabase sculpt editor test (brushes, undo/redo, ZIP save)

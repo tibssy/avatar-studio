@@ -222,6 +222,7 @@ try {
                 orientation: { yaw: 12, pitch: 0, roll: 0 },
                 talkText: 'Remote hello from the avatar.',
                 llmSystemPrompt: 'You are a helpful starlit guide.',
+                voiceFx: 'glados',
               },
               tts: { engine: 'pocket-cpu', voice: 'marius' },
               likes: publicEngagement.likes,
@@ -331,7 +332,10 @@ try {
       pocketVoices: lab?.pocketVoices,
     };
   });
-  assert(info.avatar === 'elf-me-01-refined' && info.splats === 20018, `Pages avatar failed to load: ${JSON.stringify(info)}`);
+  assert(
+    info.avatar === 'elf-me-01-refined' && info.splats === 20018 && info.tts?.voiceFx === 'glados',
+    `Pages avatar failed to load or voiceFx missing: ${JSON.stringify(info)}`,
+  );
   assert(info.manifestSource === 'supabase', `Pages lab should load the Supabase manifest, got ${info.manifestSource}`);
   assert(supabaseManifestRequests >= 1, 'Supabase manifest RPC was not requested.');
   await page.waitForFunction(
@@ -570,6 +574,11 @@ try {
     assert(
       pagesStt.state.active && pagesStt.state.ready && !pagesStt.state.error && pagesStt.panelHidden === false,
       `Pages live STT state mismatch: ${JSON.stringify(pagesStt)}`,
+    );
+    assert(
+      pagesStt.tts.voiceFx === 'glados' && pagesStt.tts.pocketCpu.voiceFxActive === 'glados' &&
+        pagesStt.tts.pocketCpu.voiceFxNodes >= 12,
+      `Pages TTS voice effect chain was not active: ${JSON.stringify(pagesStt.tts)}`,
     );
     assert(
       pagesStt.state.language === 'en' && pagesStt.state.languageP > 0 && /English/.test(pagesStt.lang),
@@ -1575,8 +1584,9 @@ try {
   );
   assert(
     sceneReady.ttsEngine === 'pocket' && sceneReady.ttsVoice === 'alba' &&
+      sceneReady.ttsVoiceFx === 'none' &&
       sceneReady.llmSystemPrompt === 'You are the remote avatar assistant.',
-    `Editor TTS/system prompt state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, systemPrompt: sceneReady.llmSystemPrompt })}`,
+    `Editor TTS/system prompt state did not load: ${JSON.stringify({ engine: sceneReady.ttsEngine, voice: sceneReady.ttsVoice, voiceFx: sceneReady.ttsVoiceFx, systemPrompt: sceneReady.llmSystemPrompt })}`,
   );
   const editorShellState = await scenePage.evaluate(() => ({
     editAvatarHref: document.getElementById('sc-avatar-edit-link')?.getAttribute('href') ?? '',
@@ -1627,11 +1637,14 @@ try {
     const engine = document.getElementById('sc-tts-engine');
     const voice = document.getElementById('sc-tts-voice');
     const test = document.getElementById('sc-tts-test');
+    const voiceFx = document.getElementById('sc-tts-voice-fx');
     return {
       engine: engine?.value ?? '',
       engineOptions: Array.from(engine?.options ?? []).map((option) => option.value),
       voice: voice?.value ?? '',
       options: Array.from(voice?.options ?? []).map((option) => option.value),
+      voiceFx: voiceFx?.value ?? '',
+      voiceFxOptions: Array.from(voiceFx?.options ?? []).map((option) => option.value),
       testDisabled: test?.disabled ?? true,
       testText: test?.textContent ?? '',
     };
@@ -1643,6 +1656,8 @@ try {
       sceneTtsState.voice === 'alba' &&
       builtInVoices.every((voice) => sceneTtsState.options.includes(voice)) &&
       sceneTtsState.options.includes('clone:cloned-test') &&
+      sceneTtsState.voiceFx === 'none' &&
+      sceneTtsState.voiceFxOptions.join(',') === 'none,glados,robot' &&
       sceneTtsState.testDisabled === false &&
       /Test voice/.test(sceneTtsState.testText),
     `Editor TTS controls mismatch: ${JSON.stringify(sceneTtsState)}`,
@@ -1666,12 +1681,13 @@ try {
     voice: document.getElementById('sc-tts-voice')?.value ?? '',
     voiceDisabled: document.getElementById('sc-tts-voice')?.disabled ?? false,
     voiceOptions: Array.from(document.getElementById('sc-tts-voice')?.options ?? []).map((option) => option.value),
+    voiceFxDisabled: document.getElementById('sc-tts-voice-fx')?.disabled ?? false,
     testDisabled: document.getElementById('sc-tts-test')?.disabled ?? false,
   }));
   assert(
     offTtsState.engine === 'off' && offTtsState.voice === '' &&
       offTtsState.voiceDisabled && offTtsState.voiceOptions.join(',') === '' &&
-      offTtsState.testDisabled,
+      offTtsState.voiceFxDisabled && offTtsState.testDisabled,
     `Disabling TTS in the scene editor did not clear the voice controls: ${JSON.stringify(offTtsState)}`,
   );
   await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
@@ -1703,6 +1719,16 @@ try {
   );
   await scenePage.selectOption('#sc-tts-engine', 'pocket-cpu');
   await scenePage.selectOption('#sc-tts-voice', 'clone:cloned-test');
+  await scenePage.selectOption('#sc-tts-voice-fx', 'glados');
+  await scenePage.waitForFunction(
+    () => {
+      const state = window.__sceneEditor?.getState();
+      const frameLab = document.getElementById('sc-frame')?.contentWindow?.__gaussianLab;
+      return state?.ttsVoiceFx === 'glados' && frameLab?.getTtsState?.().voiceFx === 'glados';
+    },
+    null,
+    { timeout: 10000 },
+  );
   await scenePage.evaluate(() => document.getElementById('sc-tts-refresh-voices')?.click());
   await scenePage.waitForFunction(
     () => /Cloned voices refreshed/.test(document.getElementById('sc-message')?.textContent ?? ''),
@@ -1879,7 +1905,8 @@ try {
       Math.abs(scenePatch.body.transform?.ghost?.feather - 0.14) < 0.001 &&
       Math.abs(scenePatch.body.transform?.ghost?.transparency - 0.55) < 0.01 &&
       scenePatch.body.transform?.talkText === 'Hello from the ghost avatar!' &&
-      scenePatch.body.transform?.llmSystemPrompt === 'Act like a cheerful pirate captain.',
+      scenePatch.body.transform?.llmSystemPrompt === 'Act like a cheerful pirate captain.' &&
+      scenePatch.body.transform?.voiceFx === 'glados',
     `Unexpected scene editor PATCH payload: ${JSON.stringify(scenePatch.body)}`,
   );
   assert(uploadedBackgrounds.length >= 1, 'Scene editor background image was not uploaded.');

@@ -85,7 +85,8 @@
   opacity: 0.45;
 }
 
-.ed-talk-text-field {
+.ed-talk-text-field,
+.ed-voice-fx-field {
   margin-top: 8px;
 }
 

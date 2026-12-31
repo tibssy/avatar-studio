@@ -1248,6 +1248,52 @@ try {
       null,
       { timeout: 10000 },
     );
+    // Robot voice effect: configurable per preview, applied to real Web Audio
+    // playback, and cleanly removed when switched back to none.
+    const robotConfig = await cpuPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      const result = lab.configurePreviewTts({
+        engine: 'pocket-cpu',
+        voice: 'marius',
+        text: 'Robot voice check.',
+        voiceFx: 'robot',
+      });
+      return { result, state: lab.getTtsState() };
+    });
+    assert(
+      robotConfig.result?.voiceFx === 'robot' &&
+        robotConfig.state.voiceFx === 'robot' &&
+        robotConfig.state.pocketCpu.voiceFx === 'robot',
+      `Robot voice config mismatch: ${JSON.stringify(robotConfig)}`,
+    );
+    const robotTest = await cpuPage.evaluate(async () => {
+      const lab = window.__gaussianLab;
+      const result = await lab.testTtsVoice('Robot voice check.');
+      return { result, state: lab.getTtsState() };
+    });
+    assert(
+      robotTest.result?.ok === true &&
+        robotTest.state.pocketCpu.voiceFxActive === 'robot' &&
+        robotTest.state.pocketCpu.voiceFxNodes >= 12,
+      `Robot voice chain did not run: ${JSON.stringify(robotTest)}`,
+    );
+    const dryConfig = await cpuPage.evaluate(() => {
+      const lab = window.__gaussianLab;
+      lab.configurePreviewTts({
+        engine: 'pocket-cpu',
+        voice: 'marius',
+        text: 'Robot voice check.',
+        voiceFx: 'none',
+      });
+      return lab.getTtsState();
+    });
+    assert(
+      dryConfig.voiceFx === 'none' &&
+        dryConfig.pocketCpu.voiceFx === 'none' &&
+        dryConfig.pocketCpu.voiceFxActive === 'none' &&
+        dryConfig.pocketCpu.voiceFxNodes === 0,
+      `Dry voice did not bypass/dispose the effect chain: ${JSON.stringify(dryConfig)}`,
+    );
     await cpuContext.close();
     console.log('[lab-smoke] live STT -> streamed LLM -> segmented TTS worked with PocketTTS WebGPU/CPU and cloned voices.');
 
