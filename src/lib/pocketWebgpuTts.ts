@@ -18,6 +18,15 @@ import {
 } from './ttsPlayback';
 import type { TtsMouthShape, TtsStreamHandle, TtsStreamPushOptions } from './ttsPlayback';
 import type { LlmEmotionTag } from './llm/emotionTags';
+import {
+  createVoiceFxChain,
+  normalizeVoiceFx,
+  normalizeVoiceFxParams,
+  resolveVoiceFxParams,
+  type VoiceFxChain,
+  type VoiceFxId,
+  type VoiceFxParams,
+} from './voiceFx';
 
 export type PocketWebGpuBackendRequest = 'auto' | 'webgpu' | 'wasm';
 export type PocketTtsVariant = 'webgpu' | 'cpu';
@@ -151,6 +160,10 @@ export class PocketWebGpuPlayer {
   private streamQueue: StreamQueueItem[] = [];
   private streamResolve: (() => void) | null = null;
   private streamReject: ((error: Error) => void) | null = null;
+  private voiceFxId: VoiceFxId = 'none';
+  private voiceFxParams: VoiceFxParams | null = null;
+  private voiceFxChain: VoiceFxChain | null = null;
+  private voiceFxChunks = 0;
 
   constructor(requestedBackend: PocketWebGpuBackendRequest = 'auto', variant: PocketTtsVariant = 'webgpu') {
     this.requestedBackend = requestedBackend;
@@ -173,6 +186,49 @@ export class PocketWebGpuPlayer {
 
   getModelLabel(): string {
     return this.variant === 'cpu' ? 'PocketTTS-100M CPU' : 'PocketTTS-100M';
+  }
+
+  setVoiceFx(effect: VoiceFxId | string, params?: unknown): VoiceFxId {
+    const normalized = normalizeVoiceFx(effect);
+    const nextParams = normalized === 'custom' ? normalizeVoiceFxParams(params) : null;
+    const paramsChanged =
+      JSON.stringify(nextParams) !== JSON.stringify(this.voiceFxParams);
+    if (normalized !== this.voiceFxId || paramsChanged) {
+      this.voiceFxId = normalized;
+      this.voiceFxParams = nextParams;
+      this.voiceFxChunks = 0;
+      if (!this.active && this.sources.length === 0) this.disposeVoiceFx();
+    }
+    return this.voiceFxId;
+  }
+
+  getVoiceFx(): VoiceFxId {
+    return this.voiceFxId;
+  }
+
+  private disposeVoiceFx(): void {
+    const chain = this.voiceFxChain;
+    this.voiceFxChain = null;
+    chain?.disconnect();
+  }
+
+  private ensureVoiceFx(context: AudioContext): VoiceFxChain | null {
+    if (this.voiceFxId === 'none') return null;
+    const desired = resolveVoiceFxParams(this.voiceFxId, this.voiceFxParams ?? undefined);
+    if (!desired) return null;
+    if (
+      this.voiceFxChain &&
+      (this.voiceFxChain.effect !== this.voiceFxId ||
+        JSON.stringify(this.voiceFxChain.params) !== JSON.stringify(desired))
+    ) {
+      // Keep an in-flight chain alive until its scheduled sources finish.
+      if (this.active || this.sources.length > 0) return this.voiceFxChain;
+      this.disposeVoiceFx();
+    }
+    if (!this.voiceFxChain) {
+      this.voiceFxChain = createVoiceFxChain(context, this.voiceFxId, this.voiceFxParams ?? undefined);
+    }
+    return this.voiceFxChain;
   }
 
   private voiceLabel(voice: PocketWebGpuVoice): string {
@@ -344,7 +400,11 @@ export class PocketWebGpuPlayer {
     audioBuffer.getChannelData(0).set(samples);
     const source = context.createBufferSource();
     source.buffer = audioBuffer;
-    source.connect(context.destination);
+    const fx = this.ensureVoiceFx(context);
+    // The chain's output already feeds context.destination; sources must enter
+    // through its input so they actually pass through the effect nodes.
+    source.connect(fx?.input ?? context.destination);
+    if (fx) this.voiceFxChunks += 1;
     const now = context.currentTime;
     const first = this.segments.length === 0;
     const when = first ? now + 0.04 : Math.max(this.nextStartAt, now + 0.025);
@@ -699,6 +759,11 @@ export class PocketWebGpuPlayer {
       model: this.model,
       modelLabel: this.getModelLabel(),
       voice: this.voice,
+      voiceFx: this.voiceFxId,
+      voiceFxParams: this.voiceFxParams ? { ...this.voiceFxParams } : null,
+      voiceFxActive: this.voiceFxChain?.effect ?? 'none',
+      voiceFxNodes: this.voiceFxChain?.nodeCount ?? 0,
+      voiceFxChunks: this.voiceFxChunks,
       active: this.active,
       time,
       duration: Math.max(0, this.scheduledEndAt - this.playbackStartedAt),
@@ -730,6 +795,8 @@ export class PocketWebGpuPlayer {
 
   dispose(): void {
     this.stop();
+    this.disposeVoiceFx();
+    this.voiceFxChunks = 0;
     this.worker?.terminate();
     this.worker = null;
     this.ready = false;

@@ -43,6 +43,16 @@ import {
   normalizeLlmSystemPrompt,
 } from './lib/llm/protocol';
 import {
+  DEFAULT_CUSTOM_VOICE_FX,
+  VOICE_FX_OPTIONS,
+  VOICE_FX_PARAM_LIMITS,
+  normalizeVoiceFx,
+  normalizeVoiceFxParams,
+  resolveVoiceFxParams,
+  type VoiceFxId,
+  type VoiceFxParams,
+} from './lib/voiceFx';
+import {
   PRIVATE_AVATAR_BUCKET,
   backgroundBucketFor,
   privateAvatarAssetPath,
@@ -110,7 +120,7 @@ interface ScenePreviewLab {
   configurePreviewTts?: (
     tts: unknown,
     pocketVoices?: unknown,
-  ) => { engine?: string; voice?: string } | undefined;
+  ) => { engine?: string; voice?: string; voiceFx?: string; voiceFxParams?: VoiceFxParams | null } | undefined;
   testTtsVoice?: (text?: string) => Promise<ScenePreviewTtsResult>;
   stopTtsVoice?: () => void;
 }
@@ -223,6 +233,9 @@ const avatarTransparencyOut = need<HTMLOutputElement>('sc-avatar-transparency-ou
 
 const ttsEngineSelect = need<HTMLSelectElement>('sc-tts-engine');
 const ttsVoiceSelect = need<HTMLSelectElement>('sc-tts-voice');
+const ttsVoiceFxSelect = need<HTMLSelectElement>('sc-tts-voice-fx');
+const ttsVoiceFxCopyBtn = need<HTMLButtonElement>('sc-tts-fx-copy');
+const ttsVoiceFxControls = need<HTMLDivElement>('sc-tts-fx-controls');
 const ttsTestBtn = need<HTMLButtonElement>('sc-tts-test');
 const ttsRefreshVoicesBtn = need<HTMLButtonElement>('sc-tts-refresh-voices');
 const ttsNote = need<HTMLElement>('sc-tts-note');
@@ -266,6 +279,8 @@ let previewApplyToken = 0;
 let previewError: string | null = null;
 let ttsEngine: TtsEngineId = 'pocket';
 let ttsVoice = 'alba';
+let ttsVoiceFx: VoiceFxId = 'none';
+let ttsVoiceFxParams: VoiceFxParams = { ...DEFAULT_CUSTOM_VOICE_FX };
 let talkText = '';
 let llmSystemPrompt = '';
 let pocketVoices: PocketVoiceAsset[] = [];
@@ -508,6 +523,90 @@ function renderTtsEngineOptions(): void {
   ttsEngineSelect.value = ttsEngine;
 }
 
+function renderTtsVoiceFxOptions(): void {
+  ttsVoiceFxSelect.innerHTML = VOICE_FX_OPTIONS.map((item) => {
+    const selected = item.id === ttsVoiceFx ? 'selected' : '';
+    return `<option value="${item.id}" ${selected}>${item.label}</option>`;
+  }).join('');
+  ttsVoiceFxSelect.value = ttsVoiceFx;
+}
+
+type VoiceFxSliderFormat = 'percent' | 'hz' | 'ms' | 'drive' | 'db';
+
+const VOICE_FX_SLIDERS: Array<{
+  key: keyof VoiceFxParams;
+  label: string;
+  format: VoiceFxSliderFormat;
+}> = [
+  { key: 'ringMix', label: 'Ring mod mix', format: 'percent' },
+  { key: 'ringHz', label: 'Ring mod rate', format: 'hz' },
+  { key: 'combMix', label: 'Comb mix', format: 'percent' },
+  { key: 'combFeedback', label: 'Comb feedback', format: 'percent' },
+  { key: 'combMs', label: 'Comb delay', format: 'ms' },
+  { key: 'lfoDepthMs', label: 'Comb motion', format: 'ms' },
+  { key: 'drive', label: 'Saturation', format: 'drive' },
+  { key: 'crush', label: 'Bit crush', format: 'percent' },
+  { key: 'presenceDb', label: 'Presence boost', format: 'db' },
+  { key: 'reverbMix', label: 'Room mix', format: 'percent' },
+  { key: 'lowpassHz', label: 'Low-pass tone', format: 'hz' },
+  { key: 'highpassHz', label: 'Low cut', format: 'hz' },
+];
+
+function formatVoiceFxSlider(format: VoiceFxSliderFormat, value: number): string {
+  if (format === 'percent') return `${Math.round(value * 100)}%`;
+  if (format === 'hz') return `${Math.round(value)} Hz`;
+  if (format === 'ms') return `${value.toFixed(1)} ms`;
+  if (format === 'db') return `+${value.toFixed(1)} dB`;
+  return value.toFixed(2);
+}
+
+function buildVoiceFxControls(): void {
+  ttsVoiceFxControls.innerHTML = VOICE_FX_SLIDERS.map((control) => {
+    const limits = VOICE_FX_PARAM_LIMITS[control.key];
+    return (
+      `<label class="ed-fx-control">` +
+      `<span>${control.label}<output data-fx-output="${control.key}"></output></span>` +
+      `<input type="range" data-fx-key="${control.key}" min="${limits.min}" max="${limits.max}" step="${limits.step}" />` +
+      `</label>`
+    );
+  }).join('');
+  for (const input of ttsVoiceFxControls.querySelectorAll<HTMLInputElement>('input[data-fx-key]')) {
+    input.addEventListener('input', () => {
+      const key = input.dataset.fxKey as keyof VoiceFxParams | undefined;
+      if (!key) return;
+      ttsVoiceFxParams = normalizeVoiceFxParams({ ...ttsVoiceFxParams, [key]: Number(input.value) });
+      renderVoiceFxControls();
+      updateTtsUI();
+      applyTtsToPreview();
+    });
+  }
+}
+
+function renderVoiceFxControls(): void {
+  const custom = ttsVoiceFx === 'custom';
+  ttsVoiceFxControls.hidden = !custom;
+  ttsVoiceFxCopyBtn.hidden =
+    ttsVoiceFx === 'none' || ttsVoiceFx === 'custom' || ttsEngine === 'off';
+  ttsVoiceFxCopyBtn.disabled = ttsTesting;
+  const params =
+    ttsVoiceFx === 'custom'
+      ? ttsVoiceFxParams
+      : resolveVoiceFxParams(ttsVoiceFx) ?? DEFAULT_CUSTOM_VOICE_FX;
+  for (const control of VOICE_FX_SLIDERS) {
+    const input = ttsVoiceFxControls.querySelector<HTMLInputElement>(
+      `input[data-fx-key="${control.key}"]`,
+    );
+    const output = ttsVoiceFxControls.querySelector<HTMLOutputElement>(
+      `output[data-fx-output="${control.key}"]`,
+    );
+    if (!input) continue;
+    const value = params[control.key];
+    if (document.activeElement !== input) input.value = String(value);
+    input.disabled = !custom || ttsTesting || ttsEngine === 'off';
+    if (output) output.textContent = formatVoiceFxSlider(control.format, value);
+  }
+}
+
 function renderTtsVoiceOptions(): void {
   if (ttsEngine === 'off') {
     ttsVoiceSelect.innerHTML = '<option value="">—</option>';
@@ -562,9 +661,11 @@ function updateTtsUI(): void {
   if (document.activeElement !== systemPromptInput) systemPromptInput.value = llmSystemPrompt;
   ttsEngineSelect.disabled = ttsTesting;
   ttsVoiceSelect.disabled = ttsEngine === 'off' || ttsTesting;
+  ttsVoiceFxSelect.disabled = ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.disabled = !previewReady || ttsEngine === 'off' || ttsTesting;
   ttsTestBtn.textContent = ttsTesting ? 'Testing…' : 'Test voice';
   ttsRefreshVoicesBtn.disabled = ttsTesting;
+  renderVoiceFxControls();
   updateTtsNote();
 }
 
@@ -750,7 +851,16 @@ async function setAsDefault(): Promise<void> {
 function applyTtsToPreview(): void {
   if (!previewReady) return;
   const lab = getPreviewLab();
-  lab?.configurePreviewTts?.({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
+  lab?.configurePreviewTts?.(
+    {
+      engine: ttsEngine,
+      voice: ttsVoice,
+      text: talkText,
+      voiceFx: ttsVoiceFx,
+      voiceFxParams: ttsVoiceFx === 'custom' ? ttsVoiceFxParams : undefined,
+    },
+    pocketVoices,
+  );
 }
 
 async function testSelectedVoice(): Promise<void> {
@@ -772,7 +882,16 @@ async function testSelectedVoice(): Promise<void> {
   updateTtsUI();
   setMessage(`Testing ${engineLabel(ttsEngine)} · ${selectedVoiceLabel()}…`);
   try {
-    lab.configurePreviewTts({ engine: ttsEngine, voice: ttsVoice, text: talkText }, pocketVoices);
+    lab.configurePreviewTts(
+      {
+        engine: ttsEngine,
+        voice: ttsVoice,
+        text: talkText,
+        voiceFx: ttsVoiceFx,
+        voiceFxParams: ttsVoiceFx === 'custom' ? ttsVoiceFxParams : undefined,
+      },
+      pocketVoices,
+    );
     const result = await lab.testTtsVoice();
     if (!result.ok) {
       setMessage(`Voice test failed: ${result.fallbackNotice ?? 'unknown error'}`, true);
@@ -1034,6 +1153,8 @@ async function saveScene(): Promise<void> {
       ghost: cloneAvatarGhost(avatarGhost),
       ...(talkText ? { talkText } : {}),
       ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
+      ...(ttsVoiceFx !== 'none' ? { voiceFx: ttsVoiceFx } : {}),
+      ...(ttsVoiceFx === 'custom' ? { voiceFxParams: { ...ttsVoiceFxParams } } : {}),
     };
     const updates: Record<string, unknown> = {
       background: backgroundToSave,
@@ -1063,7 +1184,7 @@ async function saveScene(): Promise<void> {
     applyAppearanceToPreview();
     applyTransformToPreview();
     applyTtsToPreview();
-    setMessage(`Saved background, lighting, transform, ghost effect, voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}) & live assistant behavior.`);
+    setMessage(`Saved background, lighting, transform, ghost effect, voice (${engineLabel(ttsEngine)}${ttsEngine === 'off' ? '' : ` · ${selectedVoiceLabel()}`}${ttsVoiceFx !== 'none' ? ` · ${ttsVoiceFx}` : ''}) & live assistant behavior.`);
     void refreshAvatarThumbnail();
   } catch (error) {
     console.error('[editor] save failed', error);
@@ -1138,6 +1259,13 @@ async function loadScene(): Promise<void> {
     const rawSystemPrompt =
       rawTransform?.llmSystemPrompt ?? (row as unknown as Record<string, unknown>).llmSystemPrompt;
     llmSystemPrompt = normalizeLlmSystemPrompt(rawSystemPrompt);
+    ttsVoiceFx = normalizeVoiceFx(
+      rawTransform?.voiceFx ?? (row as unknown as Record<string, unknown>).voiceFx,
+    );
+    ttsVoiceFxParams = normalizeVoiceFxParams(
+      rawTransform?.voiceFxParams ??
+        (row as unknown as Record<string, unknown>).voiceFxParams,
+    );
     const rowTts = normalizeAvatarTts({ engine: row.tts_engine ?? 'pocket', voice: row.tts_voice ?? '' });
     ttsEngine = rowTts?.engine ?? 'pocket';
     const savedTtsVoice = rowTts?.voice ?? defaultVoiceFor(ttsEngine);
@@ -1164,6 +1292,7 @@ async function loadScene(): Promise<void> {
     showView('app');
     renderTtsEngineOptions();
     renderTtsVoiceOptions();
+    renderTtsVoiceFxOptions();
     updateTtsUI();
     updateAppearanceUI();
     updateSaveButton();
@@ -1195,6 +1324,21 @@ function bindEvents(): void {
   ttsVoiceSelect.addEventListener('change', () => {
     ttsVoice = normalizeSceneVoice(ttsEngine, ttsVoiceSelect.value);
     renderTtsVoiceOptions();
+    updateTtsUI();
+    applyTtsToPreview();
+  });
+  ttsVoiceFxSelect.addEventListener('change', () => {
+    ttsVoiceFx = normalizeVoiceFx(ttsVoiceFxSelect.value);
+    renderTtsVoiceFxOptions();
+    updateTtsUI();
+    applyTtsToPreview();
+  });
+  ttsVoiceFxCopyBtn.addEventListener('click', () => {
+    const preset = resolveVoiceFxParams(ttsVoiceFx);
+    if (!preset) return;
+    ttsVoiceFxParams = { ...preset };
+    ttsVoiceFx = 'custom';
+    renderTtsVoiceFxOptions();
     updateTtsUI();
     applyTtsToPreview();
   });
@@ -1542,6 +1686,8 @@ function exposeDebugApi(): void {
         transform: cloneAvatarTransform(transformPreset),
         ttsEngine,
         ttsVoice,
+        ttsVoiceFx,
+        ttsVoiceFxParams: { ...ttsVoiceFxParams },
         talkText,
         llmSystemPrompt,
         pocketVoices: pocketVoices.map((voice) => ({ ...voice })),
@@ -1563,6 +1709,7 @@ function exposeDebugApi(): void {
   };
 }
 
+buildVoiceFxControls();
 bindEvents();
 showView('loading');
 setLoading('Loading editor…', 'Checking configuration and admin session…');

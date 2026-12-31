@@ -51,10 +51,12 @@ import {
   normalizePocketVoiceAssets,
   normalizeTalkText,
   parseTtsEngine,
+  DEFAULT_TALK_TEXT,
   type AvatarTtsConfig,
   type PocketVoiceAsset,
   type TtsEngineId,
 } from './lib/ttsCatalog';
+import { normalizeVoiceFxParams, parseVoiceFx, type VoiceFxId, type VoiceFxParams } from './lib/voiceFx';
 import {
   drawStudioBackdrop,
   normalizeGhostEdges,
@@ -136,6 +138,8 @@ interface AvatarManifestEntry {
   ghost?: AvatarGhostSettings;
   talkText?: string;
   llmSystemPrompt?: string;
+  voiceFx?: VoiceFxId;
+  voiceFxParams?: VoiceFxParams;
   tts?: AvatarTtsConfig;
   likes?: number;
   visitors?: number;
@@ -239,6 +243,12 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   const llmSystemPrompt =
     normalizeLlmSystemPrompt(rawTransform?.llmSystemPrompt ?? raw.llmSystemPrompt ?? raw.llm_system_prompt) ||
     undefined;
+  const voiceFx = parseVoiceFx(rawTransform?.voiceFx ?? raw.voiceFx);
+  const rawVoiceFxParams = rawTransform?.voiceFxParams ?? raw.voiceFxParams;
+  const voiceFxParams =
+    voiceFx === 'custom' && rawVoiceFxParams && typeof rawVoiceFxParams === 'object'
+      ? normalizeVoiceFxParams(rawVoiceFxParams)
+      : undefined;
   const tts = normalizeAvatarTts(raw.tts);
   if (tts && talkText) tts.text = talkText;
   const assetPath = typeof raw.assetPath === 'string' && raw.assetPath.trim() ? raw.assetPath.trim() : undefined;
@@ -263,6 +273,8 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     ...(ghost ? { ghost } : {}),
     ...(talkText ? { talkText } : {}),
     ...(llmSystemPrompt ? { llmSystemPrompt } : {}),
+    ...(voiceFx && voiceFx !== 'none' ? { voiceFx } : {}),
+    ...(voiceFxParams ? { voiceFxParams } : {}),
     ...(tts ? { tts } : {}),
   };
 }
@@ -759,11 +771,10 @@ function installFrameRateLimit(target: GaussianSplatRenderer): void {
 // Per-avatar TTS comes from the manifest (set in Avatar Studio). `?tts=` and
 // `?voice=` remain available as local overrides for experiments.
 const TTS_SEED = 7;
-const TTS_MAGIC_TEXT =
-  'By the starlight of the ancient forest, I summon a little magic just for you! Behold!';
-let activeTalkText = TTS_MAGIC_TEXT;
+let activeTalkText = DEFAULT_TALK_TEXT;
 const TTS_QUERY_ENGINE = parseTtsEngine(params.get('tts'));
 const TTS_VOICE_QUERY = (params.get('voice') ?? '').trim();
+const TTS_VOICE_FX_QUERY = parseVoiceFx(params.get('voiceFx'));
 const TTS_ENV_ENGINE = import.meta.env.DEV
   ? (parseTtsEngine(import.meta.env.VITE_TTS_ENGINE as string | undefined) ?? 'pocket')
   : null;
@@ -1114,6 +1125,8 @@ let liveTextEmotion: LlmEmotionTag | null = null;
 type TtsMode = 'off' | 'loading' | 'playing';
 let activeTtsEngine: TtsEngineId = 'off';
 let activeTtsVoice = '';
+let activeVoiceFx: VoiceFxId = 'none';
+let activeVoiceFxParams: VoiceFxParams | null = null;
 let clonedVoiceAsset: PocketVoiceAsset | null = null;
 let ttsSource: 'query' | 'avatar' | 'env' | 'off' | 'override' = 'off';
 const pocketWebGpuPlayer = new PocketWebGpuPlayer(POCKET_WEBGPU_BACKEND, 'webgpu');
@@ -1160,7 +1173,19 @@ function configureTtsForAvatar(override?: TtsConfigOverride): void {
   const avatarTts = override ? override.tts : avatar.tts;
   const pocketVoiceList = override ? override.pocketVoices : avatarManifest.pocketVoices;
   const configuredTalkText = override ? override.tts.text : (avatar.tts?.text ?? avatar.talkText);
-  activeTalkText = normalizeTalkText(configuredTalkText) || TTS_MAGIC_TEXT;
+  activeTalkText = normalizeTalkText(configuredTalkText) || DEFAULT_TALK_TEXT;
+  const configuredVoiceFx =
+    TTS_VOICE_FX_QUERY ??
+    (override ? override.tts.voiceFx : (avatar.voiceFx ?? avatar.tts?.voiceFx)) ??
+    'none';
+  const configuredVoiceFxParams = override
+    ? override.tts.voiceFxParams
+    : avatar.voiceFxParams;
+  activeVoiceFx = configuredVoiceFx;
+  activeVoiceFxParams =
+    activeVoiceFx === 'custom' ? normalizeVoiceFxParams(configuredVoiceFxParams) : null;
+  pocketWebGpuPlayer.setVoiceFx(activeVoiceFx, activeVoiceFxParams ?? undefined);
+  pocketCpuPlayer.setVoiceFx(activeVoiceFx, activeVoiceFxParams ?? undefined);
   let engine: TtsEngineId | null;
   let voice: string;
   let source: typeof ttsSource;
@@ -1535,11 +1560,11 @@ function activeVoiceLabel(): string {
 
 function talkStatusSuffix(): string {
   if (!talking) return '';
-  const verb = liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'speaking magic';
+  const verb = liveEnabled && livePhase === 'speaking' ? 'speaking reply' : 'speaking voice';
   if (ttsMode === 'loading') {
     if (ttsProgressText) return ttsProgressText;
     if (usesClonedPocket() && clonedVoiceAsset) return `loading PocketTTS clone ${clonedVoiceAsset.label}…`;
-    return 'summoning voice…';
+    return 'preparing voice…';
   }
   if (ttsMode === 'playing') {
     const voiceLabel = usesClonedPocket() && clonedVoiceAsset
@@ -4138,6 +4163,9 @@ function applyAvatarAppearance(): void {
 async function loadAvatar(): Promise<void> {
   try {
     await resolveAvatar();
+    // Keep any already-created LLM client in sync in case the user interacted
+    // before the manifest finished resolving.
+    llmClient?.setSystemPrompt(avatar.llmSystemPrompt);
     configureTtsForAvatar();
     initializeAvatarEngagement();
     progressPill.textContent = 'Loading…';
@@ -4256,6 +4284,8 @@ async function loadAvatar(): Promise<void> {
         ghost: item.ghost ?? null,
         talkText: item.talkText ?? null,
         llmSystemPrompt: item.llmSystemPrompt ?? null,
+        voiceFx: item.voiceFx ?? null,
+        voiceFxParams: item.voiceFxParams ?? null,
         tts: item.tts ?? null,
         likes: item.likes ?? 0,
         visitors: item.visitors ?? 0,
@@ -4379,6 +4409,8 @@ async function loadAvatar(): Promise<void> {
         return {
           engine: activeTtsEngine,
           voice: activeTtsVoice,
+          voiceFx: activeVoiceFx,
+          voiceFxParams: activeVoiceFxParams ? { ...activeVoiceFxParams } : null,
           clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
           source: ttsSource,
         };
@@ -4431,6 +4463,8 @@ async function loadAvatar(): Promise<void> {
         activeEngine: activeTtsEngine,
         configuredVoice: activeTtsVoice,
         voice: activeTtsVoice,
+        voiceFx: activeVoiceFx,
+        voiceFxParams: activeVoiceFxParams ? { ...activeVoiceFxParams } : null,
         text: activeTalkText,
         clonedVoice: clonedVoiceAsset ? { ...clonedVoiceAsset } : null,
         ttsSource,
