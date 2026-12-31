@@ -188,40 +188,96 @@ try {
     locale: 'en-US',
   });
   let supabaseManifestRequests = 0;
-  await context.route('https://test.supabase.co/rest/v1/rpc/get_avatar_manifest', async (route) => {
-    supabaseManifestRequests += 1;
-    await route.fulfill({
-      status: 200,
-      contentType: 'application/json',
-      body: JSON.stringify({
-        default: 'elf-me-01-refined',
-        avatars: [
-          {
-            id: 'elf-me-01-refined',
-            label: 'Elf me 01',
-            subtitle: 'LAM-20K · remote manifest · 20,018 Gaussians · 4.1 MB ZIP',
-            url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
-            background: { mode: 'gradient', from: '#052e2b', to: '#0ea5e9' },
-            lighting: { color: '#ffb36b', intensity: 0.6, brightness: 1.1, x: 70, y: 30, z: 75 },
-            transform: {
-              position: { x: 0.12, y: -0.04, z: 0 },
-              scale: 0.9,
-              orientation: { yaw: 12, pitch: 0, roll: 0 },
-              talkText: 'Remote hello from the avatar.',
-              llmSystemPrompt: 'You are a helpful starlit guide.',
+  const publicEngagement = {
+    likedIds: new Set(),
+    likes: 7,
+    visitors: 42,
+    views: 61,
+    likeCalls: [],
+    stateCalls: [],
+    viewCalls: [],
+  };
+  await context.route('https://test.supabase.co/rest/v1/rpc/**', async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    const body = JSON.parse(request.postData() || '{}');
+    if (path.endsWith('/get_avatar_manifest')) {
+      supabaseManifestRequests += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          default: 'elf-me-01-refined',
+          avatars: [
+            {
+              id: 'elf-me-01-refined',
+              label: 'Elf me 01',
+              subtitle: 'LAM-20K · remote manifest · 20,018 Gaussians · 4.1 MB ZIP',
+              url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+              background: { mode: 'gradient', from: '#052e2b', to: '#0ea5e9' },
+              lighting: { color: '#ffb36b', intensity: 0.6, brightness: 1.1, x: 70, y: 30, z: 75 },
+              transform: {
+                position: { x: 0.12, y: -0.04, z: 0 },
+                scale: 0.9,
+                orientation: { yaw: 12, pitch: 0, roll: 0 },
+                talkText: 'Remote hello from the avatar.',
+                llmSystemPrompt: 'You are a helpful starlit guide.',
+              },
+              tts: { engine: 'pocket-cpu', voice: 'marius' },
+              likes: publicEngagement.likes,
+              visitors: publicEngagement.visitors,
+              views: publicEngagement.views,
             },
-            tts: { engine: 'pocket-cpu', voice: 'marius' },
-          },
-        ],
-        pocketVoices: [
-          {
-            id: 'remote-clone',
-            label: 'Remote clone',
-            url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
-          },
-        ],
-      }),
-    });
+          ],
+          pocketVoices: [
+            {
+              id: 'remote-clone',
+              label: 'Remote clone',
+              url: `${origin}${BASE}avatars/elf-me-01-refined.zip`,
+            },
+          ],
+        }),
+      });
+      return;
+    }
+    if (path.endsWith('/get_avatar_likes')) {
+      publicEngagement.stateCalls.push(body);
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(Array.from(publicEngagement.likedIds)),
+      });
+      return;
+    }
+    if (path.endsWith('/record_avatar_view')) {
+      publicEngagement.viewCalls.push(body);
+      publicEngagement.views += 1;
+      if (publicEngagement.visitors === 42) publicEngagement.visitors += 1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          visitor_count: publicEngagement.visitors,
+          view_count: publicEngagement.views,
+        }),
+      });
+      return;
+    }
+    if (path.endsWith('/toggle_avatar_like')) {
+      publicEngagement.likeCalls.push(body);
+      const id = String(body.p_avatar_id ?? '');
+      const liked = !publicEngagement.likedIds.has(id);
+      if (liked) publicEngagement.likedIds.add(id);
+      else publicEngagement.likedIds.delete(id);
+      publicEngagement.likes += liked ? 1 : -1;
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({ liked, likes: publicEngagement.likes }),
+      });
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: 'application/json', body: '{}' });
   });
   const page = await context.newPage();
   const requests = [];
@@ -278,6 +334,53 @@ try {
   assert(info.avatar === 'elf-me-01-refined' && info.splats === 20018, `Pages avatar failed to load: ${JSON.stringify(info)}`);
   assert(info.manifestSource === 'supabase', `Pages lab should load the Supabase manifest, got ${info.manifestSource}`);
   assert(supabaseManifestRequests >= 1, 'Supabase manifest RPC was not requested.');
+  await page.waitForFunction(
+    () => {
+      const engagement = window.__gaussianLab?.getAvatarEngagement?.();
+      return engagement?.visible === true && engagement.likes === 7;
+    },
+    null,
+    { timeout: 5000 },
+  );
+  const engagementInitial = await page.evaluate(() => ({
+    engagement: window.__gaussianLab.getAvatarEngagement(),
+    text: document.getElementById('lab-like-count')?.textContent ?? '',
+    hidden: document.getElementById('lab-like-btn')?.hidden ?? true,
+    pressed: document.getElementById('lab-like-btn')?.getAttribute('aria-pressed') ?? '',
+    visitorId: localStorage.getItem('avatar-studio.visitor-id'),
+    avatar: window.__gaussianLab.avatars.find((item) => item.id === 'elf-me-01-refined'),
+  }));
+  assert(
+    engagementInitial.engagement.likes === 7 && engagementInitial.engagement.liked === false &&
+      engagementInitial.engagement.visible === true && engagementInitial.text === '7' &&
+      engagementInitial.hidden === false && engagementInitial.pressed === 'false' &&
+      /^[0-9a-f-]{36}$/i.test(engagementInitial.visitorId ?? '') &&
+      engagementInitial.avatar?.likes === 7 && engagementInitial.avatar?.visitors === 43 &&
+      engagementInitial.avatar?.views === 62,
+    `Public avatar engagement initial state mismatch: ${JSON.stringify(engagementInitial)}`,
+  );
+  await page.click('#lab-like-btn');
+  await page.waitForFunction(
+    () =>
+      window.__gaussianLab?.getAvatarEngagement?.().likes === 8 &&
+      window.__gaussianLab?.getAvatarEngagement?.().liked === true &&
+      document.getElementById('lab-like-count')?.textContent === '8' &&
+      document.getElementById('lab-like-btn')?.getAttribute('aria-pressed') === 'true',
+    null,
+    { timeout: 5000 },
+  );
+  assert(
+    publicEngagement.likeCalls.length === 1 &&
+      publicEngagement.likeCalls[0].p_avatar_id === 'elf-me-01-refined' &&
+      publicEngagement.likeCalls[0].p_voter_id === engagementInitial.visitorId &&
+      publicEngagement.stateCalls.length === 1 &&
+      publicEngagement.stateCalls[0].p_voter_id === engagementInitial.visitorId &&
+      publicEngagement.viewCalls.length === 1 &&
+      publicEngagement.viewCalls[0].p_avatar_id === 'elf-me-01-refined' &&
+      publicEngagement.viewCalls[0].p_visitor_id === engagementInitial.visitorId &&
+      publicEngagement.viewCalls[0].p_share_token === null,
+    `Public avatar engagement RPC payload mismatch: ${JSON.stringify(publicEngagement)}`,
+  );
   assert(info.subtitle.includes('LAM-20K') && info.subtitle.includes('remote manifest'), `Unexpected subtitle: ${info.subtitle}`);
   assert(Array.isArray(info.avatars) && info.avatars.length === 1, `Unexpected manifest avatars: ${JSON.stringify(info.avatars)}`);
   assert(
@@ -584,6 +687,7 @@ try {
   const shareContext = await browser.newContext({ viewport: { width: 1280, height: 800 } });
   const shareToken = 'P' + 'r'.repeat(42);
   const shareErrors = [];
+  const shareViewCalls = [];
   let shareManifestCalls = 0;
   let shareSignedRequests = 0;
   await shareContext.route('https://test.supabase.co/**', async (route) => {
@@ -615,6 +719,29 @@ try {
           ],
           pocketVoices: [],
         }),
+      });
+      return;
+    }
+    if (path.endsWith('/rest/v1/rpc/get_avatar_likes')) {
+      await route.fulfill({ status: 200, contentType: 'application/json', headers: cors, body: '[]' });
+      return;
+    }
+    if (path.endsWith('/rest/v1/rpc/record_avatar_view')) {
+      shareViewCalls.push(JSON.parse(request.postData() || '{}'));
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: cors,
+        body: JSON.stringify({ visitor_count: 1, view_count: 1 }),
+      });
+      return;
+    }
+    if (path.endsWith('/rest/v1/rpc/toggle_avatar_like')) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        headers: cors,
+        body: JSON.stringify({ liked: false, likes: 0 }),
       });
       return;
     }
@@ -745,6 +872,7 @@ try {
     manifestSource: window.__gaussianLab?.manifestSource,
     shared: window.__gaussianLab?.shared,
     pickerHidden: document.getElementById('lab-avatar-picker')?.hidden,
+    likeHidden: document.getElementById('lab-like-btn')?.hidden === true,
     robots: document.querySelector('meta[name="robots"]')?.getAttribute('content') ?? '',
     referrer: document.querySelector('meta[name="referrer"]')?.getAttribute('content') ?? '',
     background: window.__gaussianLab?.getBackground?.(),
@@ -754,7 +882,7 @@ try {
     shareState.avatar === 'private-avatar' &&
       shareState.manifestSource === 'share' &&
       shareState.shared === true &&
-      shareState.pickerHidden === true &&
+      shareState.pickerHidden === true && shareState.likeHidden === true &&
       shareState.robots === 'noindex,nofollow' &&
       shareState.referrer === 'no-referrer' &&
       shareState.background?.mode === 'image' &&
@@ -768,6 +896,15 @@ try {
   assert(
     shareSignedRequests >= 2,
     `Private share page did not request signed URLs for ZIP/background (requests: ${shareSignedRequests}).`,
+  );
+  assert(
+    shareViewCalls.some(
+      (call) => call.p_avatar_id === 'private-avatar' && call.p_share_token === shareToken,
+    ) &&
+      shareViewCalls.some(
+        (call) => call.p_avatar_id === 'elf-me-01-refined' && call.p_share_token === null,
+      ),
+    `Avatar view tracking did not include public/private share calls: ${JSON.stringify(shareViewCalls)}`,
   );
 
   // Revoked/invalid share token must not fall back to the default avatar.
@@ -874,6 +1011,9 @@ try {
       },
       tts_engine: 'pocket',
       tts_voice: 'alba',
+      like_count: 12,
+      visitor_count: 42,
+      view_count: 61,
     },
   ];
   let adminPocketVoices = [];
@@ -1209,6 +1349,9 @@ try {
     cardSelects: document.querySelectorAll('.admin-avatar-card select').length,
     hasVoiceForm: Boolean(document.getElementById('admin-voice-form')),
     nameValue: document.querySelector('.admin-name-input')?.value ?? '',
+    likeBadge: document.querySelector('.admin-card-stats [data-stat="likes"] span')?.textContent?.trim() ?? '',
+    visitorBadge: document.querySelector('.admin-card-stats [data-stat="visitors"] span')?.textContent?.trim() ?? '',
+    statsTitle: document.querySelector('.admin-card-stats')?.getAttribute('title') ?? '',
   }));
   assert(
     cardInfo.cards === 1 &&
@@ -1221,8 +1364,11 @@ try {
   assert(
     cardInfo.thumbSrc.includes('favicon.svg') &&
       cardInfo.thumbCrossOrigin === 'anonymous' &&
-      cardInfo.nameValue === 'Elf me 01',
-    `Admin card thumbnail/name mismatch: ${JSON.stringify(cardInfo)}`,
+      cardInfo.nameValue === 'Elf me 01' &&
+      cardInfo.likeBadge === '12' && cardInfo.visitorBadge === '42' &&
+      /12 likes/.test(cardInfo.statsTitle) && /42 unique visitors/.test(cardInfo.statsTitle) &&
+      /61 total views/.test(cardInfo.statsTitle),
+    `Admin card thumbnail/name/engagement badges mismatch: ${JSON.stringify(cardInfo)}`,
   );
 
   await adminAppPage.click('button[data-action="favorite"]');
@@ -1753,7 +1899,7 @@ try {
 
   console.log('[pages-smoke] PASS — staged Pages site works under /avatar-studio/: lab root, manifest, avatar, notices, admin/avatar editor/scene editor, clean main page, MediaPipe subpath, face-follow tracking, watermark/disclosure.');
 } catch (error) {
-  console.error('[pages-smoke] FAIL —', error instanceof Error ? error.message : error);
+  console.error('[pages-smoke] FAIL —', error instanceof Error ? error.stack || error.message : error);
   if (pageErrors.length) console.error('[pages-smoke] page errors:', pageErrors);
   if (consoleErrors.length) console.error('[pages-smoke] console errors:', consoleErrors);
   if (failedRequests.length) console.error('[pages-smoke] failed requests:', failedRequests);

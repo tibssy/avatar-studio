@@ -171,6 +171,12 @@
         The Live button is optional and only begins listening after you press it.
       </p>
       <p>
+        <strong>Likes and visitor stats:</strong> the lab stores an anonymous random browser ID in local
+        storage to count one like per browser and unique visitors per avatar. Only that ID, timestamps and
+        aggregate view counts are stored in Supabase; no IP address, email or account is recorded. Private
+        share-link views are counted with the share token. Clearing browser storage resets the local ID.
+      </p>
+      <p>
         <strong>Gemini BYOK privacy:</strong> the optional Gemini cloud backend uses a key supplied by the
         user and stored only in that browser. Enabling it sends chat transcripts and the key directly to
         Google's Generative Language API; local speech recognition and TTS remain on-device. The key can

@@ -77,6 +77,13 @@ import { TinyAsrLiveClient, type TinyAsrState } from './lib/tinyasr/tinyasrClien
 import { tinyAsrLanguageName, type TinyAsrUtterance } from './lib/tinyasr/protocol';
 import { markdownToPlainText, renderMarkdown } from './lib/markdown';
 import { stripLlmEmotionTags, type LlmEmotionCue, type LlmEmotionTag } from './lib/llm/emotionTags';
+import {
+  fetchLikedAvatarIds,
+  getVisitorId,
+  recordAvatarView,
+  toggleAvatarLike,
+  type AvatarEngagementConfig,
+} from './lib/avatarEngagement';
 import { emotionArkitWeights } from './lib/llm/emotionExpression';
 import { LocalLlmClient } from './lib/llm/llmClient';
 import {
@@ -130,6 +137,9 @@ interface AvatarManifestEntry {
   talkText?: string;
   llmSystemPrompt?: string;
   tts?: AvatarTtsConfig;
+  likes?: number;
+  visitors?: number;
+  views?: number;
 }
 
 interface AvatarManifest {
@@ -208,6 +218,11 @@ function normalizePocketVoices(value: unknown): PocketVoiceAsset[] {
   }));
 }
 
+function normalizeCount(value: unknown): number | undefined {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : undefined;
+}
+
 function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Record<string, unknown>;
@@ -229,6 +244,9 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
   const assetPath = typeof raw.assetPath === 'string' && raw.assetPath.trim() ? raw.assetPath.trim() : undefined;
   const backgroundPath =
     typeof raw.backgroundPath === 'string' && raw.backgroundPath.trim() ? raw.backgroundPath.trim() : undefined;
+  const likes = normalizeCount(raw.likes);
+  const visitors = normalizeCount(raw.visitors);
+  const views = normalizeCount(raw.views);
   return {
     id: raw.id,
     label: typeof raw.label === 'string' ? raw.label : undefined,
@@ -236,6 +254,9 @@ function normalizeManifestEntry(value: unknown): AvatarManifestEntry | null {
     subtitle: raw.subtitle,
     ...(assetPath ? { assetPath } : {}),
     ...(backgroundPath ? { backgroundPath } : {}),
+    ...(likes !== undefined ? { likes } : {}),
+    ...(visitors !== undefined ? { visitors } : {}),
+    ...(views !== undefined ? { views } : {}),
     ...(background ? { background } : {}),
     ...(lighting ? { lighting } : {}),
     ...(transform ? { transform } : {}),
@@ -480,6 +501,8 @@ const subtitle = need<HTMLSpanElement>('lab-subtitle');
 const progressPill = need<HTMLSpanElement>('lab-progress');
 const avatarPicker = need<HTMLLabelElement>('lab-avatar-picker');
 const avatarSelect = need<HTMLSelectElement>('lab-avatar-select');
+const likeBtn = need<HTMLButtonElement>('lab-like-btn');
+const likeCountEl = need<HTMLSpanElement>('lab-like-count');
 const loader = need<HTMLDivElement>('lab-loader');
 const loaderText = need<HTMLSpanElement>('lab-loader-text');
 const errorBox = need<HTMLDivElement>('lab-error');
@@ -854,6 +877,118 @@ function renderAvatarPicker(manifest: AvatarManifest, selectedId: string): void 
     window.location.assign(next.href);
   };
   avatarPicker.hidden = false;
+}
+
+const ENGAGEMENT_CONFIG: AvatarEngagementConfig | null =
+  SUPABASE_URL && SUPABASE_ANON_KEY
+    ? { supabaseUrl: SUPABASE_URL, anonKey: SUPABASE_ANON_KEY }
+    : null;
+let likeCount = 0;
+let likedByVisitor = false;
+let likeBusy = false;
+let engagementToken = 0;
+let likeRevision = 0;
+
+function canLikeCurrentAvatar(): boolean {
+  return (
+    !EMBEDDED &&
+    manifestSource === 'supabase' &&
+    Boolean(ENGAGEMENT_CONFIG) &&
+    avatarManifest.avatars.some((entry) => entry.id === avatarId)
+  );
+}
+
+function syncLikeUi(): void {
+  const visible = canLikeCurrentAvatar();
+  likeBtn.hidden = !visible;
+  if (!visible) return;
+  const label = avatar.label?.trim() || avatar.id;
+  likeCountEl.textContent = String(likeCount);
+  likeBtn.classList.toggle('is-liked', likedByVisitor);
+  likeBtn.setAttribute('aria-pressed', String(likedByVisitor));
+  likeBtn.disabled = likeBusy;
+  likeBtn.setAttribute(
+    'aria-label',
+    likedByVisitor
+      ? `Unlike ${label} (${likeCount} likes)`
+      : `Like ${label} (${likeCount} likes)`,
+  );
+  likeBtn.title = likeButtonTitle(label);
+}
+
+function likeButtonTitle(label: string): string {
+  return likedByVisitor ? `Liked · ${likeCount} likes — click to remove` : `Like ${label} · ${likeCount} likes`;
+}
+
+function initializeAvatarEngagement(): void {
+  const requestToken = ++engagementToken;
+  const revision = ++likeRevision;
+  likeCount = normalizeCount(avatar.likes) ?? 0;
+  likedByVisitor = false;
+  likeBusy = false;
+  syncLikeUi();
+  if (!ENGAGEMENT_CONFIG || EMBEDDED) return;
+  if (manifestSource !== 'supabase' && manifestSource !== 'share') return;
+  const config = ENGAGEMENT_CONFIG;
+  const visitorId = getVisitorId();
+  const currentId = avatar.id;
+  const shareToken = manifestSource === 'share' ? (params.get('share') ?? '').trim() : '';
+  if (manifestSource === 'supabase') {
+    void fetchLikedAvatarIds(config, visitorId)
+      .then((ids) => {
+        if (requestToken !== engagementToken || revision !== likeRevision || currentId !== avatarId) return;
+        likedByVisitor = ids.has(currentId);
+        syncLikeUi();
+      })
+      .catch((error) => {
+        console.warn('[lab] Could not load avatar likes.', error);
+      });
+  }
+  void recordAvatarView(config, currentId, visitorId, shareToken || null)
+    .then((result) => {
+      if (requestToken !== engagementToken || currentId !== avatarId) return;
+      const entry = avatarManifest.avatars.find((item) => item.id === currentId);
+      if (entry) {
+        entry.visitors = result.visitorCount;
+        entry.views = result.viewCount;
+      }
+    })
+    .catch((error) => {
+      console.warn('[lab] Could not record avatar view.', error);
+    });
+}
+
+async function handleLikeClick(): Promise<void> {
+  if (likeBusy || !ENGAGEMENT_CONFIG || !canLikeCurrentAvatar()) return;
+  const config = ENGAGEMENT_CONFIG;
+  const currentId = avatarId;
+  const visitorId = getVisitorId();
+  const previousLiked = likedByVisitor;
+  const previousCount = likeCount;
+  likeRevision += 1;
+  likeBusy = true;
+  likedByVisitor = !previousLiked;
+  likeCount = Math.max(0, previousCount + (likedByVisitor ? 1 : -1));
+  syncLikeUi();
+  try {
+    const result = await toggleAvatarLike(config, currentId, visitorId);
+    if (currentId !== avatarId) return;
+    likedByVisitor = result.liked;
+    likeCount = result.likes;
+    const entry = avatarManifest.avatars.find((item) => item.id === currentId);
+    if (entry) entry.likes = result.likes;
+  } catch (error) {
+    if (currentId !== avatarId) return;
+    likedByVisitor = previousLiked;
+    likeCount = previousCount;
+    console.warn('[lab] Could not save like.', error);
+    setStatus('Could not save like — try again.', true);
+  } finally {
+    if (currentId === avatarId) {
+      likeBusy = false;
+      syncLikeUi();
+    }
+  }
 }
 
 async function resolveSharedAvatar(token: string): Promise<void> {
@@ -3736,6 +3871,9 @@ function setManualEmotion(emotion: LlmEmotionTag | null): void {
 }
 
 function bindControls(): void {
+  likeBtn.addEventListener('click', () => {
+    void handleLikeClick();
+  });
   liveBtn.addEventListener('click', () => {
     if (liveEnabled) stopLiveStt();
     else if (selectedLlmModelId() === GEMINI_MODEL_ID && !geminiApiKey) {
@@ -3980,6 +4118,7 @@ async function loadAvatar(): Promise<void> {
   try {
     await resolveAvatar();
     configureTtsForAvatar();
+    initializeAvatarEngagement();
     progressPill.textContent = 'Loading…';
     loader.hidden = false;
     loaderText.textContent = 'Downloading lightweight avatar…';
@@ -4097,7 +4236,15 @@ async function loadAvatar(): Promise<void> {
         talkText: item.talkText ?? null,
         llmSystemPrompt: item.llmSystemPrompt ?? null,
         tts: item.tts ?? null,
+        likes: item.likes ?? 0,
+        visitors: item.visitors ?? 0,
+        views: item.views ?? 0,
       })),
+      getAvatarEngagement: () => ({
+        likes: likeCount,
+        liked: likedByVisitor,
+        visible: !likeBtn.hidden,
+      }),
       pocketVoices: avatarManifest.pocketVoices,
       getExpressionData: () => ({ ...currentWeights }),
       getGhost: () => ({

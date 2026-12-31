@@ -31,6 +31,9 @@ interface AvatarRow {
   sort_order: number;
   is_favorite: boolean;
   thumbnail_url: string | null;
+  like_count?: number | null;
+  visitor_count?: number | null;
+  view_count?: number | null;
   background?: unknown;
   tts_engine: string;
   tts_voice: string;
@@ -92,6 +95,7 @@ const PORTRAIT_MIME: Record<string, string> = {
 
 type IconName =
   | 'edit'
+  | 'heart'
   | 'star'
   | 'starFilled'
   | 'open'
@@ -107,6 +111,7 @@ type IconName =
 function icon(name: IconName): string {
   const paths: Record<IconName, string> = {
     edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/>',
+    heart: '<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/>',
     star: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z"/>',
     starFilled: '<path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6-5.4-2.9L6.6 19.7l1-6L3.2 9.4l6.1-.9Z" fill="currentColor"/>',
     open: '<path d="M14 4h6v6"/><path d="M20 4 10 14"/><path d="M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"/>',
@@ -432,6 +437,10 @@ function renderAvatars(): void {
       const idUrl = encodeURIComponent(row.id);
       const thumb = row.resolved_thumbnail_url ? escapeHtml(row.resolved_thumbnail_url) : '';
       const token = row.share_token ? encodeURIComponent(row.share_token) : '';
+      const likes = Math.max(0, Number(row.like_count) || 0);
+      const visitors = Math.max(0, Number(row.visitor_count) || 0);
+      const views = Math.max(0, Number(row.view_count) || 0);
+      const statsTitle = `${likes} like${likes === 1 ? '' : 's'} · ${visitors} unique visitor${visitors === 1 ? '' : 's'} · ${views} total view${views === 1 ? '' : 's'}`;
       const labHref = row.published
         ? `./gaussian-lab.html?avatar=${idUrl}`
         : token
@@ -463,6 +472,10 @@ function renderAvatars(): void {
           <div class="admin-card-body">
             <input class="admin-name-input" data-edit="label" type="text" value="${label}" aria-label="Avatar name" spellcheck="false" />
             <input class="admin-subtitle-input" data-edit="subtitle" type="text" value="${subtitle}" aria-label="Avatar subtitle" placeholder="Subtitle" spellcheck="false" />
+            <div class="admin-card-stats" title="${escapeHtml(statsTitle)}" aria-label="${escapeHtml(statsTitle)}">
+              <span class="admin-stat-pill admin-stat-likes" data-stat="likes" title="${likes} likes" aria-label="${likes} likes">${icon('heart')}<span>${likes}</span></span>
+              <span class="admin-stat-pill admin-stat-visitors" data-stat="visitors" title="${visitors} unique visitors · ${views} total views" aria-label="${visitors} unique visitors, ${views} total views">${icon('eye')}<span>${visitors}</span></span>
+            </div>
             <div class="admin-card-foot">
               <div class="admin-card-actions">
                 ${labLink}

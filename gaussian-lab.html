@@ -95,6 +95,10 @@
           <label id="lab-avatar-picker" class="lab-avatar-picker" hidden>
             <select id="lab-avatar-select" class="lab-avatar-select" aria-label="Choose avatar"></select>
           </label>
+          <button id="lab-like-btn" class="lab-btn lab-like-btn" type="button" hidden aria-pressed="false" aria-label="Like avatar" title="Like avatar">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z"/></svg>
+            <span id="lab-like-count" class="lab-like-count">0</span>
+          </button>
           <select id="lab-llm-model" class="lab-live-model-select" aria-label="Live LLM model"></select>
           <button id="lab-gemini-key-btn" class="lab-btn lab-icon-btn" type="button" hidden aria-label="Gemini API key" title="Gemini API key (BYOK)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="15" r="3.2"/><path d="M10.4 12.6 19 4m-4 0h4v4m-6 2 2 2"/></svg></button>
           <div id="lab-llm-download" class="lab-llm-download" role="status" aria-live="polite" title="LLM download/load state">

@@ -786,6 +786,47 @@ button {
   display: none;
 }
 
+.lab-like-btn {
+  gap: 4px;
+  padding: 0 10px;
+  height: 36px;
+}
+
+.lab-like-btn[hidden] {
+  display: none;
+}
+
+.lab-like-btn svg {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.lab-like-btn.is-liked {
+  border-color: rgba(251, 113, 133, 0.42);
+  color: #fda4af;
+}
+
+.lab-like-btn.is-liked svg {
+  fill: #fb7185;
+  stroke: #fb7185;
+}
+
+.lab-like-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.lab-like-count {
+  min-width: 0.7em;
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .lab-gemini-panel {
   width: min(360px, calc(100vw - 28px));
   padding: 11px 13px;
@@ -1216,6 +1257,11 @@ button {
     max-width: 148px;
     flex: 1 1 120px;
     font-size: 0.68rem;
+  }
+
+  .lab-like-btn {
+    height: 34px;
+    padding: 0 8px;
   }
 
   .lab-llm-download {

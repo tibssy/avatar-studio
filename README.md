@@ -86,7 +86,8 @@ auto-clear — **Talk**, **Blink**, then **Recenter** and **Reset view**) sit to
 **WebGL2 · 3DGS** and **60 FPS** sit top right (no splat count; the manual cap toggles 30/60
 and idle/listening rendering automatically drops to 24 fps to save GPU while active Live turns and
 interactions stay at the manual cap; `?perf=1` shows a small frame/long-task debug overlay). The bottom-center call
-group holds the **Track face** and **Live** icon buttons, the LLM model selector
+group holds the **Track face** and **Live** icon buttons, the published **Avatar** selector, the
+heart **Like** button with count (visible for Supabase-hosted published avatars), the LLM model selector
 (LFM3-1.7B / LFM2.5-1.2B / LFM2.5-350M plus the optional Gemini 3.5 Flash-Lite BYOK option), the Gemini
 key-panel button (shown when Gemini is selected), the download/progress indicator, and an **Unload model**
 icon button (disabled until a model is loaded/loading; click to release the local model or cancel a
@@ -289,7 +290,18 @@ and falls back to the static `public/avatars/manifest.json` when Supabase is not
 or unreachable. Absolute `https://` URLs are accepted for `url` and `pocketVoices[].url`, so assets
 can live in Supabase Storage or any CDN.
 
-### Private avatar links
+### Avatar likes and visitor counters
+
+Published avatars can be liked from the lab HUD (one like per browser per avatar, toggleable). Likes and
+visits use a random UUID stored in `localStorage['avatar-studio.visitor-id']`; no IP, email or account is
+stored. Supabase `0013_avatar_engagement.sql` creates `avatar_likes` / `avatar_views` and RPCs
+`toggle_avatar_like`, `get_avatar_likes`, and `record_avatar_view`; `get_avatar_manifest()` includes
+`likes`, `visitors`, and `views`. The public page records a view once per page load (skipped for static,
+embedded and thumbnail-preview loads) and calls `record_avatar_view` with the private share token for
+unlisted links. Studio admin cards show heart (likes) and eye (unique visitors) badges with total views in
+the tooltip. Likes are public-only; the like button is hidden on private share links.
+
+## Private avatar links
 
 The **publish** toggle controls public visibility:
 
@@ -395,7 +407,7 @@ The static `/admin.html` page (**Gaussian Avatar Studio**) uses **Supabase Auth 
 Setup (apply new migrations to the `avatar-studio` project; documented for reproductions):
 
 1. Create a Supabase project and run `supabase/migrations/0001_avatars.sql` through
-   `0012_private_avatar_links.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`
+   `0013_avatar_engagement.sql` in the SQL Editor (in order). They create `public.avatars` (including `background`/`lighting`/`transform`/like/visitor counters
    presets, `is_favorite`, `thumbnail_url`, `tts_engine`, `tts_voice`, `background_path`,
    `thumbnail_path` and `share_token`), `public.pocket_voices`, `public.avatar_jobs` and
    `public.admins`, RLS policies, the `get_avatar_manifest()`, `get_shared_avatar(text)`,
@@ -540,6 +552,7 @@ src/
   avatarGhost.ts               shared per-avatar transparency/ghost-edge preset schema + normalization
   avatarTransform.ts           shared per-avatar position/size/orientation preset schema + normalization
   lib/avatarStorage.ts         private avatar bucket helpers, share tokens, signed URLs and object copy/remove
+  lib/avatarEngagement.ts      anonymous visitor ID, avatar likes and visitor/view tracking RPCs
   thumbnails.ts                hidden-lab-iframe thumbnail capture for admin/Editor/avatar sculpt editor
   lib/avatarTracking.ts        lazy MediaPipe landmark + blendshape loader, face target (base-path aware)
   lib/pocketWebgpuTts.ts       PocketTTS streaming player for WebGPU/CPU workers (built-in + cloned voices), chunk scheduler + envelope mouth
@@ -579,6 +592,7 @@ supabase/migrations/0009_avatar_job_lam80k_mode.sql  allow LAM 80k job mode
 supabase/migrations/0010_avatar_job_morph_modes.sql  allow full/reduced 30-morph variants
 supabase/migrations/0011_tts_models_bucket.sql  public tts-models storage bucket (hosted PocketTTS voices)
 supabase/migrations/0012_private_avatar_links.sql  private avatar bucket, share tokens/RPC and signed-URL policies
+supabase/migrations/0013_avatar_engagement.sql  anonymous browser likes/visits, RPCs and admin card counters
 .github/workflows/deploy-pages.yml
 docs/gaussian-avatar-lab.md
 LICENSE                        GNU GPL v3.0 or later (combined app; third-party components remain under their own licenses)

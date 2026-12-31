@@ -11,7 +11,10 @@ export async function generateAvatarThumbnail(avatarId: string, timeoutMs = 3000
     iframe.setAttribute('aria-hidden', 'true');
     iframe.tabIndex = -1;
     iframe.title = 'Avatar thumbnail renderer';
-    iframe.src = new URL(`./gaussian-lab.html?avatar=${encodeURIComponent(avatarId)}`, window.location.href).href;
+    const src = new URL('./gaussian-lab.html', window.location.href);
+    src.searchParams.set('embed', '1');
+    src.searchParams.set('avatar', avatarId);
+    iframe.src = src.href;
     iframe.style.cssText =
       'position:fixed;left:-12000px;top:0;width:512px;height:512px;border:0;opacity:0;pointer-events:none;';
     document.body.appendChild(iframe);

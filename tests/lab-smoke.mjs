@@ -1660,7 +1660,7 @@ try {
       llmLayout.mainButtons.join(',') ===
         'Copy face,Smile,Sad,Angry,Surprised,Curious,Warm,Talk,Blink,Recenter face,Reset view' &&
       !llmLayout.mainButtons.includes('Track face') && !llmLayout.mainButtons.includes('Live') &&
-      llmLayout.liveButtons.join(',') === 'Track face,Live,Gemini API key,Unload model' &&
+      llmLayout.liveButtons.join(',') === 'Track face,Live,0,Gemini API key,Unload model' &&
       llmLayout.trackInLiveRow && llmLayout.unloadInRow && llmLayout.unloadDisabled &&
       llmLayout.mainIconButtons.length === 11 &&
       llmLayout.mainIconButtons.every((button) => button.svg && button.label.length > 0),
